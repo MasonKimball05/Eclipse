@@ -420,18 +420,25 @@ class PageChat(QFrame):
             turns = self.chats.get(self._asking_tab.id)
             if turns and not turns[-1][1]:
                 turns.pop()  # (asked and never answered: it goes)
+            elif turns:
+                # (cut off part way: said so, not left as if that were all of it, and sent as such with the next
+                # question)
+                turns[-1][1] += "\n\n*(Stopped)*"
             self._asking_tab = None
 
     def clear(self):
         """A new conversation about this tab."""
-        self.cancel()
+        if self._asking_tab is None or self._asking_tab is self.tab:
+            self.cancel()  # (only this tab's question: another's, asked before you switched, went on answering)
         if self.tab is not None:
             self.chats.pop(self.tab.id, None)
         self.refresh()
         self.input.setFocus()
 
     def forget(self, tab):
-        """A tab closed: its conversation goes with it."""
+        """A tab closed: its conversation goes with it (and its question, if one's being answered)."""
+        if self._asking_tab is tab:
+            self.cancel()
         self.chats.pop(tab.id, None)
 
 

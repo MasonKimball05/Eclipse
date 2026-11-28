@@ -121,3 +121,20 @@ def test_reader_leaves_no_article_on_the_disk_and_takes_any_theme(qapp, monkeypa
     assert written is not None and written.exists() and str(id(me)) in written.name  # (this window's own)
     reader.ReaderView.close_reader(me)
     assert not written.exists()
+
+
+def test_quitting_leaves_another_runs_crash_marker_alone():
+    """The door for links closes first, and quitting can take a few seconds: one started meanwhile wrote its own
+    marker, which this one's clean exit then took away, so that run's crash was never told."""
+    from browser import crash, storage
+    marker = storage.data_dir() / crash.MARKER
+    marker.write_text("999999 2026-11-19 10:00 1795000000")  # (another run's, started as this one quit)
+    crash.clean_exit()
+    assert marker.exists()
+    marker.unlink()
+
+
+def test_a_link_with_capitals_in_its_scheme_still_opens():
+    from browser.app import _links
+    assert _links(["HTTPS://example.com/", "Eclipse-Browser://open?x", "not-a-link"]) == [
+        "HTTPS://example.com/", "Eclipse-Browser://open?x"]

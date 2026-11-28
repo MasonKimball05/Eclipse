@@ -1,0 +1,9 @@
+<html><head><title>Framed</title></head><body><h1>News</h1>
+<script>
+// The consent tool's banner, in a frame from another host (as Sourcepoint's and TrustArc's are)
+window.addEventListener('message', (e) => { if (e.data === 'REJECTED') document.title = 'REJECTED-IN-FRAME'; });
+const f = document.createElement('iframe');
+f.src = 'http://localhost:' + location.port + '/consent-banner.html';
+f.width = 600; f.height = 200;
+document.body.appendChild(f);
+</script></body></html>

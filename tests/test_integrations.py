@@ -119,7 +119,39 @@ def test_calendar_feed():
            "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:b\r\nDTSTART:20200101T100000Z\r\nSUMMARY:Long ago\r\nEND:VEVENT\r\n"
            "END:VCALENDAR\r\n")
     items = upcoming_events(ics, "https://grad.example/calendar.ics", now=datetime.datetime(2026, 10, 24))
-    assert items == [("Nov 1 · Thesis due", "https://grad.example/calendar.ics#event-a")]
+    # (the calendar's site, not its own address: opened, that downloaded the whole .ics, and it's a secret link)
+    assert items == [("Nov 1 · Thesis due", "https://grad.example/#event-a-202611010000")]
+
+
+def test_calendar_days_events_cancelled_and_moved_repeats_and_outlooks_zones():
+    """An all-day deadline went from the folder at noon; a cancelled repeat (EXDATE) was still listed, and a moved
+    one (RECURRENCE-ID) was listed at its old time, the new one dropped; events sharing a page were one item; and
+    Outlook's Windows zone names were taken as this Mac's time."""
+    ics = ("BEGIN:VCALENDAR\r\n"
+           "BEGIN:VEVENT\r\nUID:due\r\nDTSTART;VALUE=DATE:20261024\r\nSUMMARY:Draft due\r\nEND:VEVENT\r\n"
+           "BEGIN:VEVENT\r\nUID:weekly\r\nDTSTART:20261001T150000Z\r\nRRULE:FREQ=WEEKLY\r\n"
+           "EXDATE:20261029T150000Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\n"
+           "BEGIN:VEVENT\r\nUID:weekly\r\nRECURRENCE-ID:20261105T150000Z\r\nDTSTART:20261106T150000Z\r\n"
+           "SUMMARY:Standup (moved)\r\nEND:VEVENT\r\n"
+           "BEGIN:VEVENT\r\nUID:c1\r\nDTSTART:20261026T180000Z\r\nURL:https://club.example/events\r\n"
+           "SUMMARY:Meetup\r\nEND:VEVENT\r\n"
+           "BEGIN:VEVENT\r\nUID:c2\r\nDTSTART:20261027T180000Z\r\nURL:https://club.example/events\r\n"
+           "SUMMARY:Social\r\nEND:VEVENT\r\n"
+           "BEGIN:VEVENT\r\nUID:o\r\nDTSTART;TZID=Pacific Standard Time:20261026T090000\r\n"
+           "SUMMARY:Outlook\r\nEND:VEVENT\r\n"
+           "END:VCALENDAR\r\n")
+    noon = datetime.datetime(2026, 10, 24, 13, 0)
+    items = upcoming_events(ics, "https://cal.example/feed.ics", now=noon, days=20)
+    titles = [title for title, _ in items]
+    assert any("Draft due" in t for t in titles)  # (still today, past noon)
+    standups = [t for t in titles if t.endswith("· Standup")]
+    assert not any(t.startswith("Oct 29") for t in standups)  # (cancelled)
+    assert not any(t.startswith("Nov 5") for t in standups) and any("Standup (moved)" in t for t in titles)
+    assert sum(1 for t in titles if "Meetup" in t or "Social" in t) == 2
+    assert len({link for _, link in items}) == len(items)
+    from browser.live_folders import _ics_moment
+    moment, zone = _ics_moment("20261026T090000", "Pacific Standard Time")
+    assert zone is not None and str(zone) == "America/Los_Angeles"
 
 
 def test_homebase_alerts_only_for_real_changes():

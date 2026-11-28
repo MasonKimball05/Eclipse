@@ -395,9 +395,10 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
             return  # a Live Folder's contents come from its feed; refreshing would drop anything added
         if isinstance(node, Folder) and self.live_folder_of(node):
             return  # (one of its sub-folders: the next refresh would only make it again)
-        if isinstance(node, Folder) and node.live and kind != PINNED:
+        if isinstance(node, Folder) and kind != PINNED and any(f.live for f in [node, *walk_folders(node.children)]):
             # (a Live Folder stays in Pinned: in Today it was never refreshed, its tabs lost the feed links they're
-            # matched by, and archiving or Clear threw it and its setup away)
+            # matched by, and archiving or Clear threw it and its setup away. Inside a plain folder too: moved in
+            # one, it went to Today with it)
             return
         space = space or self.active_space
         if isinstance(node, Folder):

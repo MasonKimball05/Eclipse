@@ -57,10 +57,12 @@ struct SidebarBodyView: View {
     @StateObject private var settling = Settling()  // (when a swipe's done with: said then)
     @State private var leash = FingerLeash()  // (a hard swipe's fingers drag the Spaces most of one over, no further)
     @State private var chosen = SwipeChoice()  // (the Space a swipe chose as your fingers left: OneSpaceAtATime)
-    @State private var moving = false  // (the Spaces scrolling: rows passing under the pointer aren't pointed at)
-    @State private var position = 0.0  // (which Space it's scrolled to, from its offset: 1.5 is halfway to the second)
+    // Where the scroll is and whether it's moving: kept out of the view's state, read when wanted. As state, they
+    // changed every frame of a swipe, every change ran this view's body again, and with it every Space's list and
+    // row (their dictionaries can't be compared to tell nothing had changed): a stall as a swipe began and stopped,
+    // and work on every frame between
+    @State private var track = ScrollTrack()
     @State private var headingFor: String?  // (the Space a swipe's been said to be on its way to)
-    @State private var landing = false  // (done with, its spring still taking it into place: told once it's there)
     @StateObject private var meter = FrameMeter()  // (the benchmark's: frames counted while a switch is measured)
 
     private var spaces: [JSON] { model.state["spaces"] as? [JSON] ?? [] }
@@ -84,12 +86,17 @@ struct SidebarBodyView: View {
         .scrollClipDisabled(false)
         .coordinateSpace(.named("sidebarBody"))
         .background(MeterView(meter: meter).frame(width: 1, height: 1))
-        .onAppear { current = model.string("current"); settling.start(); leash.start() }
+        .onAppear {
+            current = model.string("current")
+            settling.onTouch = { [track] in track.landing = false }  // (fingers on it again: not done with after all)
+            settling.start()
+            leash.start()
+        }
         .onDisappear { meter.stop(); settling.stop(); leash.stop() }
         .onChange(of: model.state["go"] as? Int) { _ in
             let target = model.string("current")
             settling.cancel()  // (a switch from Python has the last word over a swipe not yet told)
-            landing = false
+            track.landing = false
             guard target != current else { return }
             if let seconds = (model.state["measure"] as? NSNumber)?.doubleValue {  // (tests/live/test_spaces_benchmark.py)
                 meter.measure(for: seconds) { ticks, started in
@@ -107,11 +114,20 @@ struct SidebarBodyView: View {
         }
         .onChange(of: current) { now in
             if #unavailable(macOS 15), let now, let page = spaces.firstIndex(where: { $0.spaceId == now }) {
-                position = Double(page)  // (no scroll geometry: the scroll position's id, which can lag)
+                moved(to: Double(page))  // (no scroll geometry: the scroll position's id, which can lag)
             }
         }
-        .modifier(AtRest(moving: $moving, position: $position, touched: { here in chosen.from = here.rounded() },
-                             stopped: { if settling.waiting { settling.poke(after: 0) } }) { page in
+        .modifier(AtRest(moving: { [track, model, meter] now in
+                             track.moving = now
+                             if now { track.unhover() }  // (the row the pointer was on: no longer pointed at)
+                             model.act("moving", ["on": now])  // (Python holds its changes till it stops)
+                             if now, model.bool("frame_log") {  // SLIDEDIAG
+                                 meter.measure(for: 1.6) { ticks, started in  // SLIDEDIAG
+                                     model.act("frames", ["frames_ms": zip(ticks.dropFirst(), ticks).map { ($0 - $1) * 1000 }])  // SLIDEDIAG
+                                 }  // SLIDEDIAG
+                             }  // SLIDEDIAG
+                         }, position: { now in moved(to: now) }, touched: { here in chosen.from = here.rounded() },
+                             stopped: { if settling.waiting { settling.poke(after: Settling.restWait) } }) { page in
             // A switch from Python come to rest: on its Space (switches interrupting each other could leave it on
             // another, the window on one Space and the sidebar showing the next, and `going` set for good)
             going = false
@@ -123,7 +139,6 @@ struct SidebarBodyView: View {
             DispatchQueue.main.async { current = target }
         })
         .onChange(of: settling.settled) { _ in landed() }
-        .onChange(of: position) { now in chosen.position = now }
         .onChange(of: model.string("dragging").isEmpty) { idle in
             // (the button's up, as Python sees it: however the drag ended, the room it opened closes)
             if idle { SidebarDrops.of(model.id).ended() }
@@ -166,20 +181,27 @@ struct SidebarBodyView: View {
                 }])
             }
         }
-        .onChange(of: settling.touched) { _ in landing = false }  // (fingers on it again: not done with after all)
-        .onChange(of: position) { _ in
-            if landing { landed() }
-            heading()
-        }
-        .environment(\.sidebarScrolling, moving)
+        .environment(\.sidebarTrack, track)
         .environment(\.sidebarDrops, SidebarDrops.of(model.id))
         .onAppear { SidebarDrops.of(model.id).space = model.string("current") }
         .onChange(of: model.string("current")) { now in SidebarDrops.of(model.id).space = now }
     }
 
+    /// The scroll's moved (every frame of it): where the next swipe's measured from, landed if it's on its way in,
+    /// and where it's heading.
+    private func moved(to now: Double) {
+        let was = track.position
+        track.position = now
+        chosen.position = now
+        // (the window's colors follow it, part way between the Spaces it's between: Python paints them)
+        if abs(now - was) > 0.0005 { model.act("scrolled", ["at": now]) }
+        if track.landing { landed() }
+        heading()
+    }
+
     /// A swipe more than halfway to another Space: said, so its tab starts loading before it's there.
     private func heading() {
-        let index = Int(position.rounded())
+        let index = Int(track.position.rounded())
         guard settling.waiting, spaces.indices.contains(index) else { return }
         let id = spaces[index].spaceId
         guard id != model.string("current"), id != headingFor else { return }
@@ -193,6 +215,7 @@ struct SidebarBodyView: View {
     /// nothing to redraw it, not at all), and the phase could say it was at rest a few points into a swipe.
     private func landed() {
         going = false  // (it's your fingers' scroll: a switch from Python it interrupted has given way)
+        let position = track.position
         let page = position.rounded()
         let heading = chosen.page.flatMap { ProcessInfo.processInfo.systemUptime - chosen.at < SwipeChoice.lasts ? $0 : nil }
         guard abs(position - page) < 0.02, heading.map({ $0 == CGFloat(page) }) ?? true else {
@@ -200,10 +223,10 @@ struct SidebarBodyView: View {
             // passed, and pulled the sidebar back from the one it was going to)
             // Its spring's still taking it into place: told the moment it's there (waiting another moment and
             // looking again had it told up to a quarter of a second after it had arrived)
-            landing = true
+            track.landing = true
             return settling.poke()  // (and looked at again in a moment, should it stop just short)
         }
-        landing = false
+        track.landing = false
         settling.waiting = false
         chosen.from = Double(page)  // (where the next swipe starts, should its fingers going down not be told)
         headingFor = nil
@@ -228,8 +251,12 @@ private final class Settling: ObservableObject {
     var waiting = false
     private var task: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
-    @Published private(set) var touched = 0  // (a scroll from your fingers: counted)
+    var onTouch: () -> Void = {}  // (a scroll from your fingers: said. Published, it redrew the sidebar on every one)
     private let quiet: UInt64 = 150_000_000
+    /// After the Spaces have come to rest, before the window's told: a moment, for the next of several quick swipes to
+    /// begin (it carries on, and the window changes once, at the end). Told at once, each of them stopped the next,
+    /// now the glide has them there in a quarter of a second
+    static let restWait: UInt64 = 120_000_000
 
     func start() {
         guard observers.isEmpty else { return }
@@ -241,7 +268,7 @@ private final class Settling: ObservableObject {
                         return
                     }
                     self?.waiting = true
-                    self?.touched += 1
+                    self?.onTouch()
                     self?.poke()
                 }
             })
@@ -274,8 +301,8 @@ private final class Settling: ObservableObject {
 /// `moving` while the scroll is (fingers on it, or its spring still settling), `position` the Space it's scrolled to
 /// (from its offset), and `animated` with the page an animated switch came to rest on, on macOS 15 and later.
 private struct AtRest: ViewModifier {
-    @Binding var moving: Bool
-    @Binding var position: Double
+    let moving: (Bool) -> Void
+    let position: (Double) -> Void
     var touched: (Double) -> Void = { _ in }  // (fingers down on the trackpad: where the Spaces are scrolled to then)
     var stopped: () -> Void = {}  // (the Spaces at rest again, however they moved)
     let animated: (Int) -> Void
@@ -286,10 +313,10 @@ private struct AtRest: ViewModifier {
                 .onScrollGeometryChange(for: Double.self) { geometry in
                     geometry.containerSize.width > 0 ? geometry.contentOffset.x / geometry.containerSize.width : 0
                 } action: { _, now in
-                    position = now
+                    position(now)
                 }
                 .onScrollPhaseChange { old, phase, context in
-                    moving = phase != .idle
+                    if (phase != .idle) != (old != .idle) { moving(phase != .idle) }
                     let width = context.geometry.containerSize.width
                     if phase == .interacting, old != .interacting, width > 0 {
                         touched(context.geometry.contentOffset.x / width)
@@ -321,6 +348,16 @@ private struct OneSpaceAtATime: ScrollTargetBehavior {
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
         let width = context.containerSize.width
         guard width > 0 else { return }
+        // The glide after a swipe (FingerLeash) has brought it onto its Space and is ending the swipe there: that
+        // stands. (Measured from where the swipe before began, with a second begun before the first had landed, it
+        // went somewhere else: two Spaces, or back)
+        if let page = MainActor.assumeIsolated({ FingerLeash.endingOn }) {
+            target.rect.origin.x = page * width
+            chosen.page = page
+            chosen.at = ProcessInfo.processInfo.systemUptime
+            chosen.from = Double(page)
+            return
+        }
         let event = MainActor.assumeIsolated { NSApp?.currentEvent.flatMap { $0.type == .scrollWheel ? $0 : nil } }
         // A switch from Python (a click, a shortcut), not a swipe: its own Space, however far. (Asked at every step
         // of its animation, it was held to a Space at a time and taken for a swipe's choice)
@@ -350,23 +387,30 @@ private struct OneSpaceAtATime: ScrollTargetBehavior {
     }
 }
 
-/// How far your fingers can drag the Spaces: most of a Space from the one the swipe started on. The sidebar's narrow, and
-/// a hard swipe's fingers dragged it three or four Spaces along before they let go, for it to fly back to the next one
-/// (OneSpaceAtATime). Your fingers move it as they go for half a Space, then it eases towards three quarters (a wall
-/// felt like a snag, and easing from the start like pushing against something), and letting go glides it the rest of
-/// the way. The momentum after is dropped: the swipe's chosen its Space by then.
+/// A swipe across the Spaces, Arc's way: the Spaces go just as your fingers do, a whole Space at most (and a little
+/// give past it), and as they let go, glide on at the speed they were going and settle on the Space the swipe chose,
+/// on a spring, at the display's own rate. The trackpad's momentum after is dropped: the swipe's chosen its Space.
+///
+/// Before, they followed your fingers for half a Space, then eased towards three quarters and stopped there, and the
+/// system's paging glided the rest: in a quick swipe, the Spaces stood still for a moment under fingers still going, then
+/// crept the last quarter at a twentieth of their speed. It felt like the swipe slowing down.
+@available(macOS 14, *)
 @MainActor
 final class FingerLeash {
-    static let free: CGFloat = 0.55  // (of a Space: as far as the Spaces go just as your fingers do)
-    static let most: CGFloat = 0.75  // (and the most, held there: the rest is the glide onto it as your fingers let go)
+    static let give: CGFloat = 0.08  // (of a Space: how far past a whole Space your fingers can pull, against them)
+    static let spring: Double = 0.022  // (how quickly the glide settles: per millisecond. About a quarter of a second)
+    static let back: Double = 0.03  // (and springing back from the give past a Space: quicker, as it's not far)
+    static let flick: Double = 0.3  // (points a millisecond: as quick as this as they let go goes on to the next Space…)
+    static let flickAtLeast: CGFloat = 0.06  // (…once it's gone this far that way, of a Space: a twitch as fingers lift,
+    //                                           quick but going nowhere, took the Spaces one further)
+    static var endingOn: CGFloat?  // (the Space a glide's ending a swipe on, while it does: OneSpaceAtATime keeps to it)
 
-    /// How far fingers that have gone `fingers` move the Spaces: just as far, to `free` of a Space, then easing towards
-    /// `most`. Short of the next Space, so letting go glides onto it: brought all the way there under your fingers,
-    /// there was nothing left to happen as they let go, and a hard swipe didn't feel like one.
+    /// How far fingers that have gone `fingers` move the Spaces: just as far, to a whole Space, then a little more,
+    /// pulling against them.
     static func shown(_ fingers: CGFloat, width: CGFloat) -> CGFloat {
-        let free = Self.free * width, ease = (Self.most - Self.free) * width
+        let free = width, give = Self.give * width
         let along = abs(fingers)
-        let moved = along <= free ? along : free + ease * tanh((along - free) / ease)
+        let moved = along <= free ? along : free + give * tanh((along - free) / give)
         return fingers < 0 ? -moved : moved
     }
     weak var scrollView: NSScrollView? {
@@ -381,6 +425,10 @@ final class FingerLeash {
     private var shown: CGFloat = 0  // (and how far they've been let move the Spaces)
     private var dragging = false
     private var sideways = false  // (this swipe went sideways: its momentum's dropped)
+    private var startOffset: CGFloat = 0  // (where the Spaces were as your fingers went down)
+    private var velocity: Double = 0  // (how fast your fingers were moving the Spaces, points a millisecond: + is on)
+    private var lastAt: CFTimeInterval?
+    private var glide: Glide?
 
     func start() { active = true }
     func stop() { active = false }
@@ -393,13 +441,15 @@ final class FingerLeash {
     }
     private static var leashes: [ObjectIdentifier: Weak] = [:]
     private static var intercepted: Set<ObjectIdentifier> = []
+    private typealias Original = @convention(c) (AnyObject, Selector, NSEvent) -> Void
+    private static var originals: [ObjectIdentifier: Original] = [:]  // (each scroll view kind's own scrollWheel)
 
     private static func intercept(_ kind: AnyClass) {
         guard intercepted.insert(ObjectIdentifier(kind)).inserted else { return }
         let selector = #selector(NSResponder.scrollWheel(with:))
         guard let method = class_getInstanceMethod(kind, selector) else { return }
-        typealias Original = @convention(c) (AnyObject, Selector, NSEvent) -> Void
         let original = unsafeBitCast(method_getImplementation(method), to: Original.self)
+        originals[ObjectIdentifier(kind)] = original
         let replacement: @convention(block) (AnyObject, NSEvent) -> Void = { view, event in
             let leash = MainActor.assumeIsolated { leashes[ObjectIdentifier(view)]?.leash }
             guard let leash else { return original(view, selector, event) }
@@ -424,13 +474,21 @@ final class FingerLeash {
         let width = view.contentView.bounds.width
         guard width > 0 else { return event }
         if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
+            glide?.stop()  // (fingers down again mid-glide: they have it, from where it is)
+            glide = nil
             fingers = 0
             shown = 0
             dragging = true
             sideways = false
+            startOffset = view.contentView.bounds.origin.x
+            velocity = 0
+            lastAt = nil
         }
         if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
             dragging = false
+            // Sideways: glided onto its Space here, the ending held till it's there (so nothing's left for the system's
+            // own paging to do, at its own pace)
+            if sideways, event.phase.contains(.ended), startGlide(view, ending: event) { return nil }
             return event
         }
         let dx = event.scrollingDeltaX
@@ -442,9 +500,179 @@ final class FingerLeash {
         let now = Self.shown(fingers, width: width)
         let allowed = now - shown
         shown = now
+        // (how fast: the Spaces' own movement, smoothed over the last few scrolls; content moves against the fingers. By
+        // the clock as each comes, not the event's own time, which not every scroll has)
+        let at = CACurrentMediaTime()
+        if let lastAt, at - lastAt > 0.001 {
+            let instant = Double(-allowed) / ((at - lastAt) * 1000)
+            velocity = velocity * 0.4 + instant * 0.6
+        }
+        lastAt = at
         if abs(allowed - dx) < 0.01 { return event }
         if abs(allowed) < 0.05, !event.phase.contains(.began) { return nil }
         return Self.scaled(event, by: allowed / dx)
+    }
+
+    /// The Space a swipe let go of here goes to: the next one over if your fingers were still going that way quickly
+    /// enough, or had brought it most of a third of the way; else back where it started.
+    private func chosen(at offset: CGFloat, width: CGFloat, last: CGFloat) -> CGFloat {
+        let start = (startOffset / width).rounded()
+        let travel = offset / width - start
+        var page = start
+        let way: CGFloat = velocity > 0 ? 1 : -1
+        if abs(velocity) >= Self.flick, travel * way >= Self.flickAtLeast {
+            page = start + way
+        } else if abs(velocity) >= Self.flick, travel * way < -Self.flickAtLeast {
+            page = start  // (pulling back as they let go: back where it was)
+        } else if abs(travel) >= 0.3 {
+            page = start + (travel > 0 ? 1 : -1)
+        }
+        return min(max(page, 0), last)
+    }
+
+    private func startGlide(_ view: NSScrollView, ending: NSEvent) -> Bool {
+        guard let original = Self.originals[ObjectIdentifier(type(of: view))] else { return false }
+        let width = view.contentView.bounds.width
+        let content = view.documentView?.frame.width ?? 0
+        guard width > 0, content > width else { return false }
+        let last = (content / width).rounded() - 1
+        let offset = view.contentView.bounds.origin.x
+        let target = chosen(at: offset, width: width, last: last) * width
+        let glide = Glide(view: view, ending: ending, original: original, from: offset, to: target, speed: velocity,
+                          page: target / width)
+        self.glide = glide
+        glide.start()
+        return true
+    }
+
+    /// The glide after your fingers let go: a spring from where the Spaces are, at the speed they were going, onto
+    /// the Space chosen, given to the scroll view as more of the same swipe; then the swipe's ending, once there.
+    @MainActor
+    private final class Glide: NSObject {
+        private weak var view: NSScrollView?
+        private let ending: NSEvent
+        private let original: Original
+        private let target: CGFloat
+        private let page: CGFloat
+        private let x0: Double  // (how far from its Space it starts: + is past it)
+        private let v0: Double
+        private var started: CFTimeInterval = 0
+        private var link: CADisplayLink?
+        private var backup: Timer?  // (a window covered over gets no display link ticks: the glide finished anyway)
+        private var lastTick: CFTimeInterval = 0
+        private var owed: Double = 0  // (the part of a point not moved yet: scrolls move whole points)
+        private var done = false
+
+        init(view: NSScrollView, ending: NSEvent, original: Original, from: CGFloat, to target: CGFloat, speed: Double,
+             page: CGFloat) {
+            self.view = view
+            self.ending = ending
+            self.original = original
+            self.target = target
+            self.page = page
+            let x0 = Double(from - target)
+            self.x0 = x0
+            // Its speed as your fingers let go, toward its Space, but not so quick it flies far past it. Away from it
+            // (fingers pulling into the give past a Space), none: it springs straight back. (Carried on away, it went
+            // further out first, and seemed to stop there)
+            if speed * -x0 > 0 {
+                let toward = min(abs(speed), FingerLeash.spring * 2.2 * abs(x0) + 0.6)
+                self.v0 = speed >= 0 ? toward : -toward
+            } else {
+                self.v0 = 0
+            }
+        }
+
+        func start() {
+            guard let view else { return finish() }
+            started = CACurrentMediaTime() - 1.0 / 120  // (a frame's worth at once: no pause as your fingers let go)
+            let link = view.displayLink(target: self, selector: #selector(tick(_:)))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+            let backup = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.done, CACurrentMediaTime() - self.lastTick > 0.025 else { return }
+                    self.step()
+                }
+            }
+            RunLoop.main.add(backup, forMode: .common)
+            self.backup = backup
+            tick(link)
+        }
+
+        func stop() {
+            link?.invalidate()
+            link = nil
+            backup?.invalidate()
+            backup = nil
+            done = true
+        }
+
+        @objc private func tick(_ link: CADisplayLink) {
+            step()
+        }
+
+        private func step() {
+            guard !done, let view else { return stop() }
+            lastTick = CACurrentMediaTime()
+            let t = (CACurrentMediaTime() - started) * 1000
+            var x: Double, v: Double
+            if v0 == 0 {
+                // Springing back from the give past a Space (or a nudge back where it was): quickest at once, easing in
+                // to it. (From rest, on the spring, it seemed to stick out there a moment first)
+                let w = FingerLeash.back
+                x = x0 * exp(-w * t)
+                v = -w * x
+            } else {
+                let w = FingerLeash.spring
+                let decay = exp(-w * t)
+                x = (x0 + (v0 + w * x0) * t) * decay  // (critically damped: on it, at most a little past)
+                v = (v0 - w * (v0 + w * x0) * t) * decay
+            }
+            let width = Double(view.contentView.bounds.width)
+            if x * x0 < 0 { x = max(-0.03 * width, min(0.03 * width, x)) }  // (past it: a touch, no more)
+            let arrived = (abs(x) < 0.4 && abs(v) < 0.04) || t > 900
+            let wanted = Double(target) + (arrived ? 0 : x)
+            owed += wanted - Double(view.contentView.bounds.origin.x)
+            let move = owed.rounded()
+            owed -= move
+            if move != 0 { send(move: move, phase: 2) }  // (changed: more of the swipe)
+            if arrived {
+                stop()
+                finish()
+            }
+        }
+
+        private func finish() {
+            guard let view else { return }
+            done = true
+            FingerLeash.endingOn = page  // (the paging asked as it ends keeps to this Space)
+            send(move: 0, phase: 4, from: ending)  // (ended: the swipe's own, there now)
+            FingerLeash.endingOn = nil
+            _ = view
+        }
+
+        private func send(move: Double, phase: Int64, from template: NSEvent? = nil) {
+            guard let view, let source = (template ?? ending).cgEvent else { return }
+            let dx = -move  // (content moves against the fingers)
+            guard let fresh = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0,
+                                      wheel2: Int32(dx), wheel3: 0) else { return }
+            fresh.location = source.location
+            fresh.flags = source.flags
+            for raw: UInt32 in [88, 91, 92] {  // (continuous, the windows it's for)
+                if let field = CGEventField(rawValue: raw) {
+                    fresh.setIntegerValueField(field, value: source.getIntegerValueField(field))
+                }
+            }
+            if let field = CGEventField(rawValue: 99) { fresh.setIntegerValueField(field, value: phase) }
+            if let field = CGEventField(rawValue: 123) { fresh.setIntegerValueField(field, value: 0) }
+            fresh.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: 0)
+            fresh.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(dx))
+            fresh.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 0)
+            fresh.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: dx / 10)
+            guard let event = NSEvent(cgEvent: fresh) else { return }
+            original(view, #selector(NSResponder.scrollWheel(with:)), event)
+        }
     }
 
     /// The same scroll, its sideways part `factor` as far: a new one, not a copy (a trackpad's scroll carries its
@@ -507,15 +735,32 @@ final class SwipeChoice {
     var from: Double?  // (the Space your fingers last went down on, or the sidebar last came to rest on)
 }
 
-private struct SidebarScrolling: EnvironmentKey {
-    static let defaultValue = false
+/// The Spaces' scroll, as it is: kept out of the views' state, so a swipe redraws nothing it needn't. Rows read
+/// `moving` as the pointer comes onto them (none lights up or opens a preview as the Spaces pass under it), and the
+/// one pointed at leaves `unhover` to be put out when a swipe begins.
+@MainActor
+final class ScrollTrack {
+    var position = 0.0  // (which Space it's scrolled to, from its offset: 1.5 is halfway to the second)
+    var moving = false
+    var landing = false  // (a swipe done with, its spring still taking it into place: told once it's there)
+    var unhovered: (() -> Void)?
+
+    func unhover() {
+        let done = unhovered
+        unhovered = nil
+        done?()
+    }
+}
+
+private struct SidebarTrackKey: EnvironmentKey {
+    @MainActor static let defaultValue = ScrollTrack()
 }
 
 extension EnvironmentValues {
-    /// The Spaces scrolling sideways: rows don't light up or open previews as they pass under the pointer.
-    var sidebarScrolling: Bool {
-        get { self[SidebarScrolling.self] }
-        set { self[SidebarScrolling.self] = newValue }
+    /// The Spaces' scroll: rows don't light up or open previews as the Spaces pass under the pointer.
+    var sidebarTrack: ScrollTrack {
+        get { self[SidebarTrackKey.self] }
+        set { self[SidebarTrackKey.self] = newValue }
     }
 }
 
@@ -578,6 +823,11 @@ private struct SpaceList: View {
                     Color.black
                     LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14)
                 }
+            }
+            .onAppear {
+                // (its tab already in view as it slides in: scrolled there once you'd landed, the list jumped)
+                let remembered = space.str("selected")
+                if !remembered.isEmpty { proxy.scrollTo(remembered) }
             }
             .onChange(of: model.string("selected_id")) { id in
                 // A tab you switch to that's out of sight comes into view (only on switching, as Qt's)
@@ -642,6 +892,10 @@ private struct SpaceList: View {
                     .buttonStyle(SmallButtonStyle(look: look))
                     .help("Archive all of today's tabs in this Space")
             }
+            // (room for them kept whether or not they show: shown only on the Space you're on, they came as a swipe
+            // landed, and every row under them moved down)
+            // (its own size, taking no width: squeezed to none instead, its words stood a letter to a line, a tall gap)
+            Button("↓ Clear") {}.buttonStyle(SmallButtonStyle(look: look)).fixedSize().hidden().frame(width: 0)
         }
         .padding(.leading, 6).padding(.top, 8).padding(.bottom, 2)
         .contentShape(Rectangle())
@@ -1137,7 +1391,7 @@ private struct TabRow: View {
     let look: SidebarLook
     @ObservedObject var model: PageModel
     @State private var hovering = false
-    @Environment(\.sidebarScrolling) private var scrolling
+    @Environment(\.sidebarTrack) private var track
     @State private var part: String?
     @State private var frame = FrameBox()
 
@@ -1145,8 +1399,9 @@ private struct TabRow: View {
 
     /// The pointer on the row or off it: its highlight and its tab preview (none while the Spaces scroll past it).
     private func hovered(_ now: Bool) {
-        guard now != hovering, !(now && (scrolling || !model.string("dragging").isEmpty)) else { return }
+        guard now != hovering, !(now && (track.moving || !model.string("dragging").isEmpty)) else { return }
         hovering = now
+        if now { track.unhovered = { hovered(false) } }  // (put out if a swipe begins under it)
         model.act("hover", now ? ["id": id, "y": frame.rect.minY, "height": frame.rect.height] : ["id": ""])
     }
 
@@ -1165,7 +1420,6 @@ private struct TabRow: View {
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(rowFill))
             .contentShape(Rectangle())
             .onHover(perform: hovered)
-            .onChange(of: scrolling) { now in if now { hovered(false) } }
             .onChange(of: model.string("dragging").isEmpty) { idle in if !idle { hovered(false) } }
             .background(GeometryReader { geometry in
                 let _ = frame.rect = geometry.frame(in: .named("sidebarBody"))
@@ -1241,7 +1495,6 @@ private struct TabRow: View {
             Color.clear
         })
         .onHover(perform: hovered)
-        .onChange(of: scrolling) { now in if now { hovered(false) } }
         .onChange(of: model.string("dragging").isEmpty) { idle in if !idle { hovered(false) } }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .gesture(TapGesture().modifiers(.command).onEnded { model.act("activate", ["id": id, "mark": "add"]) })
@@ -1303,7 +1556,7 @@ private struct FolderRow: View {
     let look: SidebarLook
     @ObservedObject var model: PageModel
     @State private var hovering = false
-    @Environment(\.sidebarScrolling) private var scrolling
+    @Environment(\.sidebarTrack) private var track
 
     var body: some View {
         let compact = model.bool("compact")
@@ -1343,8 +1596,10 @@ private struct FolderRow: View {
         .frame(height: rowHeight)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? look.hover : .clear))
         .contentShape(Rectangle())
-        .onHover { hovering = $0 && !scrolling && model.string("dragging").isEmpty }
-        .onChange(of: scrolling) { now in if now { hovering = false } }
+        .onHover { now in
+            hovering = now && !track.moving && model.string("dragging").isEmpty
+            if hovering { track.unhovered = { hovering = false } }  // (put out if a swipe begins under it)
+        }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .onTapGesture { model.act("folder", ["id": folder.str("id")]) }
         .overlay(RightClick { model.act("menu", ["id": folder.str("id"), "kind": "folder"]) } middle: {})
@@ -1375,7 +1630,7 @@ private struct NewTabRow: View {
     let look: SidebarLook
     @ObservedObject var model: PageModel
     @State private var hovering = false
-    @Environment(\.sidebarScrolling) private var scrolling
+    @Environment(\.sidebarTrack) private var track
 
     var body: some View {
         let compact = model.bool("compact")
@@ -1391,8 +1646,10 @@ private struct NewTabRow: View {
         .frame(height: rowHeight)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? look.hover : .clear))
         .contentShape(Rectangle())
-        .onHover { hovering = $0 && !scrolling && model.string("dragging").isEmpty }
-        .onChange(of: scrolling) { now in if now { hovering = false } }
+        .onHover { now in
+            hovering = now && !track.moving && model.string("dragging").isEmpty
+            if hovering { track.unhovered = { hovering = false } }  // (put out if a swipe begins under it)
+        }
         .onTapGesture { model.act("new_tab") }
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("New Tab")

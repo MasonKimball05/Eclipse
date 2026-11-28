@@ -580,3 +580,26 @@ def test_a_drop_only_goes_to_the_space_showing(window, monkeypatch):
         one.pinned, one.today = [one.pinned[0], mine], []
         store._changed()
         wait_until(lambda: False, 0.5)
+
+
+def test_a_spaces_rows_dont_move_when_it_becomes_the_one_youre_on(window, monkeypatch):
+    """Tidy and Clear show on the divider of the Space you're on only, and the divider was as tall as them only then:
+    a Space sliding in had its rows higher, and as the swipe landed and they came, every row under them moved down."""
+    import json
+    from browser.models import TODAY, Tab
+    body = _native(window, monkeypatch)
+    space = window.store.active_space
+    tab = Tab("https://example.com/", "Example")
+    window.store.add_tab(tab, TODAY, space)
+    body.push(force=True)
+    wait_until(lambda: False, 0.4)
+    key = f"row {space.id} {tab.id}"
+    shown = _ask(body, {"spots": True})["spots"][key]
+    state = json.loads(json.dumps(body.page.state()["spaces"]))
+    for entry in state:  # (drawn as a Space you're not on is: no Tidy, no Clear)
+        entry["clear"], entry["tidy"] = False, {"label": "", "enabled": True, "tip": ""}
+    body.page.update({"spaces": state})
+    wait_until(lambda: False, 0.4)
+    hidden = _ask(body, {"spots": True})["spots"][key]
+    assert abs(shown[1] - hidden[1]) < 1, (shown, hidden)
+    window.close_tab(tab)

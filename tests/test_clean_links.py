@@ -51,3 +51,27 @@ def test_more_trackers_go_and_a_sites_own_filters_stay():
     assert clean(kept) == kept
     back = "https://login.example/signin?ref_url=https://app.example/home"
     assert clean(back) == back
+
+
+def test_a_closed_private_windows_certificate_exceptions_go_with_it(qapp):
+    """Kept by the profile's id: a private window's lasted all session, and a profile given that id after had them
+    (its passwords refused, or a lock shown in the pill for a site whose bad certificate you'd gone past)."""
+    from types import SimpleNamespace
+    from PyQt6 import sip
+    from PyQt6.QtCore import QObject, QUrl
+    from browser.cert_errors import CertificateGuard
+
+    class Profile(QObject):
+        def isOffTheRecord(self):
+            return True
+    profile = Profile()
+    view = SimpleNamespace(page=lambda: SimpleNamespace(profile=lambda: profile))
+    errors = CertificateGuard(SimpleNamespace())
+    errors._cards[id(view)] = SimpleNamespace(error=SimpleNamespace(acceptCertificate=lambda: None,
+                                                                    url=lambda: QUrl("https://bad.example/")),
+                                              done=lambda: None)
+    errors.visit_anyway(view)
+    assert errors.overridden("https://bad.example/x", profile)
+    key = id(profile)
+    sip.delete(profile)
+    assert key not in errors._visited_anyway and key not in errors._private

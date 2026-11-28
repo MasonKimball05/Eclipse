@@ -40,18 +40,25 @@ def native_space_editor(browser, space, pos, beside=None):
     profiles = browser.profile_names()
     own_emoji = space.icon if space.icon and not is_symbol(space.icon) and space.icon not in EMOJI else ""
     state = {"name": space.name, "icon": space.icon, "color": space.color, "profile": space.profile,
-             "plain": not shown_in(browser.store, space), "emoji": own_emoji}  # (as the field starts)
+             "plain": not shown_in(browser.store, space), "emoji": own_emoji,  # (as the fields start)
+             "grid": space.icon}
 
     def changed(values):
         name = str(values.get("name", "")).strip()
         if name and name != space.name:
             space.name = name
             browser.space_edited(space)
-        icon = str(values.get("icon", ""))
+        # The grid's value changes only when a picture's tapped: still the one from before after an emoji was typed,
+        # taken as chosen at every later change (a letter of the name, a color), it put the old picture back
+        grid = str(values.get("icon", ""))
         custom = str(values.get("emoji", "")).strip()[:4]
         if custom and custom != state.get("emoji"):
             icon = custom
-        state["emoji"] = custom
+        elif grid != state["grid"]:
+            icon = grid
+        else:
+            icon = state["icon"]
+        state["emoji"], state["grid"] = custom, grid
         if icon != state["icon"] and (icon in SYMBOLS or icon in EMOJI or icon == custom or icon == ""):
             state["icon"] = space.icon = icon
             browser.space_edited(space)

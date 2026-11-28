@@ -14,6 +14,8 @@
 
 import ctypes
 import ctypes.util
+import hashlib
+import os
 import sys
 
 from . import brand, windows_vault
@@ -46,12 +48,26 @@ if sys.platform == "darwin":
         getattr(_sec, name).restype, getattr(_sec, name).argtypes = ctypes.c_int32, args
 
 
+def _throwaway() -> str | None:
+    """A throwaway profile's folder (ECLIPSE_DATA_DIR, ./run.sh --fresh, the tests), or None for your own."""
+    return os.environ.get("ECLIPSE_DATA_DIR") or None
+
+
+def _service() -> str:
+    """Where secrets are kept: a throwaway profile's apart from yours (it shared them: Set PIN… there wrote over your
+    recovery key, and your passwords' key was sealed into its folder with its PIN)."""
+    folder = _throwaway()
+    if folder is None:
+        return SERVICE
+    return f"{SERVICE} ({hashlib.sha256(os.path.abspath(folder).encode()).hexdigest()[:10]})"
+
+
 def available() -> bool:
     return _sec is not None or windows_vault.available()
 
 
 def _windows_target(account, service=None):
-    return f"{service or SERVICE}/{account}"
+    return f"{service or _service()}/{account}"
 
 
 def _const(lib, name):
@@ -84,7 +100,7 @@ class _Refs:
     def item(self, account, keychain=None, searching=True, service=None, **extra):
         """The pairs that pick out this item (in a keychain file instead of the login one, for tests)."""
         pairs = [("kSecClass", _const(_sec, "kSecClassGenericPassword")),
-                 ("kSecAttrService", self.string(service or SERVICE)), ("kSecAttrAccount", self.string(account))]
+                 ("kSecAttrService", self.string(service or _service())), ("kSecAttrAccount", self.string(account))]
         if keychain is not None:
             if searching:
                 listed = (ctypes.c_void_p * 1)(keychain)
@@ -130,8 +146,8 @@ def load(account: str, keychain=None) -> bytes | None:
         return windows_vault.load(_windows_target(account))
     if not available():
         return None
-    found = _read(account, keychain, SERVICE)
-    if found is None:
+    found = _read(account, keychain, _service())
+    if found is None and not _throwaway():
         found = _read(account, keychain, OLD_SERVICE)
         if found is not None and store(account, found, keychain):
             _delete(account, keychain, OLD_SERVICE)  # (moved: one item, under the new name)
@@ -150,7 +166,12 @@ def _read(account, keychain, service) -> bytes | None:
 
 
 def delete(account: str, keychain=None) -> bool:
-    return _delete(account, keychain, SERVICE)
+    done = _delete(account, keychain, _service())
+    if not _throwaway() and not windows_vault.available():
+        # (and any copy from before the rename, moved over only when read: a deleted passkey's private key stayed
+        # there, under the old name)
+        _delete(account, keychain, OLD_SERVICE)
+    return done
 
 
 def _delete(account, keychain, service) -> bool:

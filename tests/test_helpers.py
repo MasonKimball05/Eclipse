@@ -29,6 +29,9 @@ def test_search_url_encodes():
 
 @pytest.mark.parametrize("host, site", [
     ("news.bbc.co.uk", "bbc.co.uk"), ("www.example.com", "example.com"), ("a.b.cdn.example.com", "example.com"),
+    ("shop.example.co.nl", "example.co.nl"),  # (a country's second level that isn't listed)
+    # A short name under a country isn't a second level: mail.web.de is web.de's (it was its own site)
+    ("mail.web.de", "web.de"), ("www.gmx.de", "gmx.de"), ("news.orf.at", "orf.at"), ("api.x.ai", "x.ai"),
 ])
 def test_site(host, site):
     assert _site(host) == site

@@ -69,3 +69,14 @@ def test_tabs_that_cant_be_saved_say_so_and_try_again(store, qapp, monkeypatch):
     store.save()
     assert said and retried == [models.SAVE_RETRY_MS]
     assert not store.path.with_suffix(".tmp").exists()
+
+
+def test_turning_dark_pages_back_on_for_a_subdomain_of_a_light_site_works():
+    """docs.example.com was light because example.com was left light: turned on there, only its own entry was taken
+    out (there wasn't one), and it stayed light."""
+    from browser import dark_pages
+    settings = {dark_pages.SETTING: True}
+    dark_pages.set_skipped(settings, "example.com", True)
+    assert not dark_pages.wanted(settings, "https://docs.example.com/")
+    dark_pages.set_skipped(settings, "docs.example.com", False)
+    assert dark_pages.wanted(settings, "https://docs.example.com/")

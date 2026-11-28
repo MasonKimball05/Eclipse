@@ -854,11 +854,40 @@ def _ics_moment(value: str, tzid: str = ""):
     if value.endswith("Z"):
         return moment, datetime.timezone.utc
     if tzid:
+        name = tzid.strip('"')
         try:
-            return moment, ZoneInfo(tzid.strip('"'))
+            # (Outlook's published calendars name Windows' zones, "Pacific Standard Time": taken as this Mac's own
+            # time, every event was off by the difference wherever the two weren't the same)
+            return moment, ZoneInfo(WINDOWS_ZONES.get(name, name))
         except (ValueError, KeyError, ZoneInfoNotFoundError):
-            pass  # (a Windows zone name, say: taken as local time)
+            pass  # (one not known: taken as local time)
     return moment, None
+
+
+# Windows' names for the zones (as Outlook writes them in a calendar) → the usual ones: the common ones
+WINDOWS_ZONES = {
+    "UTC": "UTC", "GMT Standard Time": "Europe/London", "Greenwich Standard Time": "Atlantic/Reykjavik",
+    "W. Europe Standard Time": "Europe/Berlin", "Central Europe Standard Time": "Europe/Budapest",
+    "Central European Standard Time": "Europe/Warsaw", "Romance Standard Time": "Europe/Paris",
+    "E. Europe Standard Time": "Europe/Chisinau", "GTB Standard Time": "Europe/Bucharest",
+    "FLE Standard Time": "Europe/Kiev", "Russian Standard Time": "Europe/Moscow", "Turkey Standard Time": "Europe/Istanbul",
+    "Israel Standard Time": "Asia/Jerusalem", "South Africa Standard Time": "Africa/Johannesburg",
+    "Egypt Standard Time": "Africa/Cairo", "Arabian Standard Time": "Asia/Dubai", "Arab Standard Time": "Asia/Riyadh",
+    "India Standard Time": "Asia/Kolkata", "SE Asia Standard Time": "Asia/Bangkok",
+    "Singapore Standard Time": "Asia/Singapore", "China Standard Time": "Asia/Shanghai",
+    "Taipei Standard Time": "Asia/Taipei", "Tokyo Standard Time": "Asia/Tokyo", "Korea Standard Time": "Asia/Seoul",
+    "AUS Eastern Standard Time": "Australia/Sydney", "E. Australia Standard Time": "Australia/Brisbane",
+    "AUS Central Standard Time": "Australia/Darwin", "Cen. Australia Standard Time": "Australia/Adelaide",
+    "W. Australia Standard Time": "Australia/Perth", "New Zealand Standard Time": "Pacific/Auckland",
+    "Hawaiian Standard Time": "Pacific/Honolulu", "Alaskan Standard Time": "America/Anchorage",
+    "Pacific Standard Time": "America/Los_Angeles", "Mountain Standard Time": "America/Denver",
+    "US Mountain Standard Time": "America/Phoenix", "Central Standard Time": "America/Chicago",
+    "Central America Standard Time": "America/Guatemala", "Central Standard Time (Mexico)": "America/Mexico_City",
+    "Eastern Standard Time": "America/New_York", "Canada Central Standard Time": "America/Regina",
+    "Atlantic Standard Time": "America/Halifax", "Newfoundland Standard Time": "America/St_Johns",
+    "E. South America Standard Time": "America/Sao_Paulo", "Argentina Standard Time": "America/Buenos_Aires",
+    "SA Pacific Standard Time": "America/Bogota", "Pacific SA Standard Time": "America/Santiago",
+}
 
 
 def _in_local_time(moment, zone):
@@ -919,6 +948,16 @@ def next_occurrence(start, rule: str, after, zone=None):
     return moment
 
 
+def _clock_in(value: str, tzid: str, zone):
+    """An EXDATE or RECURRENCE-ID as a clock time in the event's own zone (None: local), to match its repeats."""
+    moment, own = _ics_moment(value, tzid)
+    if moment is None or own is None or own == zone:
+        return moment
+    if zone is None:
+        return _in_local_time(moment, own)
+    return moment.replace(tzinfo=own).astimezone(zone).replace(tzinfo=None)
+
+
 def upcoming_events(text: str, base_url: str = "", now=None, days=60) -> list[tuple[str, str]]:
     """[("Mar 3 · Thesis draft due", link)] for the events in the next `days`, soonest first. An event
     with no URL of its own links to the calendar's address, told apart by its UID."""
@@ -935,29 +974,62 @@ def upcoming_events(text: str, base_url: str = "", now=None, days=60) -> list[tu
         elif current is not None and ":" in line:
             key, value = line.split(":", 1)
             name, _, params = key.partition(";")
+            if name.upper() == "EXDATE":
+                # (a repeat that's been cancelled: one line each, or several in one; kept with its zone)
+                zone = re.search(r"(?:^|;)TZID=([^;]+)", params, re.IGNORECASE)
+                current.setdefault("EXDATES", []).extend((v, zone.group(1) if zone else "") for v in value.split(","))
+                continue
             current[name.upper()] = value
             tzid = re.search(r"(?:^|;)TZID=([^;]+)", params, re.IGNORECASE)
             if tzid:
                 current[name.upper() + ";TZID"] = tzid.group(1)
-    items = []
+    # One repeat moved (another VEVENT, of the same UID, with a RECURRENCE-ID): that repeat isn't where the rule puts
+    # it any more. Kept, both were listed under one link, and the old time won (sooner), the moved one dropped
+    moved = {}
     for event in events:
+        if event.get("RECURRENCE-ID") and event.get("UID"):
+            moved.setdefault(event["UID"], []).append((event["RECURRENCE-ID"], event.get("RECURRENCE-ID;TZID", "")))
+    items, links = [], set()
+    for event in events:
+        all_day = len(event.get("DTSTART", "").strip()) == 8
         start, zone = _ics_moment(event.get("DTSTART", ""), event.get("DTSTART;TZID", ""))
-        if start is not None and event.get("RRULE"):  # (a weekly meeting that began months ago is still on)
-            # Repeated by its own clock (daylight saving where it is, not where you are), then made local
+        if start is not None and event.get("RRULE") and not event.get("RECURRENCE-ID"):
+            # (a weekly meeting that began months ago is still on.) Repeated by its own clock (daylight saving
+            # where it is, not where you are), then made local; not the ones cancelled or moved
             after = now - datetime.timedelta(hours=12)
+            if all_day:
+                after = now.replace(hour=0, minute=0, second=0, microsecond=0)
             if zone is not None:
                 after = after.astimezone(zone).replace(tzinfo=None)
-            start = next_occurrence(start, event["RRULE"], after, zone)
+            skipped = {_clock_in(value, tzid, zone) for value, tzid in
+                       event.get("EXDATES", []) + moved.get(event.get("UID", ""), [])}
+            first, start = start, next_occurrence(start, event["RRULE"], after, zone)
+            for _ in range(200):
+                if start is None or start not in skipped:
+                    break
+                start = next_occurrence(first, event["RRULE"], start + datetime.timedelta(seconds=1), zone)
         start = None if start is None else _in_local_time(start, zone)
-        if start is None or not (now - datetime.timedelta(hours=12) <= start <= now + datetime.timedelta(days=days)):
+        # (a day's event, a deadline say, is on all that day: by the hour, it went from the folder at noon)
+        on = start is not None and (
+            now.date() <= start.date() <= (now + datetime.timedelta(days=days)).date() if all_day
+            else now - datetime.timedelta(hours=12) <= start <= now + datetime.timedelta(days=days))
+        if not on:
             continue
         summary = event.get("SUMMARY", "Event").replace("\\,", ",").replace("\\;", ";").replace("\\n", " ")
         when = start.strftime(portable("%b %-d")) + ("" if (start.hour, start.minute) == (0, 0) else
                                                 start.strftime(portable(" %-I:%M %p")))
         link = event.get("URL", "").strip()
+        uid = QUrl.toPercentEncoding(event.get("UID", summary)).data().decode() + start.strftime("-%Y%m%d%H%M")
         if not link.lower().startswith(("http://", "https://")):
-            uid = QUrl.toPercentEncoding(event.get("UID", summary + when)).data().decode()
-            link = (base_url.split("#")[0] or "https://calendar.invalid/") + "#event-" + uid
+            # The calendar's site, not the calendar itself: that was its secret address, and opened, the whole .ics
+            # downloaded into your Downloads folder
+            site = QUrl(base_url)
+            home = f"{site.scheme()}://{site.authority()}/" if site.scheme() in ("http", "https") and site.host() \
+                else "https://calendar.invalid/"
+            link = home + "#event-" + uid
+        elif link in links and "#" not in link:
+            link += "#event-" + uid  # (events sharing one page, a club's: each its own item, not only the first)
+        links.add(link)
         items.append((start, f"{when} · {summary}", link))
     items.sort(key=lambda i: i[0])
     return [(title, link) for _start, title, link in items][:MAX_FETCH]
@@ -1103,6 +1175,19 @@ def reaches(live: dict) -> str | None:
     if live.get("kind") == "jira":
         return "token:" + jira_site(live.get("site", ""))
     return None
+
+
+def token_goes_to(live: dict) -> str:
+    """Where a folder's token is sent, said as reaches() checks it (the prompts asking whether to send it named the
+    folder's page address: a synced Jira folder whose site was changed asked about your team's site, and sent the
+    token to the other one; and a JSON one's http: address read the same as https:)."""
+    reach = reaches(live) or ""
+    if not reach.startswith("token:"):
+        return QUrl(live.get("url", "")).host() or "its site"
+    where = QUrl(reach.removeprefix("token:"))
+    port = f":{where.port()}" if where.port() not in (-1, 443 if where.scheme() == "https" else 80) else ""
+    return (where.host() + port if where.scheme() == "https" else f"{where.host()}{port} (not encrypted: http)") \
+        or "its site"
 
 
 def _here_path():

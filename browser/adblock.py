@@ -116,6 +116,9 @@ def _ace(host: str) -> str:
     return bytes(QUrl.toAce(host)).decode().lower() or host.lower()
 
 
+_SECOND_LEVELS = {"co", "com", "net", "org", "ac", "edu", "gov", "gob", "or", "ne", "go", "mil", "nic", "ltd", "plc"}
+
+
 def _site(host: str) -> str:
     """Rough "registrable domain": news.bbc.co.uk -> bbc.co.uk, cdn.example.com -> example.com. An IP address is
     its own site (127.0.0.1 isn't "0.1")."""
@@ -130,7 +133,10 @@ def _site(host: str) -> str:
     for size in (3, 2):
         if len(labels) > size and ".".join(labels[-size:]) in PUBLIC_SUFFIXES:
             return ".".join(labels[-size - 1:])
-    if len(labels) >= 3 and len(labels[-1]) == 2 and len(labels[-2]) <= 3:  # co.uk, com.au, ...
+    # A country's second level not listed (co.uk, com.au, …): only the usual names for one. Any short name under
+    # two letters was taken for one, so mail.web.de was its own site, not web.de's (as gmx.de, orf.at, srf.ch):
+    # ads allowed on web.de stayed blocked there, and web.de's own requests counted as another site's
+    if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVELS:
         return ".".join(labels[-3:])
     return ".".join(labels[-2:])
 

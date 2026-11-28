@@ -36,5 +36,7 @@ def set_skipped(settings, host, skipped):
     host = host.lower().removeprefix("www.")
     if skipped and host not in skip:
         skip.append(host)
-    elif not skipped and host in skip:
-        skip.remove(host)
+    elif not skipped:
+        # (every entry that keeps it light: docs.example.com is light by example.com's, and only its own taken out,
+        # turning it dark did nothing)
+        skip[:] = [s for s in skip if not (host == s or host.endswith("." + s))]

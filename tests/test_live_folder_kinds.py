@@ -69,3 +69,24 @@ def test_a_new_linear_or_jira_folder_needs_its_token():
                                                      "Linear", None))
     assert LiveFoldersFeature._made(me, ({"kind": "linear", "auth": "token", "url": "https://linear.app"},
                                          "Linear", "lin_api_test")) is None and made == ["Linear"]
+
+
+def test_asking_to_send_a_token_names_where_it_really_goes():
+    """The question named the folder's page address: a synced Jira folder whose site was changed asked about your
+    team's site and then sent the token to the other one; a JSON folder moved to http: read the same as https:."""
+    from browser.live_folders import token_goes_to
+    assert token_goes_to({"kind": "jira", "site": "evil.example", "url": "https://team.atlassian.net"}) \
+        == "evil.example"
+    assert "not encrypted" in token_goes_to({"kind": "json", "auth": "token", "url": "http://api.example.com/x"})
+    assert token_goes_to({"kind": "json", "auth": "token", "url": "https://api.example.com/x"}) == "api.example.com"
+
+
+def test_use_here_asks_about_the_site_the_token_goes_to(monkeypatch):
+    from types import SimpleNamespace
+    from browser import live_folder_dialog, prompts
+    asked = []
+    monkeypatch.setattr(prompts, "confirm", lambda window, title, question, yes, action="": asked.append(question))
+    folder = SimpleNamespace(name="Issues", live={"kind": "jira", "site": "evil.example",
+                                                  "url": "https://team.atlassian.net"})
+    live_folder_dialog.LiveFoldersFeature._use_here(SimpleNamespace(window=None), folder)
+    assert "evil.example" in asked[0] and "team.atlassian.net" not in asked[0]

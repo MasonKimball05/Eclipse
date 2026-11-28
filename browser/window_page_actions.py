@@ -16,13 +16,26 @@ from .page_actions import markdown_link, safe_filename
 
 
 class PageActions:
+    def _page_asks_to_print(self, view):
+        """window.print(): only from the page in front of you. A tab in the background (a receipt's onload=print())
+        put the dialog over the one you were looking at, and Print printed the hidden one."""
+        if view.isVisible() and view.window().isActiveWindow():
+            self.print_page(view)
+
     def print_page(self, view=None):
         view = view if isinstance(view, QWebEngineView) else self._current_view()
-        if view is None or self._printing is not None:
+        if view is None or self._printing is not None or getattr(self, "_print_dialog_up", False):
             return
         from PyQt6.QtPrintSupport import QPrintDialog, QPrinter  # only loaded when someone prints
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        if QPrintDialog(printer, self).exec() != QPrintDialog.DialogCode.Accepted:
+        dialog = QPrintDialog(printer, self)
+        self._print_dialog_up = True  # (while it's up, not only once it's printing: a second one came over it)
+        try:
+            accepted = dialog.exec() == QPrintDialog.DialogCode.Accepted
+        finally:
+            self._print_dialog_up = False
+            dialog.deleteLater()  # (one left for each print, all session)
+        if not accepted or sip.isdeleted(view):
             return
         self._printing = (view, printer)  # Qt needs the printer until it's done
 

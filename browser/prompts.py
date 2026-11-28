@@ -48,18 +48,18 @@ def confirm_now(parent, title: str, text: str, *, action: str = "OK") -> bool:
     global _asking
     if _asking:
         return False
-    if parent is not None and native.available() and (where := _where(parent)) is not None:
-        _asking = True
-        try:
+    _asking = True  # (Qt's box too: it waits as the sheet does, and a second came up inside the first's wait)
+    try:
+        if parent is not None and native.available() and (where := _where(parent)) is not None:
             answer = native.ask({**where, **_dark(parent), "title": title, "text": text,
                                  "buttons": [action, "Cancel"], "style": "warning"})
-        finally:
-            _asking = False
-        if answer >= 0:
-            return answer == 0
-    return QMessageBox.question(parent, title, _plain(text), QMessageBox.StandardButton.Cancel |
-                                QMessageBox.StandardButton.Save, QMessageBox.StandardButton.Cancel) \
-        == QMessageBox.StandardButton.Save
+            if answer >= 0:
+                return answer == 0
+        return QMessageBox.question(parent, title, _plain(text), QMessageBox.StandardButton.Cancel |
+                                    QMessageBox.StandardButton.Save, QMessageBox.StandardButton.Cancel) \
+            == QMessageBox.StandardButton.Save
+    finally:
+        _asking = False
 
 
 def _let_go():
@@ -102,6 +102,10 @@ def _next():
         parent, ask = _waiting.pop(0)
         if not sip.isdeleted(parent):
             ask()
+            # (asked in Qt's box, answered already: nothing will close to ask the next, which then waited, and every
+            # question after it, unasked)
+            if not _busy():
+                run_waiting()
             return
 
 
@@ -110,6 +114,8 @@ def _in_turn(function):
     def asked(parent, *args, **kwargs):
         if parent is not None and native.available() and (_busy() or _waiting):
             _waiting.append((parent, functools.partial(function, parent, *args, **kwargs)))
+            if not _busy():
+                run_waiting()  # (only waiting behind others waiting, nothing up: asked in turn, not left)
             return None
         return function(parent, *args, **kwargs)
     return asked

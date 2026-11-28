@@ -5,7 +5,7 @@
 import json
 
 from PyQt6 import sip
-from PyQt6.QtCore import QObject, QTimer
+from PyQt6.QtCore import QObject, Qt, QTimer
 
 from . import native
 from .library import SECTIONS, SHOW_AT_MOST, LibraryWindow, day_label, when
@@ -24,7 +24,7 @@ class NativeLibrary(QObject):
         self._entries: list[dict] = []
         self._icons: dict[str, str] = {}  # (each site's icon as a picture, made once)
         self._sent = ""
-        self._poll = QTimer(self, interval=POLL_MS, timeout=self.refresh)
+        self._poll = QTimer(self, interval=POLL_MS, timeout=self._tick)
 
     def open(self, section="history"):
         self.qt.section = section
@@ -62,7 +62,8 @@ class NativeLibrary(QObject):
 
     def describe(self) -> dict:
         qt = self.qt
-        self._entries = qt.matching(self.query)[:SHOW_AT_MOST]
+        found = qt.matching(self.query)
+        self._entries = found[:SHOW_AT_MOST]
         entries, icons = [], {}
         # Each entry keeps its number while it's listed: numbered by where it was, a page loading while a row's
         # menu was open (a new entry at the top) had Remove take a different page out of your history
@@ -77,6 +78,8 @@ class NativeLibrary(QObject):
             i = kept[key] = ids[key]
             self._by_id[i] = entry
             key = self._icon_key(entry["url"])
+            if len(self._icons) > 600:
+                self._icons.clear()  # (one per site and color ever listed, for the whole session: kept to some)
             if key not in self._icons:
                 self._icons[key] = native.png(qt._icon(entry["url"]).pixmap(32, 32))
             icons[key] = self._icons[key]
@@ -86,18 +89,33 @@ class NativeLibrary(QObject):
                             "web": entry["url"].startswith("http"), "note": entry["url"].startswith("note:"),
                             "file": "path" in entry})
         self._ids = kept
-        total = len(qt.matching(""))
+        total = len(found) if not self.query else len(qt.matching(""))  # (not read twice when there's no search)
         return {"entries": entries, "icons": icons, "empty": qt.empty_text(self.query), "query": self.query,
                 "clear": {"history": "Clear History…", "archive": "Empty Archive…"}.get(qt.section, ""),
                 "can_clear": total > 0, "count": total, "grouped": qt.section in ("history", "archive")}
 
     def _icon_key(self, url: str) -> str:
+        """What a row's picture is: a site's own section's icon where it has one (google.com/maps, a subreddit), and
+        whether it's the real icon or a letter, in this theme's color. By host alone, one row's picture went for
+        every page of its site, a letter drawn before the icon came stayed all session, and a note's kept the color
+        of the Space it was drawn in."""
+        from . import storage
         from .models import display_host
+        theme = self.browser.theme
         if url.startswith("note:"):
-            return "note"
+            return f"note:{theme.accent_text.name()}"
         if url.startswith("file:"):
-            return "answer"
-        return display_host(url) or url[:40]
+            return f"answer:{theme.accent_text.name()}"
+        section = storage._section_key(url)
+        site = section if section and storage._cached(section) is not None else display_host(url) or url[:40]
+        return f"{site}:icon" if storage.favicon(url) is not None else f"{site}:{theme.accent.name()}"
+
+    def _tick(self):
+        # (only while Eclipse is the app you're using: every page read again each tick, all day, in the background;
+        # coming back to the window reads them again anyway, its "focus")
+        from PyQt6.QtWidgets import QApplication
+        if QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
+            self.refresh()
 
     def refresh(self):
         if self.page is None or sip.isdeleted(self.qt):

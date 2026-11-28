@@ -8,6 +8,7 @@ import os
 import threading
 from pathlib import Path
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QStackedWidget,
                              QToolButton, QVBoxLayout, QWidget)
@@ -211,7 +212,9 @@ class Welcome(FadesIn, QWidget):
             self._finished()
             return
         name = self._queue.pop(0)
-        secret = self._secret = _Secret(self)
+        # (not the window's: closed while macOS asked for the browser's key, it went with the window, and the answer,
+        # Allow, came to nothing: no passwords brought over, the browsers after it skipped, and nothing said)
+        secret = self._secret = _Secret(QApplication.instance())
         secret.got.connect(lambda key, n=name: self._passwords(n, key))
         threading.Thread(target=lambda: secret.got.emit(password_store.browser_secret(name)), daemon=True).start()
 
@@ -225,9 +228,17 @@ class Welcome(FadesIn, QWidget):
         except Exception as error:  # (locked, a damaged database: say so, and go on to the next)
             self.summary.append(f"{name}'s passwords: couldn't be brought over ({error or 'locked'})")
         finally:
+            self._secret.deleteLater()
             self._next_passwords()
 
     def _finished(self):
+        if sip.isdeleted(self):
+            return  # (closed meanwhile: what came over came, with no window to say so)
+        # (the Space an import has made yours: the starter one it was built for may have made way)
+        space = self.window_.store.active_space
+        self.space_label.setText(f"Your Space's color ({space.name}):")
+        for swatch, (_name, color) in zip(self.swatches, PALETTE):
+            swatch.setChecked(color == space.color)
         self.result.setText("Brought over: " + "; ".join(self.summary) + "." if self.summary else "")
         self.result.setVisible(bool(self.summary))
         self.pages.setCurrentIndex(1)
@@ -261,7 +272,8 @@ class Welcome(FadesIn, QWidget):
             default.addWidget(make)
         v.addLayout(default)
         v.addSpacing(8)
-        v.addWidget(QLabel(f"Your Space's color ({window.store.active_space.name}):"))
+        self.space_label = QLabel(f"Your Space's color ({window.store.active_space.name}):")
+        v.addWidget(self.space_label)
         swatches = QHBoxLayout()
         swatches.setSpacing(8)
         self.swatches = []

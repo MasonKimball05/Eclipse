@@ -171,13 +171,25 @@ struct DownloadRowView: View {
     @EnvironmentObject var model: PageModel
     let item: JSON
 
+    /// Finder's icon for a file, asked once: asked at every redraw, every finished row looked it up again four times a
+    /// second while anything downloaded
+    @MainActor private static var icons: [String: NSImage] = [:]
+
+    @MainActor static func icon(_ path: String) -> NSImage {
+        if let found = icons[path] { return found }
+        if icons.count > 300 { icons.removeAll() }
+        let image = NSWorkspace.shared.icon(forFile: path)
+        icons[path] = image
+        return image
+    }
+
     var body: some View {
         let running = item.str("state") == "running"
         let path = item.str("path")
         HStack(alignment: .top, spacing: 10) {
             Group {
                 if !path.isEmpty {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable()
+                    Image(nsImage: DownloadRowView.icon(path)).resizable()
                 } else {
                     Image(systemName: item.str("symbol")).font(.title3).foregroundStyle(.secondary)
                 }

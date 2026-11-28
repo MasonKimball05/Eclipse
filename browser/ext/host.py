@@ -369,8 +369,10 @@ class ExtensionHost(QObject):
         if not extension_page:
             page.navigation_filter = lambda url, main, kind=None: self._before_navigation(page, url, main, kind)
             page.extension_messages = lambda message: self.world_call(page, message)
-            # A new document starts fresh worlds (their runtimes say hello again)
-            page.loadStarted.connect(lambda: self._drop_bridges(page, worlds_only=True))
+            # A new document starts fresh worlds (their runtimes say hello again), and a fresh connection for the page
+            # itself: kept, a tab's extension page (options.html) left its ports open (a native helper running for
+            # each reload), and one extension's replies and port messages went on to the next one's page there
+            page.loadStarted.connect(lambda: self._new_document(page, channel))
         self.bridges.append(bridge)
         page.destroyed.connect(lambda: self._drop_bridges(page))
         return bridge
@@ -559,6 +561,16 @@ class ExtensionHost(QObject):
     def _external_patterns(ext) -> list[str]:
         patterns = (ext.manifest.get("externally_connectable") or {}).get("matches") or []
         return [r for r in map(match_pattern, patterns) if r]
+
+    def _new_document(self, page, channel):
+        old = [b for b in self.bridges if b.page is page and type(b) is PageBridge]
+        self._drop_bridges(page)
+        for bridge in old:
+            channel.deregisterObject(bridge)
+        if old:
+            bridge = PageBridge(self, page)
+            channel.registerObject("pbHost", bridge)
+            self.bridges.append(bridge)
 
     def _drop_bridges(self, page, worlds_only=False):
         self._frames.pop(page, None)  # a new document has new frames
@@ -1161,8 +1173,12 @@ class ExtensionHost(QObject):
                    "initiator": initiator.toString() if initiator.isValid() and initiator.host() else None,
                    "documentUrl": page}
         for listener_id, listener in list(self.web_request_listeners.items()):
-            if listener["bridge"] not in self.bridges:
-                del self.web_request_listeners[listener_id]  # its page has gone
+            ext = self.extensions.get(listener["ext"])
+            if listener["bridge"] not in self.bridges or ext is None or not getattr(ext, "enabled", True) \
+                    or listener["ext"] in self._removed:
+                # its page has gone (or its extension, turned off or removed with a page of it still open, which went
+                # on being told every request)
+                del self.web_request_listeners[listener_id]
                 continue
             if listener["types"] and rtype not in listener["types"]:
                 continue
@@ -1410,7 +1426,12 @@ class ExtensionHost(QObject):
                 bridge.send("gm.value:" + script_id, change)
 
     def _m_gm_openInTab(self, bridge, script_id, url, background):
-        self.browser.open_url(url, background=bool(background))
+        # Web pages only: another extension's pages (none of them its to open, nor exposed to sites), your files and
+        # javascript: were opened too
+        target = bridge.page.url().resolved(QUrl(str(url or "")))
+        if target.scheme() not in ("http", "https"):
+            raise PermissionError("GM_openInTab opens web pages only")
+        self.browser.open_url(target.toString(), background=bool(background))
 
     def _m_gm_setClipboard(self, bridge, script_id, text):
         QApplication.clipboard().setText(text)

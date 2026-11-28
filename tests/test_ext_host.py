@@ -501,3 +501,60 @@ def test_a_port_offered_to_a_page_that_moved_on_closes(store):
     assert port_id in host._ports
     host._forget_bridge(receiver)  # (its page went somewhere else before it accepted)
     assert port_id not in host._ports and f"port.disconnect:{port_id}" in told
+
+
+def test_a_removed_extensions_open_page_stops_hearing_requests_and_gm_open_in_tab_opens_web_pages_only(store):
+    """Removed (or turned off) with its options page still open, an extension's webRequest listener went on being told
+    every request it matched. And GM_openInTab opened anything: another extension's own pages, your files."""
+    import pytest
+    host = _host(store, [("ads", {"host_permissions": ["*://*.example/*"], "permissions": ["webRequest"]})])
+    sent = []
+
+    class Bridge:
+        def send(self, name, args):
+            sent.append(args[1])
+    bridge = Bridge()
+    host.bridges.add(bridge) if isinstance(host.bridges, set) else host.bridges.append(bridge)
+    host.web_request_listeners[1] = {"ext": "ads", "event": "onBeforeRequest", "urls": [r".*"], "types": None,
+                                     "tab": None, "headers": False, "body": False, "bridge": bridge,
+                                     "access": host.extensions["ads"].host_patterns}
+
+    class Info:
+        def requestUrl(self): return QUrl("https://t.example/collect")
+        def resourceType(self): return 0
+        def firstPartyUrl(self): return QUrl("https://a.example/")
+        def initiator(self): return QUrl("https://a.example")
+        def requestMethod(self): return b"GET"
+    host._removed.add("ads")
+    host.observe_request(Info())
+    assert sent == [] and 1 not in host.web_request_listeners
+    opened = []
+    host.browser.open_url = lambda url, background=False: opened.append(url)
+    page = PageBridge(host, FakePage("https://site.example/a"))
+    for bad in ("pbext://other/options.html", "file:///Users/me/.ssh/id_rsa", "javascript:alert(1)"):
+        with pytest.raises(PermissionError):
+            host._m_gm_openInTab(page, "s", bad, True)
+    host._m_gm_openInTab(page, "s", "/b", True)
+    assert opened == ["https://site.example/b"]
+
+
+def test_a_tabs_extension_page_gets_a_fresh_connection_when_it_loads_again(store):
+    """One connection for the tab's page through every load: an options page's ports stayed open when it reloaded
+    (its background never told, a native helper left running for each), and when the tab went from one extension's
+    page to another's, the first one's port messages and replies went on to the second."""
+    from PyQt6.QtWebChannel import QWebChannel
+    host = _host(store)
+    tab_page = FakePage("pbext://demo/options.html")
+    background = PageBridge(host, FakePage("pbext://demo/bg.html"))
+    first = PageBridge(host, tab_page)
+    channel = QWebChannel()
+    channel.registerObject("pbHost", first)
+    host.bridges += [background, first]
+    told = []
+    background.event.connect(lambda kind, payload: told.append(kind))
+    port_id = host._m_port_open(first, "demo", "chat", None)
+    host._m_port_accept(background, "demo", port_id)
+    host._new_document(tab_page, channel)  # (it loaded again)
+    assert port_id not in host._ports and f"port.disconnect:{port_id}" in told
+    fresh = [b for b in host.bridges if b.page is tab_page]
+    assert len(fresh) == 1 and fresh[0] is not first and channel.registeredObjects()["pbHost"] is fresh[0]

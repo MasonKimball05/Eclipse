@@ -37,6 +37,7 @@ final class SyncStore {
 
     /// The folder you picked (a security-scoped address, good while the picker's access lasts: kept as a bookmark).
     func choose(_ url: URL) {
+        retries = 0  // (a new folder gets its own tries at what's still coming down)
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) else {
@@ -54,6 +55,7 @@ final class SyncStore {
     }
 
     func forget() {
+        retries = 0
         UserDefaults.standard.removeObject(forKey: Self.bookmarkKey)
         folder = nil
         synced = nil
@@ -96,6 +98,11 @@ final class SyncStore {
             let items = state.merge(read.files).apply
             synced = Synced(items: items)
             if read.pending == 0 { Cache.write(items) }  // (kept once it's all there: never a part of it)
+        } else if synced == nil {
+            // (a folder with nothing to read in it yet: its own empty page, "Downloading from iCloud" while files are on
+            // their way, with the menu to choose another. Left as nothing, it said "Reading your Spaces…" for good,
+            // with no way out)
+            synced = Synced(items: [:])
         }
         if !read.files.isEmpty {
             devices = read.files.map {
@@ -142,7 +149,10 @@ final class SyncStore {
             let key = URLResourceKey.ubiquitousItemDownloadingStatusKey
             let listed = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [key])) ?? []
             for file in listed where file.pathExtension == "json" {
-                if (try? file.resourceValues(forKeys: [key]))?.ubiquitousItemDownloadingStatus == .notDownloaded {
+                // (not only ones not brought down: an older copy than iCloud has, "downloaded" but not "current", was
+                // read as it was, and kept for offline as the whole of it: a Space deleted on the Mac stayed)
+                let status = (try? file.resourceValues(forKeys: [key]))?.ubiquitousItemDownloadingStatus
+                if let status, status != .current {
                     try? FileManager.default.startDownloadingUbiquitousItem(at: file)
                     read.pending += 1
                 }

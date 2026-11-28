@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox,
 
 from . import forms, keychain, prompts
 from .features import Feature
-from .live_folders import (DEFAULT_ROOT, GITHUB, JIRA_DEFAULT_JQL, LIMIT_CHOICES, MAX_ITEMS, REFRESH_CHOICES,
+from .live_folders import (DEFAULT_ROOT, token_goes_to, GITHUB, JIRA_DEFAULT_JQL, LIMIT_CHOICES, MAX_ITEMS, REFRESH_CHOICES,
                            LiveFolders, item_limit, jira_site, reaches, refresh_minutes, allow_here, allowed_here, feed_name,
                            github_repo, mark_seen, token_account)
 from .models import walk_tabs
@@ -631,7 +631,7 @@ class LiveFoldersFeature(Feature):
 
     def _ask_token(self, folder):
         window = self.window
-        site = QUrl(folder.live.get("url", "")).host() or "its site"
+        site = token_goes_to(folder.live)
         def given(token):
             if not token.strip():
                 return
@@ -706,7 +706,7 @@ class LiveFoldersFeature(Feature):
             question = (f"Look for changes in the git repos in {live.get('root') or DEFAULT_ROOT}?\n\nA repo's own "
                         "settings can make git run programs on this computer, so only say yes to a folder you trust.")
         else:
-            question = (f"Send this folder's token from the Keychain to {QUrl(live.get('url', '')).host()}?\n\n"
+            question = (f"Send this folder's token from the Keychain to {token_goes_to(live)}?\n\n"
                         "It was set up, or changed, on another computer.")
         def yes():
             allow_here(folder)

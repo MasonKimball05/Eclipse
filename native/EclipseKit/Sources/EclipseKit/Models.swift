@@ -86,7 +86,9 @@ public struct Synced: Equatable, Sendable {
             let id = String(key.dropFirst("space:".count))
             spaces[id] = Space(id: id, json: data)
         }
-        let order = (items[SyncKey.order]?.array ?? []).compactMap { $0.string }
+        // (each once: one named twice, in a damaged order, was two pages of one id, and SwiftUI's paging broke)
+        var seen = Set<String>()
+        let order = (items[SyncKey.order]?.array ?? []).compactMap { $0.string }.filter { seen.insert($0).inserted }
         let ordered = order.compactMap { spaces[$0] }
         let rest = spaces.values.filter { !order.contains($0.id) }.sorted { $0.name < $1.name }
         self.spaces = ordered + rest  // (a Space the order doesn't have yet: after the others)

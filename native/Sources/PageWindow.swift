@@ -15,8 +15,10 @@ final class PageModel: ObservableObject {
 
     init(id: Int32, state: [String: Any]) {
         self.id = id
+        var state = state
+        let pictures = state.removeValue(forKey: "icons_add")  // (as merge does: kept as images, not as text too)
         self.state = state
-        if let pictures = state["icons_add"] { merge(["icons_add": pictures]) }
+        if let pictures { merge(["icons_add": pictures]) }
     }
 
     func merge(_ more: [String: Any]) {
@@ -200,7 +202,9 @@ final class PageWindow: NSObject, NSWindowDelegate {
         }
         guard let wanted = (model.state["sheet_view"] as? NSNumber)?.uintValue, wanted != 0 else { return nil }
         return NSApp.windows.first { window in
-            window.isVisible && window.contentView.map { UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()) } == wanted
+            // (not one with a sheet on it already: AppKit queues the second out of sight, till the first goes)
+            window.isVisible && window.attachedSheet == nil
+                && window.contentView.map { UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()) } == wanted
         }
     }
 

@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field
 
 from PyQt6.QtWebEngineCore import QWebEngineScript
 
-from .patterns import glob_pattern, match_pattern
+from .patterns import glob_pattern, match_pattern, qt_header
 
 RUN_AT = {
     "document-start": QWebEngineScript.InjectionPoint.DocumentCreation,
@@ -144,7 +144,9 @@ def build_script(script: Userscript, required_code: str, values: dict, world: in
 }})();"""
     qscript = QWebEngineScript()
     qscript.setName("pbx-userscript-" + script.id)
-    qscript.setSourceCode(source)
+    # Where it may run, said to Qt too (its own block is taken out: this one, made here, has only that): the check
+    # above is in the same text as the script's own, which can close it early and run on every page
+    qscript.setSourceCode(qt_header(globs=script.matches or ["*://*/*"]) + source)
     qscript.setInjectionPoint(RUN_AT[script.run_at])
     if script.uses_gm:
         qscript.setWorldId(world if world is not None else QWebEngineScript.ScriptWorldId.ApplicationWorld)

@@ -155,3 +155,27 @@ def test_reader_s_translate_button_comes_back_when_theres_nothing_to_translate(q
     translator._collecting.add(id(view))
     translator._collected(view, None, "English")
     assert button.text == "Translate"
+
+
+def test_an_update_whose_new_requirements_wont_install_is_undone(checkout, tmp_path, monkeypatch):
+    """pip failing (offline part way) still said "Updated" and restarted, into code whose packages weren't there:
+    it didn't open again, from the Dock or anywhere, till ./run.sh was run in Terminal."""
+    work, other = checkout
+    venv = tmp_path / "venv"
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    monkeypatch.setattr(self_update, "VENV", venv)
+    monkeypatch.setattr(self_update, "venv_python", lambda: python)
+    real = subprocess.run
+    monkeypatch.setattr(self_update.subprocess, "run", lambda args, **k: subprocess.CompletedProcess(
+        args, 1, "", "network down") if args[0] == str(python) else real(args, **k))  # (pip fails; git as it is)
+    (other / "requirements.txt").write_text("PyQt6\nrequests\n")
+    (other / "main.py").write_text("import requests\n")
+    _git(other, "commit", "-am", "Needs requests")
+    _git(other, "push")
+    assert self_update.inspect()["state"] == "available"
+    ok, message = self_update.apply_update()
+    assert not ok and "requirements" in message
+    assert (work / "main.py").read_text() == "v1\n"  # (as it was)
+    assert self_update.inspect(fetch=False)["state"] == "available"  # (and offered again)

@@ -108,3 +108,45 @@ def test_an_error_in_code_macos_calls_back_is_logged(monkeypatch):
         raise RuntimeError(f"couldn't open {item}")
     assert macos._reported(broken, "space-1") is None
     assert logged == ["couldn't open space-1"]
+
+
+def test_away_queue_doesnt_mix_two_issues_when_the_tab_moves_on_while_homebase_answers(qapp, monkeypatch):
+    """Clicked on #12, the tab went to #13 before homebase answered: the task said #12, with #13's title, text and
+    address."""
+    from PyQt6.QtWebEngineWidgets import QWebEngineView
+    from browser import integrations_ui
+    from browser.integrations_ui import AppsUI
+    answer = []
+
+    class Page:
+        def runJavaScript(self, code, world, callback):
+            answer.append(callback)
+
+    class View(QWebEngineView):
+        def page(self):
+            return Page()
+
+    class Homebase:
+        def projects(self, done):
+            done(["Eclipse"], None)
+
+    class Browser:
+        homebase = Homebase()
+        toasts = []
+
+        def toast(self, text, *args):
+            self.toasts.append(text)
+
+    class Tab:
+        url = "https://github.com/MasonKimball05/Eclipse/issues/12"
+        label = "#12"
+        view = View()
+    confirmed = []
+    apps = AppsUI.__new__(AppsUI)
+    apps.browser = apps.feature = Browser()
+    monkeypatch.setattr(apps, "_confirm_away", lambda *a, **k: confirmed.append(a), raising=False)
+    tab = Tab()
+    apps.issue_to_away(tab)
+    tab.url = "https://github.com/MasonKimball05/Eclipse/issues/13"  # (went on to the next issue)
+    answer[0]({"title": "Issue 13", "body": "thirteen"})
+    assert confirmed == [] and apps.browser.toasts

@@ -104,9 +104,14 @@ def start() -> dict | None:
 def clean_exit():
     """Call as the app quits normally."""
     global _native_log
+    marker = storage.data_dir() / MARKER
     try:
-        (storage.data_dir() / MARKER).unlink(missing_ok=True)
-    except OSError:
+        # (only this run's: another started as this one was quitting, its door already open, wrote its own, and taken
+        # away here, its crash after was never told)
+        mine = marker.read_text().split()[:1] == [str(os.getpid())]
+        if mine:
+            marker.unlink(missing_ok=True)
+    except (OSError, IndexError):
         pass
     if _native_log is not None:
         faulthandler.disable()

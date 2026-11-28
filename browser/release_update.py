@@ -158,19 +158,25 @@ STARTED = "started"  # (in work_dir: the new copy writes it once it's been runni
 
 # Run by /bin/sh once this process has quit: $0 the pid, $1 this copy, $2 the new one, $3 where the old goes, $4 the
 # file the new copy writes once it's started. Then:
-#   - another copy still running from here (a link clicked in Mail as this one quit): nothing's swapped (moved, the
-#     copy running from it went on from a folder that was then deleted)
+#   - another copy still running from here (a link clicked in Mail as this one quit, or another account's): nothing's
+#     swapped (moved, the copy running from it went on from a folder that was then deleted); if it isn't this
+#     account's, this one's opened again
 #   - the new copy not started in a minute and a half, and not running: the old one's put back (one that quit as it
 #     opened, as 26.1.3.0 did, left nothing to go back to: its first act was to delete the old copy)
 SWAP = ('open="${ECLIPSE_OPEN:-/usr/bin/open}"; wait="${ECLIPSE_SWAP_WAIT:-450}"; '
+        'quit_wait="${ECLIPSE_QUIT_WAIT:-300}"; '
+        # (the path as a pattern, its (, ), . and the like taken as themselves: "Eclipse (1).app" never matched)
+        "pat=$(printf '%s' \"$1/Contents/\" | sed 's/[][\\.*^$(){}?+|]/\\\\&/g'); "
+        'running() { pgrep -f "$pat" >/dev/null; }; mine() { pgrep -u "$(id -u)" -f "$pat" >/dev/null; }; '
         'while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; '
-        'i=0; while pgrep -f "$1/Contents/" >/dev/null && [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done; '
-        'if pgrep -f "$1/Contents/" >/dev/null; then exit 0; fi; '
+        'i=0; while running && [ $i -lt "$quit_wait" ]; do sleep 0.2; i=$((i+1)); done; '
+        # (another account's copy, open from the same place: left alone, but this one opened again, not gone)
+        'if running; then mine || exec "$open" -n "$1"; exit 0; fi; '
         'rm -rf "$3" "$4"; '
         'if mv "$1" "$3"; then mv "$2" "$1" || { mv "$3" "$1"; exec "$open" -n "$1"; }; else exec "$open" -n "$1"; fi; '
         '"$open" -n "$1"; '
         'i=0; while [ ! -e "$4" ] && [ $i -lt "$wait" ]; do sleep 0.2; i=$((i+1)); done; '
-        'if [ ! -e "$4" ] && ! pgrep -f "$1/Contents/" >/dev/null; then '
+        'if [ ! -e "$4" ] && ! running; then '
         'rm -rf "$1"; mv "$3" "$1" && exec "$open" -n "$1"; fi')
 
 

@@ -138,11 +138,43 @@ def _folder():
     return storage.private_folder(storage.data_dir() / "passkeys")
 
 
+UNREADABLE = "Your passkeys' list can't be read, so nothing's been changed: try again after restarting Eclipse"
+
+
+def _list_path():
+    return storage.data_dir() / "passkeys" / "passkeys.json"
+
+
+def _read_list() -> dict | None:
+    """The list, or None if there's none. One that can't be read is left where it is (set aside, as other files are,
+    every passkey went from Eclipse at once, the next one made wrote a list of just itself, and a PIN change then
+    dropped every other passkey's key from the recovery copy): ValueError."""
+    try:
+        return json.loads(_list_path().read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        raise ValueError(UNREADABLE) from error
+
+
+def _list_readable() -> bool:
+    try:
+        _read_list()
+        return True
+    except ValueError:
+        return False
+
+
 def all_passkeys() -> list[dict]:
-    return (storage.read_json(storage.data_dir() / "passkeys" / "passkeys.json") or {}).get("passkeys", [])
+    try:
+        return (_read_list() or {}).get("passkeys", [])
+    except ValueError:
+        return []  # (none offered till it can be read: but nothing written over it, _save_list)
 
 
 def _save_list(passkeys):
+    if not _list_readable():
+        raise OSError(UNREADABLE)
     storage.write_json(_folder() / "passkeys.json", {"version": 1, "passkeys": passkeys}, private=True)
 
 
@@ -173,6 +205,8 @@ def create(rp_id: str, rp_name: str, user_id: str, user_name: str, display_name:
     {id, clientDataJSON, attestationObject, authenticatorData, publicKey}."""
     from cryptography.hazmat.primitives import serialization  # (here, not at launch: it takes a moment to load)
     from cryptography.hazmat.primitives.asymmetric import ec
+    if not _list_readable():
+        raise OSError(UNREADABLE)  # (before a key's kept for it in the Keychain, with nowhere to list it)
     private = ec.generate_private_key(ec.SECP256R1())
     credential = os.urandom(16)
     passkey = {"id": b64url(credential), "rp_id": rp_id, "rp_name": rp_name[:100], "user_id": user_id,
@@ -262,7 +296,9 @@ def _reseal(new: bytes, old: bytes | None):
     for passkey in all_passkeys():
         if (der := secure_store.load(KEY_ACCOUNT.format(passkey["id"]))) is not None:
             keys[passkey["id"]] = b64url(der)
-    _write_vault(new, {k: v for k, v in keys.items() if any(p["id"] == k for p in all_passkeys())})
+    if _list_readable():
+        keys = {k: v for k, v in keys.items() if any(p["id"] == k for p in all_passkeys())}
+    _write_vault(new, keys)  # (a list that can't be read: every key in the copy kept, none dropped as unlisted)
 
 
 def _vault_opens(key: bytes) -> bool:
@@ -306,6 +342,16 @@ def _restore(key: bytes) -> int:
     for passkey in missing():
         if keys.get(passkey["id"]):
             brought += bool(secure_store.store(KEY_ACCOUNT.format(passkey["id"]), unb64url(keys[passkey["id"]])))
+    # And ones made here while the PIN still needed entering (kept out of the copy then, not to write over it): in
+    # now. Left out, they were never in it, though said to be backed up, and gone on the next Mac
+    if _vault_opens(key):
+        added = False
+        for passkey in all_passkeys():
+            if passkey["id"] not in keys and (der := secure_store.load(KEY_ACCOUNT.format(passkey["id"]))) is not None:
+                keys[passkey["id"]] = b64url(der)
+                added = True
+        if added:
+            _write_vault(key, keys)
     return brought
 
 

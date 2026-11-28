@@ -40,15 +40,21 @@ class TabSleep:
             if 0 <= j < len(spaces):
                 self.prepare_space(spaces[j])
 
-    def prepare_space(self, space):
-        """The tab `space` opens on, made or woken in the background, so a switch there shows it at once."""
+    def prepare_space(self, space, make=True):
+        """The tab `space` opens on, made or woken in the background, so a switch there shows it at once. `make`
+        False: woken only, not made (a page made holds the window up a third of a second: not mid-swipe)."""
         if self.saving_minutes or space is self.store.active_space or not space.active_tab_id:
             return
+        from . import memory
+        if self.store.settings.get("memory_saver", True) and memory.pressure() != memory.NORMAL:
+            return  # (memory short: a tab Memory Saver just put to sleep, woken again at every Space switch)
         tab = self.store.find_tab(space.active_tab_id)
         located = self.store.locate(tab) if tab is not None else None
         if located is None or located[1] is not space:
             return
         if tab.view is None:
+            if not make:
+                return
             tab.last_active = time.time()  # (looked at, as good as: Memory Saver doesn't put it straight back)
             self._ensure_view(tab)
         elif self.is_sleeping(tab):
@@ -111,21 +117,28 @@ class TabSleep:
                 slept += 1
         return slept
 
-    def sleep_unless_typed_in(self, tab):
+    def sleep_unless_typed_in(self, tab, done=None):
         """Put a background tab to sleep by itself (the idle timer, Memory Saver), unless something's been typed
         into it and not sent: asleep, it reloads, and a comment you were half way through went with it."""
         from .window import TYPED_IN  # (window imports this module)
         view = tab.view
         page = view.page()
         if page.lifecycleState() == QWebEnginePage.LifecycleState.Frozen:
-            self.put_to_sleep(tab)  # (frozen by Low Power Mode, it can't answer: as before)
+            # (frozen by Low Power Mode, it can't answer: what it said before it was frozen)
+            if not getattr(tab, "typed_when_frozen", False):
+                self.put_to_sleep(tab)
+                done and done(True)
+            else:
+                done and done(False)
             return
 
         def answered(typed):
             if typed is True or sip.isdeleted(view) or tab.view is not view:
+                done and done(False)  # (done: whether it went to sleep, for Memory Saver)
                 return
             if page.lifecycleState() != QWebEnginePage.LifecycleState.Discarded and not view.isVisible():
                 self.put_to_sleep(tab)
+                done and done(True)
         page.runJavaScript(TYPED_IN, QWebEngineScript.ScriptWorldId.ApplicationWorld, answered)
 
     def put_to_sleep(self, tab):

@@ -202,8 +202,12 @@ class Menus:
         add(edit, "Copy as Markdown Link", "Ctrl+Alt+Shift+C", self.copy_markdown_link)
         edit.addSeparator()
         add(edit, "Find…", "Ctrl+F", self.open_find)
-        add(edit, "Find Next", "Ctrl+G", lambda: self.content.find_bar.find())
-        add(edit, "Find Previous", "Ctrl+Shift+G", lambda: self.content.find_bar.find(backward=True))
+        # (with the find bar away, it comes back, as in Chrome: the last search's matches were lit on whatever page
+        # you were on, with nothing on screen to say so or clear them)
+        add(edit, "Find Next", "Ctrl+G", lambda: self.content.find_bar.find() if self.content.find_bar.isVisible()
+            else self.open_find())
+        add(edit, "Find Previous", "Ctrl+Shift+G", lambda: self.content.find_bar.find(backward=True)
+            if self.content.find_bar.isVisible() else self.open_find())
 
         view = bar.addMenu("View")
         add(view, "Toggle Sidebar", "Ctrl+S", self.toggle_sidebar)
@@ -317,6 +321,8 @@ class Menus:
         from .window import PAGE_ITEMS  # (window imports this module)
         front = QApplication.activeWindow()
         handler = getattr(front, "menu_action", None) if front is not None and front is not self else None
+        if handler is None and front is self and self.peek.isVisible() and self.peek.view is not None:
+            handler = self.peek.menu_action  # (a Peek's card up: the page in it, not the tab under it)
         if handler is None:
             run()
         elif not handler(text) and text not in PAGE_ITEMS and not text.startswith(("Tab ", "Space ")):

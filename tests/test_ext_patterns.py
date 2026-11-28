@@ -73,3 +73,12 @@ def test_extensions_never_reach_the_files_on_your_mac():
     everything = match_pattern("<all_urls>")
     assert re.match(everything, "https://example.com/") and not re.match(everything, "file:///Users/me/.ssh/id_rsa")
     assert match_pattern("file:///*") is None
+
+
+def test_tld_is_a_top_level_domain_not_anything_after_the_name():
+    """Taken for ".*": @include http*://www.paypal.tld/* ran (with its GM_* grants) on www.paypal.attacker.net."""
+    source = glob_pattern("http*://www.paypal.tld/*")
+    for url in ("https://www.paypal.com/x", "https://www.paypal.co.uk/x", "https://www.paypal.de/"):
+        assert re.search(source, url), url
+    for url in ("https://www.paypal.attacker.net/x", "https://www.paypal.com.evil.io/"):
+        assert not re.search(source, url), url

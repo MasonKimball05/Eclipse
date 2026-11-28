@@ -9,6 +9,12 @@ from browser import secure_store
 pytestmark = pytest.mark.mac  # (macOS's Keychain, on a throwaway keychain file)
 
 
+@pytest.fixture(autouse=True)
+def own_profile(monkeypatch):
+    """As your own profile (no throwaway folder): its items are under the usual name. (A keychain file still.)"""
+    monkeypatch.delenv("ECLIPSE_DATA_DIR", raising=False)
+
+
 @pytest.fixture
 def keychain(tmp_path):
     path = str(tmp_path / "test.keychain-db")
@@ -54,3 +60,26 @@ def test_an_item_under_the_old_name_moves_to_the_new_one(keychain, monkeypatch):
     assert secure_store.load("key", ref) == b"from before"
     dump = subprocess.run(["security", "dump-keychain", path], capture_output=True, text=True).stdout
     assert '"Eclipse Vault"' in dump and "PythonBrowser Vault" not in dump
+
+
+def test_deleting_one_also_deletes_its_copy_from_before_the_rename(keychain, monkeypatch):
+    """Moved over only when read: a passkey deleted without being read since kept its private key under the old
+    name."""
+    ref, path = keychain
+    monkeypatch.setattr(secure_store, "SERVICE", secure_store.OLD_SERVICE)
+    assert secure_store.store("passkey:old", b"private key", ref)
+    monkeypatch.setattr(secure_store, "SERVICE", "Eclipse Vault")
+    assert secure_store.delete("passkey:old", ref)
+    dump = subprocess.run(["security", "dump-keychain", path], capture_output=True, text=True).stdout
+    assert "PythonBrowser Vault" not in dump
+
+
+def test_a_throwaway_profiles_secrets_are_kept_apart_from_yours(keychain, monkeypatch, tmp_path):
+    """./run.sh --fresh shared your Keychain items: Set PIN… there wrote over your recovery key."""
+    ref, _path = keychain
+    assert secure_store.store("recovery-key", b"yours", ref)
+    monkeypatch.setenv("ECLIPSE_DATA_DIR", str(tmp_path / "fresh"))
+    assert secure_store.load("recovery-key", ref) is None
+    assert secure_store.store("recovery-key", b"the throwaway's", ref)
+    monkeypatch.delenv("ECLIPSE_DATA_DIR")
+    assert secure_store.load("recovery-key", ref) == b"yours"

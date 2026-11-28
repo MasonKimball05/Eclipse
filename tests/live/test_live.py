@@ -2525,3 +2525,84 @@ def test_keys_dont_reach_rows_hidden_behind_an_answer_and_answer_links_are_web_o
     bar.answer.anchorClicked.emit(QUrl("https://example.com/source"))
     assert opened == ["https://example.com/source"] and not bar.isVisible()
     bar.answer.hide()
+
+
+def test_a_cookie_banner_in_a_frame_is_left_alone_on_a_site_youve_allowed(window, site):
+    """The allowed sites were checked against the frame's own host (the consent tool's), never the site you're on: on
+    a site you'd allowed, a banner in a Sourcepoint or TrustArc frame was turned down anyway."""
+    from browser import cookies
+    profile = window.profile
+    try:
+        cookies.install(profile, True, {"127.0.0.1"})  # (this site allowed)
+        allowed = open_page(window, f"{site}/consent-frame.html")
+        pause(3)
+        assert allowed.view.title() == "Framed"  # (left alone)
+        window.close_tab(allowed)
+        cookies.install(profile, True, set())  # (and not allowed: turned down, as before)
+        turned_down = open_page(window, f"{site}/consent-frame.html")
+        assert wait_until(lambda: turned_down.view.title() == "REJECTED-IN-FRAME", 10)
+        window.close_tab(turned_down)
+    finally:
+        window.adblock._install_scripts(profile)
+
+
+def test_shift_return_finds_backward_and_find_next_brings_the_bar_back(window, site, monkeypatch):
+    """⇧↩ in the find bar went forward and back again (the field's own Return first), staying put; and ⌘G with the bar
+    away lit the last search's matches on whatever page you were on, with nothing on screen."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    open_page(window, f"{site}/article.html")
+    bar = window.content.find_bar
+    window.open_find()
+    searched = []
+    monkeypatch.setattr(bar, "find", lambda backward=False: searched.append(backward))
+    QTest.keyClick(bar.input, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    assert searched == [True]
+    QTest.keyClick(bar.input, Qt.Key.Key_Return)
+    assert searched == [True, False]
+    bar.close_bar()
+    assert wait_until(lambda: not bar.isVisible(), 1)
+    next(a for a in window.findChildren(__import__("PyQt6.QtGui", fromlist=["QAction"]).QAction)
+         if a.text() == "Find Next").trigger()
+    assert wait_until(bar.isVisible, 1)  # (the bar's back, rather than a search unseen)
+    bar.close_bar()
+
+
+def test_a_header_made_fixed_once_you_scroll_isnt_in_every_screenful(window, site, tmp_path):
+    """Fixed things were hidden once, at the top: a header the page makes fixed as you scroll (as many do) was in
+    every screenful of a whole-page screenshot after the first."""
+    window.store.settings["ytdlp"] = {"folder": str(tmp_path)}
+    tab = open_page(window, f"{site}/shot2.html")
+    saved = {}
+    window.toast = lambda text, action=None, label="Undo": saved.update(text=text, action=action)
+    window.save_page_screenshot()
+    assert wait_until(lambda: saved.get("text", "").startswith("Saved"), 15)
+    from PyQt6.QtGui import QImage
+    image = QImage(str(tmp_path / "Header on scroll.png"))
+    ratio = round(image.width() / tab.view.width())
+    purple = [y for y in range(0, image.height() // ratio, 10)
+              if (c := image.pixelColor(image.width() // 2, y * ratio)).red() > 100 and c.green() < 40
+              and c.blue() > 100]
+    assert purple and max(purple) < 60, purple  # (once, at the top)
+    window.close_tab(tab)
+
+
+def test_a_panes_close_button_leaves_the_others_and_a_full_split_makes_no_stray_tab(window, site):
+    """Its × made that tab current (the press), then taking it out showed it alone, the other panes gone from the
+    screen. And opening one more in a full Split View left a tab behind in Today, never opened."""
+    tabs = [open_page(window, f"{site}/index.html?{i}") for i in range(4)]
+    window.split_tabs(tabs)
+    assert wait_until(lambda: window.store.split_of(tabs[0]), 3)
+    window.activate_tab(tabs[1])  # (as the press on its × made it)
+    window.remove_from_split(tabs[1])
+    assert wait_until(lambda: tabs[1] not in (window.store.split_of(tabs[0]) or []), 3)
+    assert wait_until(lambda: window.current_tab in tabs[0:1] + tabs[2:], 3)
+    window.add_to_split(tabs[1], tabs[0])
+    assert wait_until(lambda: len(window.store.split_of(tabs[0]) or []) == 4, 3)
+    before = len(window.store.active_space.today)
+    window.open_in_split(f"{site}/links.html")
+    pause(0.5)
+    assert len(window.store.active_space.today) == before
+    window.store.remove_from_split(tabs[0])
+    for tab in tabs:
+        window.close_tab(tab)

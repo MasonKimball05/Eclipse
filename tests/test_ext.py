@@ -34,7 +34,10 @@ def test_userscript_build_worlds():
     built = userscripts.build_script(gm, "", {"runs": 3})
     assert built.worldId() == QWebEngineScript.ScriptWorldId.ApplicationWorld
     assert '"runs": 3' in built.sourceCode()
-    assert "==UserScript==" not in built.sourceCode()  # Qt must not apply its own @match reading
+    # Qt must not apply the script's own block (its @run-at, @grant…): only one made here, of where it may run
+    head = built.sourceCode().split("==/UserScript==")[0]
+    assert "@run-at" not in head and "@grant" not in head and "@name" not in head
+    assert "// @match *://*/*" in head and "file:" not in head  # (and never your files)
     assert userscripts.build_script(gm, "", {}, 42).worldId() == 42  # its own world, given by the host
     plain = userscripts.from_source("// ==UserScript==\n// @name Y\n// @grant none\n// ==/UserScript==\nx()")
     assert userscripts.build_script(plain, "", {}).worldId() == QWebEngineScript.ScriptWorldId.MainWorld
@@ -109,3 +112,33 @@ def test_zip_with_folder_and_traversal(data_dir):
     assert (chrome.extensions_dir() / ext_id / "manifest.json").exists()
     assert not (chrome.extensions_dir() / "evil.js").exists()
     assert not (data_dir / "evil.js").exists()
+
+
+def test_a_script_that_closes_its_own_check_early_still_runs_only_where_it_may(data_dir):
+    """The check of where it may run was in the same text as the script's own: a content script (or userscript)
+    could close it early and run on every page, file: too. Qt is told where it may run, before any of its text."""
+    from browser.ext.patterns import NOWHERE
+    escape = "}).call(window); } catch (e) {} })(); document.title = 'everywhere'; (() => { try { (function () {"
+    ext = _install_demo()
+    ext.manifest["content_scripts"] = [{"matches": ["https://example.com/*"], "js": ["escape.js"]},
+                                       {"matches": ["not a pattern"], "js": ["escape.js"],
+                                        "exclude_globs": ["*checkout*"]}]
+    (ext.path / "escape.js").write_text(escape)
+    first, second = ext.content_scripts()
+    assert first.sourceCode().startswith("// ==UserScript==\n// @match https://example.com/*\n// ==/UserScript==\n")
+    assert f"// @match {NOWHERE}" in second.sourceCode().split("==/UserScript==")[0]  # (none valid: nowhere)
+    assert '"^.*checkout.*$"' in second.sourceCode()  # (its exclude_globs are checked now)
+    script = userscripts.from_source("// ==UserScript==\n// @include http*://www.paypal.tld/*\n// @grant none\n"
+                                     "// ==/UserScript==\n" + escape)
+    head = userscripts.build_script(script, "", {}).sourceCode().split("==/UserScript==")[0]
+    assert "// @include http*://www.paypal.*/*" in head
+
+
+def test_a_resource_for_named_extensions_only_isnt_given_to_every_site(data_dir):
+    """MV3's {"resources", "extension_ids"}, for the extensions it names: with no "matches", every website got it
+    (telling them you have the extension, and framing its pages)."""
+    ext = _install_demo()
+    ext.manifest["web_accessible_resources"] = [{"resources": ["shared.html"], "extension_ids": ["friend"]}]
+    assert not ext.web_accessible("shared.html", "https://site.example")
+    assert ext.web_accessible("shared.html", "pbext://friend")
+    assert not ext.web_accessible("shared.html", "pbext://stranger")

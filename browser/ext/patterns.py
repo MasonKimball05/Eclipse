@@ -42,8 +42,10 @@ def glob_pattern(glob: str) -> str:
     """Greasemonkey @include/@exclude → regex source. "/.../" is already a regex."""
     if len(glob) > 2 and glob.startswith("/") and glob.endswith("/"):
         return glob[1:-1]
-    glob = glob.replace(".tld", ".*")  # Greasemonkey's "any top-level domain"
-    return "^" + ".*".join(_escape(part) for part in glob.split("*")) + "$"
+    # Greasemonkey's "any top-level domain": one (or a country's two, co.uk), then the end of the host. Taken for
+    # ".*", www.paypal.tld matched www.paypal.attacker.net, and the script (with its GM_* grants) ran there
+    tld = r"(\.(co|com|net|org|ac|edu|gov|or|ne|go))?\.[a-z0-9-]{2,63}(?=[:/?#]|$)"
+    return "^" + tld.join(".*".join(_escape(part) for part in piece.split("*")) for piece in glob.split(".tld")) + "$"
 
 
 def matches(url: str, includes: list[str], excludes: list[str] = ()) -> bool:
@@ -57,3 +59,29 @@ def matches(url: str, includes: list[str], excludes: list[str] = ()) -> bool:
                 continue
         return False
     return hit(includes) and not hit(excludes)
+
+
+NOWHERE = "https://eclipse.invalid/*"  # (a header with no patterns means every page: this, for none at all)
+
+
+def qt_header(match_patterns=(), globs=()) -> str:
+    """A metadata block for the start of an injected script, so Qt (Chromium) itself only puts it in pages that
+    match: the check inside the script is the extension's own text, which can close it early and run on every page.
+    Wider than the script's own check where it must be (a ".tld" glob as "*"); the check inside still decides.
+    "" if it can't be said that way (a /regex/ @include): left to the check inside, as before."""
+    lines = []
+    for pattern in match_patterns:
+        if match_pattern(pattern):
+            lines.append(f"// @match {pattern}")
+    for glob in globs:
+        if match_pattern(glob):
+            lines.append(f"// @match {glob}")
+        elif len(glob) > 2 and glob.startswith("/") and glob.endswith("/"):
+            return ""
+        elif glob.lower().startswith("file:"):
+            continue  # (never your files: the check inside says so too)
+        elif glob and "\n" not in glob:
+            lines.append(f"// @include {glob.replace('.tld', '.*')}")
+    if not lines:
+        lines.append(f"// @match {NOWHERE}")
+    return "// ==UserScript==\n" + "\n".join(lines) + "\n// ==/UserScript==\n"

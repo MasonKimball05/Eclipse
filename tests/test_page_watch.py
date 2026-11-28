@@ -167,7 +167,11 @@ class _FakePage:
         self.signals = Signals()
         self.loadStarted, self.loadFinished = self.signals.loadStarted, self.signals.loadFinished
         self.profile = profile
+        self.loading = False
         _FakePage.made.append(self)
+
+    def isLoading(self):
+        return self.loading
 
     def setAudioMuted(self, muted):
         pass
@@ -188,7 +192,7 @@ def test_a_watch_loads_with_its_spaces_profile_and_a_first_load_given_up_isnt_a_
     from PyQt6.QtCore import QTimer
     from tests.live.live_helpers import wait_until
     monkeypatch.setattr(page_watch, "QWebEnginePage", _FakePage)
-    monkeypatch.setattr(page_watch, "SETTLE_MS", 0)
+    monkeypatch.setattr(page_watch, "SETTLE_MS", 300)  # (longer than the wait after a failed load)
     monkeypatch.setattr(page_watch, "ABANDONED_MS", 100)
     window = _Window()
     window.profile = "default-profile"
@@ -200,10 +204,21 @@ def test_a_watch_loads_with_its_spaces_profile_and_a_first_load_given_up_isnt_a_
     assert page.profile == "profile:work"
     page.loadFinished.emit(False)  # (given up for the redirect's load)
     page.loadStarted.emit()
-    page.loadFinished.emit(True)
+    page.loadFinished.emit(True)  # (and the page settling longer than the wait after the failed one)
     assert wait_until(lambda: watcher.busy is None, 2)
     kept = watcher.get(watch["id"])
     assert kept["failures"] == 0 and kept["text"] == "the page"
+    # The redirect's load started before the first said it failed, and is still going at the end of the wait
+    watcher.check(kept)
+    page = _FakePage.made[-1]
+    page.loading = True
+    page.loadFinished.emit(False)
+    from tests.live.live_helpers import pause
+    pause(0.3)
+    assert watcher.busy is not None  # (not given up)
+    page.loading = False
+    page.loadFinished.emit(True)
+    assert wait_until(lambda: watcher.busy is None, 2) and watcher.get(watch["id"])["failures"] == 0
     # A load that fails with nothing after it still counts
     kept["due"] = 0
     watcher.check(kept)

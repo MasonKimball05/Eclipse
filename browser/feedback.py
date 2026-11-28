@@ -119,6 +119,7 @@ class FeedbackWindow(FadesIn, QWidget):
         self.include = QCheckBox("Include technical details: version, macOS, recent error and crash logs")
         self.include.setChecked(True)
         v.addWidget(self.include)
+        # (what's sent is what's shown here: read again when sent, log lines written since went that you'd never seen)
         self.preview = QPlainTextEdit(details())
         self.preview.setReadOnly(True)
         self.preview.setMaximumHeight(160)
@@ -147,7 +148,8 @@ class FeedbackWindow(FadesIn, QWidget):
         v.addLayout(buttons)
 
     def text(self) -> str:
-        return report(self.said.toPlainText(), self.include.isChecked())
+        body = self.said.toPlainText().strip() or "(nothing written)"
+        return body + ("\n\n---\n" + self.preview.toPlainText() if self.include.isChecked() else "")
 
     def title(self) -> str:
         first = (self.said.toPlainText().strip().splitlines() or [""])[0][:80]

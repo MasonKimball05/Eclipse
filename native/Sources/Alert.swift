@@ -18,6 +18,7 @@ final class AlertSheet {
 
     static func open(_ spec: [String: Any], id: Int32) -> Bool {
         guard let parent = sheetParent(spec) else { return false }
+        EditKeys.install()
         let sheet = AlertSheet(id: id, spec: spec)
         alerts[id] = sheet
         sheet.alert.beginSheetModal(for: parent) { response in
@@ -33,11 +34,17 @@ final class AlertSheet {
     /// button's index, or -1 if it couldn't be shown.
     static func ask(_ spec: [String: Any]) -> Int {
         guard alerts[-1] == nil, let parent = sheetParent(spec) else { return -1 }  // (one at a time: not nested)
+        EditKeys.install()
         let sheet = AlertSheet(id: -1, spec: spec)
         alerts[-1] = sheet  // (the tests answer it: eclipse_native_press(-1, "button:N"))
         var answer = -1
         sheet.alert.beginSheetModal(for: parent) { response in
             answer = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            if response == .abort || response == .cancel {
+                // (put away by ⌘W: its Cancel, not "couldn't be shown", which asked again in Qt's box)
+                let labels = sheet.alert.buttons.map(\.title)
+                answer = labels.firstIndex(of: "Cancel") ?? max(labels.count - 1, 0)
+            }
             alerts[-1] = nil
             NSApp.stopModal()
         }
@@ -108,5 +115,42 @@ final class AlertSheet {
         guard name.hasPrefix("button:"), let index = Int(name.dropFirst("button:".count)),
               alert.buttons.indices.contains(index) else { return }
         alert.buttons[index].performClick(nil)
+    }
+}
+
+
+/// The keys an alert's or a popover's own window answers, as PageNSWindow's do (the menu bar is Qt's, which has no
+/// Cut, Copy and Paste): a name or a token pasted into its field went nowhere, with a beep, and ⌘W closed the
+/// browser's tab behind it. ⌘W puts it away, as Cancel or a click elsewhere would.
+@MainActor
+enum EditKeys {
+    private static var monitor: Any?
+
+    static func install() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard let window = event.window, !(window is PageNSWindow) else { return event }
+            let alert = AlertSheet.alerts.values.first { $0.alert.window === window }
+            let popover = EmbeddedView.views.values.first { $0.popover != nil && $0.model.window === window }
+            guard alert != nil || popover != nil else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            if flags == .command && key == "w" {
+                if let alert { alert.close() } else { popover?.close() }
+                return nil
+            }
+            if window.firstResponder is NSText, flags.contains(.command) {
+                let action: Selector? = switch key {
+                case "c": #selector(NSText.copy(_:))
+                case "v": #selector(NSText.paste(_:))
+                case "x": #selector(NSText.cut(_:))
+                case "a": #selector(NSText.selectAll(_:))
+                case "z": flags.contains(.shift) ? Selector(("redo:")) : Selector(("undo:"))
+                default: nil
+                }
+                if let action, NSApp.sendAction(action, to: nil, from: window) { return nil }
+            }
+            return event
+        }
     }
 }

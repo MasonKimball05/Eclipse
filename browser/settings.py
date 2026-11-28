@@ -306,7 +306,8 @@ class SettingsWindow(FadesIn, QWidget):
                      "right" if self.browser.sidebar_on_right else "left")
         box.currentIndexChanged.connect(lambda: self.browser.set_sidebar_side(box.currentData()))
         self.side_box = box
-        return box
+        # (each of these also changed from menus: shown as it was, a click on what it already was did nothing)
+        return self._mirror(box, lambda: "right" if self.browser.sidebar_on_right else "left")
 
     def _dark_switch(self):
         box = QCheckBox()
@@ -348,8 +349,8 @@ class SettingsWindow(FadesIn, QWidget):
     def _toggle_spelling(self, on):
         lang = spelling.language(self.store.settings.get("spell_check_language"))
         if on and lang is None:
+            self.spell_box.setChecked(False)  # (first: turned off, it said nothing, the note cleared again)
             self._spell_note("There's no dictionary for your Mac's language yet.")
-            self.spell_box.setChecked(False)
             return
         self._setting(spelling.SETTING, on)
         if not on or spelling.installed(lang):
@@ -366,9 +367,9 @@ class SettingsWindow(FadesIn, QWidget):
             download.deleteLater()
             if ok and self.store.settings.get(spelling.SETTING):
                 self.browser.apply_spelling()
-            self._spell_note(message if not ok else "")
             if not ok:
-                self.spell_box.setChecked(False)
+                self.spell_box.setChecked(False)  # (first: the note it then said was cleared by turning it off)
+            self._spell_note(message if not ok else "")
         download.finished.connect(done)
 
     # --- Pages ---------------------------------------------------------------------------
@@ -689,6 +690,7 @@ class SettingsWindow(FadesIn, QWidget):
         cookie_box = QCheckBox()
         cookie_box.setChecked(blocker.reject_cookies)
         cookie_box.toggled.connect(blocker.set_reject_cookies)
+        self._mirror(cookie_box, lambda: blocker.reject_cookies)  # (also from the shield's menu, Site Settings)
         clean_box = QCheckBox()
         clean_box.setChecked(self.browser.store.settings.get(clean_links.SETTING, True))
         clean_box.toggled.connect(lambda on: (self.browser.store.settings.__setitem__(clean_links.SETTING, on),
@@ -696,6 +698,7 @@ class SettingsWindow(FadesIn, QWidget):
         self.block_box = QCheckBox()
         self.block_box.setChecked(blocker.enabled)
         self.block_box.toggled.connect(lambda on: on != blocker.enabled and self.browser.toggle_adblock())
+        self._mirror(self.block_box, lambda: blocker.enabled)
         self.block_info = QLabel()
         self.block_info.setObjectName("Hint")
         update = QPushButton("Update Now")
@@ -869,7 +872,12 @@ class SettingsWindow(FadesIn, QWidget):
         h.addWidget(QLabel("Links matching"))
         h.addWidget(match, 1)
         h.addWidget(QLabel("open in"))
-        space = _combo([(s.id, s.name) for s in self.store.spaces], rule.get("space"))
+        options = [(s.id, s.name) for s in self.store.spaces]
+        if rule.get("space") and not any(value == rule["space"] for value, _ in options):
+            # (a Space deleted since: shown as such, and kept. Shown as the first Space, saving any rule pointed this
+            # one there, where it had been passed over)
+            options.append((rule["space"], "A deleted Space"))
+        space = _combo(options, rule.get("space"))
         h.addWidget(space)
         remove = QPushButton("Remove")
         h.addWidget(remove)
@@ -941,6 +949,8 @@ class SettingsWindow(FadesIn, QWidget):
             self._download_form.load()  # (changed in the Download Video window since)
         self.browser.emit("settings_shown", self)  # (the features' pages: Claude's status…)
 
+        picked = self.profile_list.currentItem()
+        picked = picked.data(Qt.ItemDataRole.UserRole) if picked is not None else None
         self.profile_list.clear()
         for name in self.browser.profile_names():
             spaces = [s.name for s in self.store.spaces if s.profile == name]
@@ -951,8 +961,12 @@ class SettingsWindow(FadesIn, QWidget):
             item = QListWidgetItem(f"{label} · used by {used}")
             item.setData(Qt.ItemDataRole.UserRole, name)
             self.profile_list.addItem(item)
-        self.profile_list.setCurrentRow(0)
+        # (the one you'd picked, still: native Settings comes here each time its window's in front, and after a
+        # question's sheet closed, the profile you'd picked was quietly Default again)
+        names = [self.profile_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.profile_list.count())]
+        self.profile_list.setCurrentRow(names.index(picked) if picked in names else 0)
         self._fit_profile_list()
+        self._fill_search_shortcuts()  # (added from My Apps since)
         self._fill_air_rules()
         self._fill_permissions()
         self._fill_shortcuts()

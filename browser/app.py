@@ -30,7 +30,7 @@ def _server_name() -> str:
 
 
 def _links(args) -> list[str]:
-    return [a for a in args if a.startswith(LINK_SCHEMES)]
+    return [a for a in args if a.lower().startswith(LINK_SCHEMES)]  # (HTTPS://… too, as open_link takes it)
 
 
 def _hand_off(links) -> bool:
@@ -163,14 +163,14 @@ def run() -> int:
     app.installEventFilter(receiver)
     receiver.listen_for_handoff()
     window.show()
-    QTimer.singleShot(0, lambda: (macos.activate_app(), window.raise_(), window.activateWindow()))  # (see activate_app)
+    QTimer.singleShot(0, lambda: (macos.activate_app(), window.raise_(), window.activateWindow(),  # (see activate_app)
+                                  # (the links after: opened before, their Little windows were put behind it)
+                                  [receiver.open_link(link) for link in links]))
     if restored is not None:
         window.toast(f"Restored your backup · what you had before is in {restored.name}")
     elif crashed:
         window.toast(f"{brand.NAME} didn't quit properly last time. Your tabs are back.",
                      lambda: window.send_feedback(crashed=True), "Report It")
-    for link in links:
-        receiver.open_link(link)
     # After an update with something new, a short tour of it (once)
     QTimer.singleShot(1500, lambda: setattr(window, "_whats_new", whats_new.show_if_new(window)))
 

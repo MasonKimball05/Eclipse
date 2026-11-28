@@ -87,7 +87,7 @@ class NativeSettings(QObject):
         self._widgets: dict[int, QWidget] = {}
         self._icons: dict[int, str] = {}  # (an icon's picture, by its cacheKey: the same twelve every time)
         self._sent = ""
-        self._poll = QTimer(self, interval=POLL_MS, timeout=self.refresh)
+        self._poll = QTimer(self, interval=POLL_MS, timeout=self._tick)
 
     # --- The window ------------------------------------------------------------------------------------------
 
@@ -96,7 +96,8 @@ class NativeSettings(QObject):
         qt.nav.setCurrentRow(qt.page_index.get(page, 0))
         qt._refresh()
         if self.page is not None and self.page.is_open():
-            self.page.update({"selected": self.current_key()})
+            # (and no search over it: opened to the page it was already on, the results stayed on top of it)
+            self.page.update({"selected": self.current_key(), "search": ""})
             self.refresh()
             self.page.front()
             return
@@ -135,6 +136,13 @@ class NativeSettings(QObject):
     def current_key(self) -> str:
         row = self.qt.nav.currentRow()
         return self.qt.page_list[row][0] if 0 <= row < len(self.qt.page_list) else "general"
+
+    def _tick(self):
+        # (only while Eclipse is the app you're using: every page read again each tick, all day, in the background;
+        # coming back to the window reads them again anyway, its "focus")
+        from PyQt6.QtWidgets import QApplication
+        if QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
+            self.refresh()
 
     def refresh(self):
         """Read the pages again, and send them if anything changed."""
@@ -362,7 +370,8 @@ class NativeSettings(QObject):
             from .shortcuts import KeyRecorder
             if not isinstance(widget, KeyRecorder):
                 return
-            if event.get("key") == "delete" and not any(event.get(m) for m in ("cmd", "alt", "ctrl", "shift")):
+            if event.get("key") in ("delete", "forwarddelete") \
+                    and not any(event.get(m) for m in ("cmd", "alt", "ctrl", "shift")):  # (⌦ too, as in Qt's)
                 keys = ""  # (Delete on its own: no shortcut)
             else:
                 keys = mac_keys(event)

@@ -134,3 +134,36 @@ def test_a_settings_list_click_lands_on_the_row_clicked_even_if_the_list_changed
     assert opened == ["a.example"]
     NativeSettings._do(None, widget, "select_row", {"value": 2, "text": "gone.example"})
     assert widget.currentItem().text() == "a.example"  # (it's gone: nothing chosen in its place)
+
+
+def test_questions_waiting_their_turn_are_all_asked_and_qts_box_is_one_at_a_time(qapp, monkeypatch):
+    """One waiting question answered in Qt's box (nothing there to close and ask the next) left the rest waiting,
+    and every question after them, unasked. And confirm_now's one-at-a-time held only for its sheet, not Qt's box."""
+    from PyQt6.QtCore import QObject
+    from PyQt6.QtWidgets import QMessageBox
+    from browser import native, prompts
+    from tests.live.live_helpers import wait_until
+    busy = [True]
+    monkeypatch.setattr(native, "available", lambda: True)
+    monkeypatch.setattr(prompts, "_busy", lambda: busy[0])
+    monkeypatch.setattr(prompts, "_waiting", [])
+    asked = []
+    question = prompts._in_turn(lambda parent, name: asked.append(name))  # (answered at once, as Qt's box is)
+    parent = QObject()
+    question(parent, "A")
+    question(parent, "B")
+    assert asked == []
+    busy[0] = False
+    prompts.run_waiting()
+    assert wait_until(lambda: asked == ["A", "B"], 2)
+    question(parent, "C")  # (nothing up now: not left behind anything)
+    assert wait_until(lambda: asked == ["A", "B", "C"], 2)
+    # Qt's box, asked while another's waiting: a no, not a second box inside the first
+    monkeypatch.setattr(prompts, "_where", lambda parent: None)
+    inner = []
+
+    def box(*args):
+        inner.append(prompts.confirm_now(None, "Download", "Another file?"))
+        return QMessageBox.StandardButton.Save
+    monkeypatch.setattr(QMessageBox, "question", box)
+    assert prompts.confirm_now(None, "Download", "A file?") is True and inner == [False]

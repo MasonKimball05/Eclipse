@@ -56,7 +56,7 @@ def _scroll_view(view):
     return wide[0] if wide else (found[0][1] if found else None)
 
 
-def _swipe(target, at, dx, gaps, then=900, coast_ms=240, frame=None):
+def _swipe(target, at, dx, gaps, then=900, coast_ms=240, frame=None, changes=8):
     """Two fingers across, let go, and `coast_ms` of momentum after (as a trackpad sends it), a frame every 8 ms;
     `gaps` gets the main thread's waits meanwhile; `then`: ms waited after; `frame()` is called every frame."""
     from PyQt6.QtCore import QCoreApplication
@@ -86,7 +86,7 @@ def _swipe(target, at, dx, gaps, then=900, coast_ms=240, frame=None):
             last = now
             if frame is not None:
                 frame()
-    for phase in [BEGAN] + [CHANGED] * 8:
+    for phase in [BEGAN] + [CHANGED] * changes:
         send(dx, phase=phase)
         run(8)
     send(0, phase=ENDED)
@@ -177,12 +177,126 @@ def test_a_swipe_lands_straight_away_with_pages_open_and_after_quick_switches(wi
     body = window.sidebar.native
     target = _scroll_view(ctypes.c_void_p(body.page.view()))
     middle = body.container.mapToGlobal(body.container.rect().center())
+    told = []  # (what the sidebar said, to tell why, should a swipe not land)
+    body.page.action.connect(lambda name, event: told.append((name, event.get("id", event.get("on"))))
+                             if name in ("swiped", "heading", "moving") else None)
     for flick, expected in ((-30, 1), (-30, 2), (30, 1)):
         started = time.perf_counter()
+        told.clear()
         _swipe(target, (middle.x(), middle.y()), flick, [], then=0)
         assert wait_until(lambda: window.store.active_space is spaces[expected], 1.5), \
-            (flick, spaces.index(window.store.active_space))
+            (flick, spaces.index(window.store.active_space), told, round(body.page.state().get("current") == spaces[expected].id))
         assert time.perf_counter() - started < 1.2  # (a swipe, its momentum and a moment after: not seconds)
+
+
+def test_a_spaces_unopened_tab_waits_till_youve_stopped_there(window, site, monkeypatch):
+    """A Space's remembered tab whose page was never made (its first visit since launch) was made as the Spaces landed:
+    a third of a second the window held everything up, and the next swipe stalled on it. Now not till a moment after,
+    and not at all when you've swiped on past it."""
+    from browser import sidebar_native
+    from browser.models import TODAY, Tab
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available():
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    _no_app_nap()
+    monkeypatch.setattr(window, "_prepare_soon", lambda: None)  # (the Spaces either side made ahead, once idle: not this)
+    from browser import window as window_module
+    monkeypatch.setattr(window_module, "UNLOADED_TAB_WAIT_MS", 1500)  # (the next swipe made here can be slow to start)
+    spaces = _spaces(window)
+    tab = Tab(f"{site}/article.html?unopened", "Never opened")
+    window.store.add_tab(tab, TODAY, spaces[1])
+    spaces[1].active_tab_id = tab.id
+    window.resize(1100, 760)
+    window.show()
+    window.sidebar.use_native(True)
+    window.switch_space(spaces[0])
+    wait_until(lambda: False, 1.5)
+    body = window.sidebar.native
+    target = _scroll_view(ctypes.c_void_p(body.page.view()))
+    middle = body.container.mapToGlobal(body.container.rect().center())
+    _swipe(target, (middle.x(), middle.y()), -30, [], then=0)
+    assert wait_until(lambda: window.store.active_space is spaces[1], 1.5)
+    _swipe(target, (middle.x(), middle.y()), -30, [], then=0)  # (straight on past it)
+    assert wait_until(lambda: window.store.active_space is spaces[2], 1.5)
+    wait_until(lambda: False, 0.8)
+    assert tab.view is None  # (never made: you didn't stop there)
+    _swipe(target, (middle.x(), middle.y()), 30, [], then=0)
+    assert wait_until(lambda: window.store.active_space is spaces[1], 1.5)
+    assert wait_until(lambda: window.current_tab is tab and tab.view is not None, 2)  # (stopped there: it opens)
+
+
+@pytest.mark.parametrize("how", ["swiped", "clicked"])
+@pytest.mark.parametrize("there", ["open", "never opened", "empty", "gone"])
+def test_a_swipe_away_from_a_loading_page_shows_the_spaces_own(window, site, monkeypatch, there, how):
+    """Swiped away from a Space while its page was still loading, the window changed Space but kept showing that
+    page. Now the page area shows what the Space you're on has: its tab, opened if it wasn't, or nothing."""
+    import http.server
+    import threading
+    from browser import sidebar_native
+    from browser.models import TODAY, Tab
+    from tests.live.live_helpers import loaded
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            time.sleep(4)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<p>slow</p>")
+
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available():
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    _no_app_nap()
+    monkeypatch.setattr(window, "_prepare_soon", lambda: None)
+    try:
+        spaces = _spaces(window)
+        slow = Tab(f"http://127.0.0.1:{server.server_port}/slow", "Slow")
+        window.store.add_tab(slow, TODAY, spaces[0])
+        other = None
+        if there == "gone":
+            spaces[1].active_tab_id = "a-tab-closed-since"
+        if there not in ("empty", "gone"):
+            other = Tab(f"{site}/article.html?other", "Other")
+            window.store.add_tab(other, TODAY, spaces[1])
+            spaces[1].active_tab_id = other.id
+        window.resize(1100, 760)
+        window.show()
+        window.sidebar.use_native(True)
+        if there == "open":
+            window.switch_space(spaces[1])
+            assert wait_until(lambda: window.store.active_space is spaces[1], 2)
+            window.activate_tab(other)
+            loaded(other.view, 10)
+        window.switch_space(spaces[0])
+        assert wait_until(lambda: window.store.active_space is spaces[0], 2)
+        window.activate_tab(slow)  # (loading: the server answers in four seconds)
+        wait_until(lambda: False, 1.0)
+        assert slow.view.page().isLoading() if hasattr(slow.view.page(), "isLoading") else True
+        body = window.sidebar.native
+        target = _scroll_view(ctypes.c_void_p(body.page.view()))
+        middle = body.container.mapToGlobal(body.container.rect().center())
+        if how == "swiped":
+            _swipe(target, (middle.x(), middle.y()), -30, [], then=0)
+        else:
+            window.switch_space(spaces[1])
+        assert wait_until(lambda: window.store.active_space is spaces[1], 1.5)
+        shown = lambda: window.content.stack.currentWidget()
+        if there in ("empty", "gone"):
+            assert wait_until(lambda: shown() is window.content.empty, 2), shown()
+            assert window.current_tab is None
+        else:
+            assert wait_until(lambda: window.current_tab is other and shown() is other.view, 2), \
+                (window.current_tab and window.current_tab.title, shown())
+        wait_until(lambda: False, 4)  # (and still, once the slow page has loaded behind it)
+        assert shown() is (window.content.empty if other is None else other.view)
+        assert window.store.active_space is spaces[1]
+    finally:
+        server.shutdown()
 
 
 def test_a_flicks_long_momentum_doesnt_hold_the_window_back(window, monkeypatch):
@@ -236,10 +350,109 @@ def test_the_spaces_either_side_are_ready_before_you_get_there(window, site, mon
     window.prepare_space(store.spaces[3])
     assert tabs[3].view is None
     window.saving_minutes = None
-    # A swipe heading for a Space: its page starts on the way (the native sidebar says where it's heading)
+    # A swipe heading for a Space whose page was never made: not made on the way (that held the scroll up a third of a
+    # second, mid-swipe), only once you've stopped (the native sidebar says where it's heading)
     from browser import sidebar_native
     monkeypatch.setenv("ECLIPSE_NATIVE", "1")
     if sidebar_native.available():
         window.sidebar.use_native(True)
         window.sidebar.native._act("heading", {"id": store.spaces[3].id})
-        assert tabs[3].view is not None
+        assert tabs[3].view is None
+
+
+def test_the_windows_colors_follow_a_swipe_as_it_goes(window, monkeypatch):
+    """The window kept the Space you were leaving's colors till the scroll had stopped, then faded over: the Spaces
+    slid across one background, and then it changed. Now its colors are part way between as the scroll goes."""
+    from browser import sidebar_native
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available():
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    _no_app_nap()
+    spaces = _spaces(window)
+    window.resize(1100, 760)
+    window.show()
+    window.sidebar.use_native(True)
+    window.switch_space(spaces[0])
+    wait_until(lambda: False, 0.8)
+    body = window.sidebar.native
+    target = _scroll_view(ctypes.c_void_p(body.page.view()))
+    middle = body.container.mapToGlobal(body.container.rect().center())
+    seen = []
+
+    def frame():
+        backdrop = getattr(body, "_space_backdrop", None)
+        if backdrop is not None and backdrop.isVisible() and backdrop.themes is not None:
+            seen.append(backdrop.mix)
+    _swipe(target, (middle.x(), middle.y()), -30, [], frame=frame)
+    assert any(0.05 < mix < 0.95 for mix in seen), seen[:20]  # (part way, on the way)
+    assert wait_until(lambda: window.store.active_space is spaces[1] and window.theme_space_id == spaces[1].id, 2)
+    assert not body._space_backdrop.isVisible()  # (at rest: the window's own colors, nothing over them)
+
+
+def test_the_sidebars_changes_wait_for_the_spaces_to_stop_scrolling(window, monkeypatch):
+    """A page loading in the Space a swipe was heading for sent the sidebar its titles and icons as they came, and
+    each redrew every row of every Space under your fingers. Held till the scroll stops (or a while, at most)."""
+    from browser import sidebar_native
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available():
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    monkeypatch.setattr(sidebar_native, "MOST_HELD_MS", 300)
+    window.show()
+    window.sidebar.use_native(True)
+    body = window.sidebar.native
+    wait_until(lambda: False, 0.5)
+    sent = []
+    real = body.page.update
+    monkeypatch.setattr(body.page, "update", lambda change: (sent.append(change), real(change)))
+    body._act("moving", {"on": True})
+    window.store.active_space.name += " (renamed)"
+    body.push()
+    assert sent == [] and body._held
+    body._act("moving", {"on": False})
+    assert wait_until(lambda: sent, 1)  # (sent once it stops)
+    sent.clear()
+    body._act("moving", {"on": True})  # (and a stop never said: let go after a while)
+    window.store.active_space.name = window.store.active_space.name.removesuffix(" (renamed)")
+    body.push()
+    assert sent == [] and wait_until(lambda: sent, 2)
+
+
+def test_a_swipe_goes_as_far_as_the_fingers_and_glides_on_at_their_speed(window, monkeypatch):
+    """The Spaces went as your fingers did for half a Space, then eased to three quarters and stopped, and the system's
+    paging crept the rest at a twentieth of the speed: a quick swipe felt like it slowed down. Now they go as far as
+    your fingers (a whole Space), and as they let go, glide on at their speed onto the Space."""
+    from browser import sidebar_native
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available():
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    _no_app_nap()
+    spaces = _spaces(window)
+    window.resize(1100, 760)
+    window.show()
+    window.sidebar.use_native(True)
+    body = window.sidebar.native
+    for dx in (-30, -12):  # (a quick swipe, then a gentle one that lets go not halfway over)
+        window.switch_space(spaces[0])
+        wait_until(lambda: False, 1.0)
+        target = _scroll_view(ctypes.c_void_p(body.page.view()))
+        middle = body.container.mapToGlobal(body.container.rect().center())
+        points, fingers = [], {}
+        started = time.perf_counter()
+        real = body._scrolled
+        monkeypatch.setattr(body, "_scrolled", lambda at, real=real: (points.append((time.perf_counter() - started, at)),
+                                                                      real(at)))
+        _swipe(target, (middle.x(), middle.y()), dx, [], then=500, coast_ms=8,
+               frame=lambda: fingers.setdefault("up", None))
+        lifted = 10 * 0.008  # (nine scrolls and the ending, a frame apart)
+        if dx == -30:
+            # Halfway to nearly there as quick as the fingers go (by speed, not by the clock: a busy Mac tells it later).
+            # Held at three quarters, it crept the last of it at a twentieth of their speed, three times as long
+            half = next((t for t, at in points if at >= 0.5), None)
+            nearly = next((t for t, at in points if at >= 0.95), None)
+            assert half is not None and nearly is not None and nearly - half < 0.11, \
+                (half, nearly, [(round(t * 1000), round(a, 2)) for t, a in points[:16]])
+        else:
+            there = next((t for t, at in points if at >= 0.9), None)
+            assert there is not None and there - lifted < 0.22, (there, points[-5:])  # (glided on, not crept)
+        monkeypatch.setattr(body, "_scrolled", real)
+        assert wait_until(lambda: window.store.active_space is spaces[1], 1.5)

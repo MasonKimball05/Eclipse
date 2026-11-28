@@ -85,14 +85,21 @@ class SpaceRulesFeature(Feature):
         return self.rules().get(space.id, {})
 
     def set_rule(self, space, rule: dict):
+        before = self.wanted_space()
         rule = {k: v for k, v in rule.items() if v}
         if rule:
             self.rules()[space.id] = rule
         else:
             self.rules().pop(space.id, None)
         self.window.store.schedule_save()
-        self.wanted = None  # (worked out afresh: a rule that applies now takes effect now)
-        self.check()
+        after = self.wanted_space()
+        if after == space.id and before != space.id:
+            self.wanted = None  # (worked out afresh: the rule you've just made applies now, so takes effect now)
+            self.check()
+        else:
+            # (any other: what the rules want is noted, not acted on. Worked out afresh at every save, a blocked site
+            # added to one Space undid your switching away from another whose hours it is)
+            self.wanted = after
 
     def ready(self):
         self.timer.start()

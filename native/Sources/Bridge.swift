@@ -59,7 +59,7 @@ public func eclipseNativeEmbed(_ json: UnsafePointer<CChar>) -> Int32 {
         let id = PageWindow.nextId
         guard EmbeddedView.open(spec, id: id) else { return 0 }
         PageWindow.nextId += 1
-        if let pictures = spec["icons_add"] { EmbeddedView.views[id]?.model.merge(["icons_add": pictures]) }
+        // (its pictures: read by its model as it's made, not a second time here)
         return id
     }
 }

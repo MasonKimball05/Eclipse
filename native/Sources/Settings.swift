@@ -577,7 +577,13 @@ struct KeysControl: View {
             .onDisappear { stop() }
     }
 
+    /// The one recording now: another started stops it (left recording, its monitor took the next key typed in the
+    /// window, ⌘W say, as that action's new shortcut)
+    @MainActor static var stopRecording: (() -> Void)?
+
     func start() {
+        KeysControl.stopRecording?()
+        KeysControl.stopRecording = { stop() }
         recording = true
         window = NSApp.keyWindow
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in

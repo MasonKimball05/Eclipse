@@ -4,7 +4,8 @@
 #
 # Settings → General → "Offer pages to your iPhone and iPad (Handoff)" turns it off.
 
-from PyQt6.QtCore import Qt
+from PyQt6 import sip
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QApplication
 
 from . import macos
@@ -61,7 +62,9 @@ class HandoffFeature(Feature):
 
     def _app_state(self, state):
         if state == Qt.ApplicationState.ApplicationActive:
-            self.offer()
+            # (after the window's own handler: the window put away and brought back from the Dock was still hidden
+            # when this ran first, so Handoff ended, and nothing offered it again till the next tab or page)
+            QTimer.singleShot(0, lambda: None if sip.isdeleted(self.window) else self.offer())
 
     def shutdown(self):
         macos.end_handoff()

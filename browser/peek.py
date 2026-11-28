@@ -197,6 +197,31 @@ class PeekOverlay(QWidget):
             self.card_layout.removeWidget(view)
             self.browser.adopt_view(view)
 
+    def menu_action(self, text):
+        """A main menu item (by its keys, most likely) chosen with this card up: its page's, where it has one (True).
+        The card is part of the main window, so these went to the tab under it: ⌘W closed that tab (a pinned Gmail,
+        reset to its home), ⌘R reloaded it, ⇧⌘C copied its address."""
+        view = self.view
+        if view is None:
+            return False
+        actions = {"Close Tab": self.close_peek, "Reload": view.reload, "Back": view.back, "Forward": view.forward,
+                   "Copy URL": self._copy_url, "Zoom In": lambda: self.browser.zoom(1, view),
+                   "Zoom Out": lambda: self.browser.zoom(-1, view), "Actual Size": lambda: self.browser.zoom(0, view),
+                   "Print…": lambda: self.browser.print_page(view)}
+        action = actions.get(text)
+        if action is None:
+            return False
+        action()
+        return True
+
+    def _copy_url(self):
+        from PyQt6.QtGui import QGuiApplication
+        from . import clean_links
+        if self.view is not None and not self.view.url().isEmpty():
+            QGuiApplication.clipboard().setText(clean_links.for_copy(self.view.url().toString(),
+                                                                    self.browser.store.settings))
+            self.browser.toast("Copied link")
+
     def resizeEvent(self, event):
         self._size_card()
 

@@ -236,6 +236,13 @@ class _Notice(QObject):
         window.activate_tab(tab) if tab is not None else window.open_url(self.watch["url"])
 
 
+def _loading(page) -> bool:
+    try:
+        return bool(page.isLoading())
+    except (AttributeError, RuntimeError):
+        return False
+
+
 class Watcher(QObject):
     """The watches, and looking at them when they're due: one page at a time, in the background."""
 
@@ -320,19 +327,19 @@ class Watcher(QObject):
                                timeout=lambda: self._result(watch_id, {"error": "It took too long to load"}))
         self._timeout.start()
 
-        started = [0]
-        page.loadStarted.connect(lambda: started.__setitem__(0, started[0] + 1))
+        succeeded = [False]
 
         def loaded(ok):
             if self.page is not page:
                 return
             if not ok:
                 # (a first load given up for another, a sign-in's redirect or an app's router: not a failure unless
-                # nothing more comes. Counted one, each look backed off further, toward a day)
-                loads = started[0]
-                QTimer.singleShot(ABANDONED_MS, lambda: self.page is page and started[0] == loads and
-                                  self._result(watch_id, {"error": "Couldn't load it"}))
+                # nothing more comes. Counted one, each look backed off further, toward a day.) Given up only if no
+                # load has finished well since and none is still going (one may start before the first says so)
+                QTimer.singleShot(ABANDONED_MS, lambda: self.page is page and not succeeded[0] and
+                                  not _loading(page) and self._result(watch_id, {"error": "Couldn't load it"}))
                 return
+            succeeded[0] = True
             page.loadFinished.disconnect(loaded)
             QTimer.singleShot(SETTLE_MS, lambda: self.page is page and page.runJavaScript(
                 read_script(watch["selector"], watch["text"]), WORLD, lambda data: self._result(watch_id, data)))

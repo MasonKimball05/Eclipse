@@ -97,3 +97,22 @@ def test_private_windows_blocker_blocks_but_never_reports(qapp, data_dir):
     assert extensions_saw == ["https://doubleclick.net/ad.js"]  # (the main window's request only)
     # (counted in the private session's own, never the main window's: a site's count there told of the visit)
     assert main.count_for("https://secret.example/") == 0 and private.count_for("https://secret.example/") == 1
+
+
+def test_saving_one_spaces_rules_doesnt_undo_a_switch_you_made_by_hand():
+    """Work's hours, and you'd switched to Personal by hand (which stays): adding a blocked site to Personal worked
+    the rules out afresh, and put you back in Work (or asked to)."""
+    from types import SimpleNamespace
+    from browser.space_rules import SpaceRulesFeature
+    work, personal = SimpleNamespace(id="work"), SimpleNamespace(id="personal")
+    rules = {"work": {"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "17:00"}}
+    checked = []
+    me = SimpleNamespace(wanted="work", rules=lambda: rules, window=SimpleNamespace(
+        store=SimpleNamespace(schedule_save=lambda: None)), check=lambda: checked.append(1))
+    me.wanted_space = lambda: next((sid for sid, r in rules.items() if r.get("start")), None)
+    SpaceRulesFeature.set_rule(me, personal, {"blocked": ["news.example"]})
+    assert checked == [] and me.wanted == "work"
+    rules.pop("work")
+    SpaceRulesFeature.set_rule(me, work, {"start": "09:00", "end": "17:00", "days": [0]})  # (one that applies now)
+    assert checked == [1]
+

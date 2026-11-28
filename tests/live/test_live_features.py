@@ -988,7 +988,7 @@ def test_the_page_youre_on_is_offered_to_your_other_devices(window, site, monkey
         assert offered[-1] is None
         window._app_state_changed(Qt.ApplicationState.ApplicationActive)
         window.feature("handoff")._app_state(Qt.ApplicationState.ApplicationActive)
-        assert offered[-1] == (tab.url, tab.label)
+        assert wait_until(lambda: offered[-1] == (tab.url, tab.label), 2)  # (once the window's back: a moment on)
     # Turned off in Settings: nothing's offered
     window.store.settings["handoff"] = False
     window.feature("handoff").offer()
@@ -1485,7 +1485,33 @@ def test_the_welcome_brings_bookmarks_history_and_passwords_over(window, tmp_pat
     QApplication.processEvents()
     page.swatches[2].click()  # (Mint)
     assert window.store.active_space.color == "#14b8a6"
+    # The Space an import made yours (the starter one made way): named and colored as that one, not the one before
+    was = window.store.active_space_id
+    window.store.active_space_id = space.id
+    page._finished()
+    assert space.name in page.space_label.text()
+    window.store.active_space_id = was
     page.close()
+
+
+def test_closing_the_welcome_while_macos_asks_for_a_browsers_key_still_brings_its_passwords(window, monkeypatch):
+    """The key's answer came to a helper that went with the window: Allow, after closing it, brought nothing over,
+    skipped the browsers after it, and said nothing."""
+    import threading
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    from browser import password_store, welcome
+    allowed = threading.Event()
+    brought = []
+    monkeypatch.setattr(password_store, "browser_secret", lambda name: allowed.wait(5) and b"key")
+    monkeypatch.setattr(password_store, "read_browser", lambda name, key: [("row", name)])
+    monkeypatch.setattr(password_store, "import_rows", lambda rows, name: brought.append(name) or (1, 0, 0))
+    page = welcome.Welcome(window)
+    page._queue = ["Chrome", "Brave"]
+    page._next_passwords()
+    page.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)  # (gone, as a closed welcome is)
+    allowed.set()
+    assert wait_until(lambda: brought == ["Chrome", "Brave"], 5)
 
 
 def test_feedback_copies_a_report_and_starts_a_github_issue(window, monkeypatch):
@@ -1833,7 +1859,7 @@ def test_low_power_mode_pauses_background_tabs_and_motion(window, site, monkeypa
     feature.check()
     assert feature.saving and motion.reduced() and window.saving_minutes == power_saver.SLEEP_MINUTES
     assert window.toasts[-1].startswith("Low Power Mode")
-    assert background.view.page().lifecycleState() == State.Frozen
+    assert wait_until(lambda: background.view.page().lifecycleState() == State.Frozen, 3)  # (once it's said)
     assert front.view.page().lifecycleState() == State.Active  # (the tab on screen carries on)
     # Switched to, a frozen tab carries on
     window.activate_tab(background)
@@ -1850,9 +1876,20 @@ def test_low_power_mode_pauses_background_tabs_and_motion(window, site, monkeypa
     background.last_active = time.time() - 3600
     window.activate_tab(front)
     assert window.sleep_idle_tabs() == 0
-    # Low Power Mode off: as it was
+    # Something typed in a tab and not sent: frozen, it's still kept from sleep (asked before it was frozen)
+    window.activate_tab(background)
+    run_js(background.view, "const t = document.createElement('textarea'); document.body.appendChild(t); "
+                            "t.value = 'half a comment'; 1", 1)
+    window.activate_tab(front)
+    background.last_active = time.time() - 3600
     feature.freeze_idle()
-    assert background.view.page().lifecycleState() == State.Frozen
+    assert wait_until(lambda: background.view.page().lifecycleState() == State.Frozen, 3)
+    window.store.settings["sleep_after_minutes"] = 60
+    window.sleep_idle_tabs()
+    pause(0.5)
+    assert not window.is_sleeping(background)
+    window.store.settings["sleep_after_minutes"] = 0
+    # Low Power Mode off: as it was
     low[0] = False
     feature.check()
     assert not feature.saving and not motion.saving and window.saving_minutes is None
@@ -1887,8 +1924,12 @@ def test_a_web_panel_keeps_a_site_open_beside_every_tab(window, site):
     feature.toggle()  # (back, with the same site)
     assert panel.isVisible() and panel.url == f"{site}/links.html"
     tabs_before = len(list(window.store.all_tabs()))
+    moving = panel.current.view
+    run_js(moving, "window.__typed = 'half a reply'; 1", 1)
     panel.open_as_tab()  # moved into a tab: the panel had only it, so it goes
     assert not panel.isVisible() and len(list(window.store.all_tabs())) == tabs_before + 1 and not panel.sites
+    # (the page itself, as it was: opened again from its address, a half-typed reply or the music playing went)
+    assert window.current_tab.view is moving and run_js(moving, "window.__typed") == "half a reply"
 
 
 def test_a_web_panel_holds_several_sites(window, site):
@@ -2026,6 +2067,21 @@ def test_memory_running_low_puts_the_longest_unused_tabs_to_sleep(window, site, 
     tabs[4].last_active = now - 90
     assert feature.check() == 1 and wait_until(lambda: window.is_sleeping(tabs[4]), 3)
     assert not window.is_sleeping(tabs[5])  # (never the tab you're on)
+    # One with something typed into it, unsent: passed over after it says so, not asked again and again (the
+    # oldest few were all that were ever asked, and nothing else slept)
+    window.activate_tab(tabs[0])
+    assert wait_until(lambda: not window.is_sleeping(tabs[0]), 3) and loaded(tabs[0].view)
+    run_js(tabs[0].view, "const t = document.createElement('textarea'); document.body.appendChild(t); "
+                         "t.value = 'half a comment'; 1", 1)
+    window.activate_tab(tabs[5])
+    tabs[0].last_active = now - 7200
+    window.activate_tab(tabs[1])
+    assert wait_until(lambda: not window.is_sleeping(tabs[1]), 3)
+    window.activate_tab(tabs[5])
+    tabs[1].last_active = now - 3600
+    assert feature.check() == 2  # (both asked)
+    assert wait_until(lambda: window.is_sleeping(tabs[1]), 3) and not window.is_sleeping(tabs[0])
+    assert feature.check() == 0  # (tabs[0], which said no, isn't asked again)
     # Turned off in Settings: nothing sleeps
     window.activate_tab(tabs[0])
     assert wait_until(lambda: not window.is_sleeping(tabs[0]), 3)
@@ -2757,6 +2813,11 @@ def test_settings_open_natively_and_drive_their_qt_pages(window, monkeypatch):
     window.open_settings("privacy")
     assert wait_until(lambda: settings.page.state().get("search") == ""
                       and settings.page.state()["selected"] == "privacy", 3)
+    # Opened again to the page it's already on: the search goes too (nothing changed for it to notice)
+    settings.page.update({"search": "pass"})
+    assert wait_until(lambda: settings.page.state().get("search") == "pass", 2)
+    window.open_settings("privacy")
+    assert wait_until(lambda: settings.page.state().get("search") == "", 3)
 
     def rows(page):
         found = []
@@ -2795,6 +2856,8 @@ def test_settings_open_natively_and_drive_their_qt_pages(window, monkeypatch):
     assert settings_native.mac_keys({"key": "left", "alt": True, "ctrl": True}) == "Meta+Alt+Left"
     settings._act("keys", {"id": new_tab["id"], "key": "y", "cmd": True, "alt": True, "ctrl": True})
     assert window.store.settings["shortcuts"] and "Meta+Ctrl+Alt+Y" in json.dumps(window.store.settings["shortcuts"])
+    settings._act("keys", {"id": new_tab["id"], "key": "forwarddelete"})  # (⌦ on its own: no shortcut, as in Qt's)
+    assert "Meta+Ctrl+Alt+Y" not in json.dumps(window.store.settings["shortcuts"])
     settings.qt._reset_shortcuts([k for k in window.store.settings["shortcuts"]])
     search = next(i["control"] for i in pages["shortcuts"]["items"]
                   if i["kind"] == "control" and i["control"]["type"] == "text")
@@ -3377,6 +3440,13 @@ def test_the_space_and_theme_editors_are_native(window, monkeypatch):
     form.fill({"name": "Renamed Live", "icon": "ph.code", "color": "#14b8a6"})
     assert wait_until(lambda: space.name == "Renamed Live" and space.icon == "ph.code"
                       and space.color.lower() == "#14b8a6", 3)
+    # An emoji typed in, then another change: the grid's picture from before wasn't put back
+    form.fill({"emoji": "🦊"})
+    assert wait_until(lambda: space.icon == "🦊", 3)
+    form.fill({"name": "Renamed Again"})
+    assert wait_until(lambda: space.name == "Renamed Again", 3)
+    pause(0.3)
+    assert space.icon == "🦊"
     # A new profile: the editor opens again, showing it
     from browser import space_editor
     reopened = []
@@ -4976,6 +5046,8 @@ def test_site_settings_change_a_sites_permissions_zoom_ads_and_apps(window, site
     try:
         form = site_settings.open_for(window, tab)
         assert form is not None and form.is_open()
+        # (a popover beside the address, closed by clicking away: not a sheet over the window with no buttons)
+        assert form.page.state().get("popover_view") or not window.sidebar.isVisible()
         fields = {f["id"]: f for section in form.page.state()["sections"] for f in section["fields"]}
         assert {"perm:MediaVideoCapture", "perm:Geolocation", "ads", "zoom", "app:zoommtg", "clear"} <= set(fields)
         assert fields["perm:Geolocation"]["value"] == "ask" and fields["zoom"]["value"] == "100"
@@ -5420,3 +5492,261 @@ def test_the_collapsed_strip_has_no_resize_edge(window):
         assert window.sidebar_edge.isHidden()
     finally:
         window.toggle_compact_sidebar()
+
+
+def test_settings_keeps_up_with_changes_made_elsewhere_and_keeps_what_it_cant_show(window, monkeypatch):
+    """Built once for the session: the ad and cookie switches and the sidebar's side went stale when changed from
+    menus; shortcuts added from My Apps never showed; an Air Traffic rule for a deleted Space showed as the first
+    Space, and saving any rule pointed it there; the spelling note was cleared as soon as it was said."""
+    from browser import spelling
+    from browser.settings import SettingsWindow
+    store = window.store
+    rules_before = list(store.settings.get("air_traffic", []))
+    shortcuts_before = list(store.settings.get("search_shortcuts", []))
+    store.settings["air_traffic"] = [{"match": "zoom.us", "space": "deleted-space"},
+                                     {"match": "figma.com", "space": store.spaces[0].id}]
+    settings = SettingsWindow(window)  # (never shown)
+    try:
+        settings._refresh()
+        blocker = window.adblock
+        was_blocking, was_rejecting = blocker.enabled, blocker.reject_cookies
+        window.toggle_adblock()  # (from the shield's menu)
+        blocker.set_reject_cookies(not was_rejecting)
+        settings._refresh()
+        assert settings.block_box.isChecked() == blocker.enabled != was_blocking
+        # Saving any rule keeps the deleted Space's rule as it was
+        first_row = settings.air_rows.itemAt(1).widget()
+        first_row.air[0].setText("figma.com/file")
+        assert store.settings["air_traffic"][0] == {"match": "zoom.us", "space": "deleted-space"}
+        # Shortcuts added elsewhere show
+        store.settings["search_shortcuts"] = shortcuts_before + [{"keyword": "mdn", "name": "MDN",
+                                                                   "url": "https://developer.mozilla.org/search?q=%s"}]
+        settings._refresh()
+        assert any("mdn" in settings.shortcut_list.item(i).text() for i in range(settings.shortcut_list.count()))
+        # No dictionary for the Mac's language: it says so, and stays said
+        monkeypatch.setattr(spelling, "language", lambda *a: None)
+        settings.spell_box.setChecked(True)
+        assert not settings.spell_box.isChecked() and "dictionary" in settings.spell_status.text()
+        window.toggle_adblock()
+        blocker.set_reject_cookies(was_rejecting)
+    finally:
+        store.settings["air_traffic"] = rules_before
+        store.settings["search_shortcuts"] = shortcuts_before
+        settings.deleteLater()
+
+
+def test_a_pages_print_asks_once_and_only_from_the_page_in_front(window, site, monkeypatch):
+    """window.print() opened the dialog twice (it came on two signals), and from a tab in the background it came up
+    over the one you were looking at, then printed the hidden one."""
+    asked = []
+    monkeypatch.setattr(window, "print_page", lambda view=None: asked.append(view))
+    monkeypatch.setattr(window, "isActiveWindow", lambda: True)
+    behind = open_page(window, site + "/article.html")
+    front = open_page(window, site + "/index.html")
+    run_js(front.view, "setTimeout(() => window.print(), 0); 1", 1)
+    assert wait_until(lambda: asked, 3)
+    pause(0.5)
+    assert asked == [front.view]  # (once)
+    run_js(behind.view, "setTimeout(() => window.print(), 0); 1", 1)
+    pause(0.8)
+    assert asked == [front.view]  # (not from the tab behind)
+    window.close_tab(behind)
+    window.close_tab(front)
+
+
+def test_leaving_a_tab_for_a_space_with_none_counts_it_as_used_till_then(window, site, monkeypatch):
+    """Showing no tab (a new, empty Space) skipped what leaving a tab does: read for an hour, it went to sleep a
+    minute later (last used when it was opened), back at its top, and a video in it didn't go to the mini player."""
+    tab = open_page(window, site + "/long.html")
+    tab.last_active = time.time() - 3600
+    run_js(tab.view, "window.scrollTo(0, 1500)", 0)
+    pause(0.3)
+    left = []
+    monkeypatch.setattr(window.mini_player, "left_tab", left.append)
+    window._show_nothing()
+    assert time.time() - tab.last_active < 5 and left == [tab]
+    window.activate_tab(tab)
+    window.close_tab(tab)
+
+
+def test_several_tabs_dropped_above_a_today_folder_of_some_of_them_all_land(window, monkeypatch):
+    """Dropped on the line above a Today folder holding only some of the dragged tabs: once they'd left it, it went,
+    and the rest of the move stopped there (the others left where they were)."""
+    from browser.models import TODAY, Tab
+    space = window.store.active_space
+    before = list(space.today)
+    a, x, b, z = (Tab(f"https://{n}.example/", n) for n in "axbz")
+    folder = window.store.add_folder(space, "F", kind=TODAY)
+    folder.children.append(x)
+    space.today[:] = [a, folder, b, z]
+    try:
+        window.move_tabs([x, z], TODAY, index=1)
+        assert [n for n in space.today] == [a, x, z, b]
+    finally:
+        space.today[:] = before
+
+
+def test_deleting_a_space_lets_its_live_folders_tokens_go(window, monkeypatch):
+    """Deleting a folder took its token out of the Keychain; deleting its whole Space didn't."""
+    from browser.models import PINNED
+    space = window.store.add_space("Doomed", "#888888")
+    folder = window.store.add_folder(space, "Issues", kind=PINNED)
+    folder.live = {"kind": "github", "query": "review", "auth": "token"}
+    told = []
+    monkeypatch.setattr(window.feature("live_folders"), "folder_deleted", told.append)
+    window._delete_space_now(space)
+    assert told == [folder] and space not in window.store.spaces
+
+
+def test_whats_new_opens_again_after_its_qt_window_was_closed(window, monkeypatch):
+    """Qt's What's New deletes itself when closed: asked whether it was still showing, the gone window raised, and
+    What's New never opened again that session."""
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QWidget
+    from browser import whats_new
+    gone = QWidget()
+    window._whats_new = gone
+    sip.delete(gone)
+    opened = []
+
+    class Fresh:
+        def show(self):
+            opened.append(self)
+
+        def isVisible(self):
+            return False
+    monkeypatch.setattr(whats_new, "window_for", lambda browser: Fresh())
+    window.show_whats_new()
+    assert opened
+    window._whats_new = None
+
+
+def test_menu_keys_with_a_peek_up_act_on_its_page_not_the_tab_under_it(window, site, monkeypatch):
+    """The card is part of the main window: ⌘W closed the tab under it (a pinned one reset to its home), ⌘R reloaded
+    that one, ⇧⌘C copied its address."""
+    tab = open_page(window, site + "/index.html")
+    window.peek.open(window.profile, url=f"{site}/article.html")
+    assert wait_until(lambda: window.peek.isVisible() and window.peek.view is not None, 3)
+    monkeypatch.setattr("browser.window_menus.QApplication.activeWindow", staticmethod(lambda: window))
+    ran = []
+    window._menu_for_front("Close Tab", lambda: ran.append("closed the tab"))
+    assert ran == [] and wait_until(lambda: not window.peek.isVisible(), 3)
+    assert window.store.locate(tab) is not None and tab.view is not None
+    window.close_tab(tab)
+
+
+def test_opening_a_little_windows_page_shows_a_put_away_main_window(window, site):
+    """The main window put away (the red button, Eclipse still running): Open in a Little window made its page a tab
+    there, and it stayed hidden, the page gone from sight."""
+    from browser.little import LittleWindow
+    little = window._track(LittleWindow(window, url=f"{site}/links.html"))
+    window.hide()
+    try:
+        little.promote()
+        assert window.isVisible() and window.current_tab.url.endswith("/links.html")
+    finally:
+        window.show()
+    window.close_tab(window.current_tab)
+
+
+def test_undoing_tidy_tabs_puts_back_only_whats_still_there(window, monkeypatch):
+    """Every folder from before came back: one deleted since, with its closed tabs; one moved to Pinned, in both;
+    and a tab moved into a folder since was listed twice."""
+    from browser.models import PINNED, TODAY, Folder, Tab
+    feature = window.feature("claude")
+    space = window.store.active_space
+    before_today = list(space.today)
+    a, b, c, x = (Tab(f"https://{n}.example/", n) for n in "abcx")
+    doomed = Folder("Doomed", [Tab("https://closed.example/", "closed")])
+    keeper = Folder("Keeper", [Tab("https://k.example/", "k")])
+    space.today[:] = [a, b, c, x, doomed, keeper]
+    try:
+        feature._apply_groups(space, [a, b, c, x], '{"folders": [{"name": "Reading", "tabs": [1, 2]}]}')
+        assert any(isinstance(n, Folder) and n.name == "Reading" for n in space.today)
+        window.store.remove_tab(doomed)  # (deleted since)
+        space.today.remove(x)
+        keeper.children.append(x)  # (moved into a folder since)
+        feature.undo_tidy()
+        assert doomed not in space.today and keeper in space.today
+        assert [t for t in space.today if t is x] == [] and x in keeper.children
+        assert a in space.today and b in space.today
+    finally:
+        space.today[:] = before_today
+
+
+def test_the_web_panel_isnt_saved_closed_while_a_video_has_the_screen(window, site):
+    """Hidden while a page was full screen, a change of its page then saved it as closed: it started closed."""
+    from browser.web_panel import SETTING
+    panel = window.feature("web_panel").panel
+    panel.open(f"{site}/links.html")
+    assert wait_until(lambda: panel.isVisible(), 3)
+    try:
+        window._hidden_for_fullscreen = [panel]
+        panel.hide()
+        panel._save()
+        assert window.store.settings[SETTING]["open"] is True
+    finally:
+        window._hidden_for_fullscreen = []
+        panel.show()
+        panel.remove(panel.current)
+
+
+def test_a_link_from_the_web_panel_opens_in_its_spaces_profile(window, site, monkeypatch):
+    """A link out of the panel (always the default profile) opened in a Space signing in with another: the new tab
+    had the panel's sign-ins, then another account (or none) once it slept or Eclipse restarted."""
+    from PyQt6.QtWebEngineCore import QWebEngineProfile
+    other = QWebEngineProfile("eclipse-test-panel-link", window)
+    monkeypatch.setattr(window, "profile_for_tab", lambda tab: other)  # (this Space: another profile)
+    panel = window.feature("web_panel").panel
+    panel.open(f"{site}/links.html")
+    assert wait_until(lambda: panel.current is not None and loaded(panel.current.view), 5)
+    before = window.current_tab
+    try:
+        from types import SimpleNamespace
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtWebEngineCore import QWebEngineNewWindowRequest
+        request = SimpleNamespace(destination=lambda: QWebEngineNewWindowRequest.DestinationType.InNewTab,
+                                  requestedUrl=lambda: QUrl(f"{site}/article.html"),
+                                  openIn=lambda page: page.load(QUrl(f"{site}/article.html")))
+        window.handle_new_window(None, request, panel.current.view.page().profile())  # (as the panel's page asks)
+        assert wait_until(lambda: window.current_tab is not before and window.current_tab is not None
+                          and window.current_tab.view is not None, 5)
+        tab = window.current_tab
+        assert tab.view.page().profile() is other
+        assert wait_until(lambda: tab.view.url().toString().endswith("/article.html"), 5)
+        window.close_tab(tab)
+    finally:
+        panel.remove(panel.current)
+
+
+def test_a_space_whose_tab_is_gone_doesnt_open_one_you_didnt_ask_for(window, site):
+    """Its remembered tab gone (closed, moved), switching to a Space opened the one used last there, open or not: its
+    page loading as the Space came in, a swipe there slowed and stuck, for a tab you hadn't asked for. Now only one
+    that's already open; else the Space shows empty, as one with nothing remembered does."""
+    from browser.models import PINNED, TODAY, Tab
+    store = window.store
+    home = store.active_space
+    space = store.add_space("Gone tab", "#10b981")
+    pinned = Tab(f"{site}/article.html?pinned", "Pinned")
+    store.add_tab(pinned, PINNED, space)
+    try:
+        window._mru.insert(0, pinned.id)  # (used there before, but not open now)
+        space.active_tab_id = "a-tab-closed-since"
+        window.switch_space(space)
+        assert wait_until(lambda: store.active_space is space, 3)
+        pause(0.5)
+        assert window.current_tab is None and pinned.view is None  # (nothing opened)
+        # One that is open: shown, as before
+        window.switch_space(home)
+        assert wait_until(lambda: store.active_space is home, 3)
+        open_tab = Tab(f"{site}/index.html?open", "Open")
+        store.add_tab(open_tab, TODAY, space)
+        window._ensure_view(open_tab)
+        window._mru.insert(0, open_tab.id)
+        space.active_tab_id = "another-closed-since"
+        window.switch_space(space)
+        assert wait_until(lambda: window.current_tab is open_tab, 3)
+    finally:
+        window.switch_space(home)
+        wait_until(lambda: store.active_space is home, 3)
+        store.remove_space(space)

@@ -96,10 +96,17 @@ def apply_update() -> tuple[bool, str]:
         python = venv_python()
         if not python.exists():
             return True, "Updated. New requirements: run ./run.sh once to install them."
-        done = subprocess.run([str(python), "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "-r",
-                               str(REPO / "requirements.txt")], capture_output=True, text=True)
-        if done.returncode != 0:
-            return True, "Updated, but installing new requirements failed: run ./run.sh to retry."
+        try:
+            done = subprocess.run([str(python), "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
+                                   "-r", str(REPO / "requirements.txt")], capture_output=True, text=True)
+            failed = done.returncode != 0
+        except OSError:
+            failed = True
+        if failed:
+            # Without what the new code needs, it doesn't open (restarted into, from the Dock, nothing put it right):
+            # back to where it was, and said
+            _git("reset", "--keep", before)
+            return False, "Installing the update's new requirements failed (are you online?): try again in a while."
         # The hash run.sh compares, so it doesn't install them all over again
         (VENV / ".requirements-hash").write_text(
             hashlib.sha1((REPO / "requirements.txt").read_bytes()).hexdigest() + "\n")

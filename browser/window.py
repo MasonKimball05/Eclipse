@@ -118,6 +118,7 @@ MRU_KEPT = 300  # (tabs remembered in the order you last used them, for ⌃Tab)
 
 
 SAVE_FAILED_GAP_S = 60  # (a save failing every few seconds says so once a minute)
+UNLOADED_TAB_WAIT_MS = 350  # (after a swipe lands, before a Space's tab whose page was never made is opened)
 
 
 def page_address(view) -> str:
@@ -325,6 +326,9 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         self.theme = theme_for_space(self.store.active_space)
         self.theme_space_id = self.store.active_space_id  # (which Space it was made for: sidebar_native.py)
         self.setStyleSheet(stylesheet(self.theme))
+        body = getattr(getattr(self, "sidebar", None), "native", None)
+        if body is not None:
+            body.window_themed()  # (the colors the Spaces' scroll was showing over it: the window's own now)
         if getattr(self, "features", None) is not None:
             self.emit("theme_changed")
         self.centralWidget().update()
@@ -614,8 +618,9 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         view.urlChanged.connect(lambda _url, v=view: self._apply_site_zoom(v))
         view.loadFinished.connect(lambda _ok, v=view: self._apply_site_zoom(v))  # pages can reset it
         self.emit("view_created", view, None)
-        view.printRequested.connect(lambda v=view: self.print_page(v))  # a site's own Print button
-        view.printRequestedByFrame.connect(lambda _frame, v=view: self.print_page(v))
+        # A site's own Print button: only the main frame's (Qt says a main frame's on both signals: taken from both,
+        # the dialog came twice; and a frame's, an ad's, printed the whole page), and only the page you're looking at
+        view.printRequested.connect(lambda v=view: self._page_asks_to_print(v))
         view.context_menu_hook = self._extend_context_menu
         self._count_loading(view)
         self._dark_until_painted(view)
@@ -953,10 +958,19 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         located = self.store.locate(source_tab) if source_tab is not None else None
         space = located[1] if located and located[1] is not None else self.store.active_space
         self.store.add_tab(tab, TODAY, space, 0)
-        tab.view = self.create_view(profile)
+        # (only for a page with an address of its own: window.open() with none, or about:blank, is filled in by its
+        # opener, which needs it in its own profile, as a sign-in pop-up does)
+        own = self.profile_for_tab(tab) if request.requestedUrl().scheme() in ("http", "https") else profile
+        # The Space it's in signs in with another profile than the page it came from (the web panel's, a Peek over a
+        # Favorite, a Little window): opened there afresh, not in the opener's (its sign-ins in the wrong Space, then
+        # another account, or none, once it slept or Eclipse restarted)
+        tab.view = self.create_view(profile if own is profile else own)
         self._wire(tab, tab.view)
         self.content.stack.addWidget(tab.view)
-        open_in(request, tab.view.page())
+        if own is profile:
+            open_in(request, tab.view.page())
+        else:
+            tab.view.load(request.requestedUrl())
         if dest != Dest.InNewBackgroundTab:
             self.activate_tab(tab)
 
@@ -975,8 +989,8 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
             self._wire(tab, view)
             self.content.stack.addWidget(view)
             self.activate_tab(tab)
-        self.raise_()
-        self.activateWindow()
+        # (shown too: put away with the red button, or minimized, it stayed so, and the page seemed to vanish)
+        self.bring_to_front()
 
     def _track(self, window):
         self._extra_windows.append(window)
@@ -1160,6 +1174,12 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
     def _show_nothing(self):
         if self.peek.isVisible():
             self.peek.close_peek(animate=False)
+        # The tab you're leaving, as activate_tab sees to it: in use until now, and where you'd scrolled to. Not, a
+        # tab read for an hour before a new (empty) Space went to sleep a minute later, and back at its top
+        previous = self.current_tab
+        if previous is not None:
+            self._note_scroll(previous)
+            self._stamp_on_screen()
         self.current_tab = None
         self.content.show_view(None)
         self.reader.close_reader()
@@ -1168,6 +1188,9 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         self.setWindowTitle(brand.NAME)
         self.sidebar.update_selection()
         self.sidebar.update_nav()
+        if previous is not None:
+            self.mini_player.left_tab(previous)  # (a video playing in it goes to the mini player, as for any tab)
+            self.emit("tab_left", previous)
         self._float_if_empty()
 
     def _float_if_empty(self, tries=3):
@@ -1339,10 +1362,16 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         moving = {id(t) for t in tabs}
         # They go in before whatever was under the drop line (that isn't one of them), or at the end
         anchor = next((n for n in dest[index:] if id(n) not in moving), None) if index is not None else None
+        last = None
         for tab in tabs:
             if self.store.locate(tab):
-                at = next(i for i, n in enumerate(dest) if n is anchor) if anchor is not None else None
+                at = next((i for i, n in enumerate(dest) if n is anchor), None) if anchor is not None else None
+                if anchor is not None and at is None:
+                    # (the anchor was a Today folder of only these tabs, gone once they'd left it: the rest go after
+                    # the ones moved so far. Looked for regardless, it stopped there, the rest left where they were)
+                    at = next((i + 1 for i, n in enumerate(dest) if n is last), None)
                 self.move_tab(tab, kind, at, folder)
+                last = tab
 
     # --- Folders -----------------------------------------------------------------------------
 
@@ -1847,6 +1876,8 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
     def show_whats_new(self):
         from .whats_new import window_for
         shown = getattr(self, "_whats_new", None)
+        if shown is not None and isinstance(shown, sip.simplewrapper) and sip.isdeleted(shown):
+            shown = None  # (Qt's window deletes itself when closed: asked, the gone one raised, and none opened again)
         if shown is not None and shown.isVisible():  # (already open, from the menu or after an update: to the front)
             shown.raise_()
             return
@@ -2044,7 +2075,8 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
             # A click anywhere in a Split View pane makes that tab current (focus alone isn't
             # reliable: it doesn't move when the window isn't the active one)
             pane = self.content.split_view.pane_containing(obj)
-            if pane is not None and pane.tab is not self.current_tab:
+            closing = pane is not None and obj is getattr(pane, "close_btn", None)  # (its ×: taking it out, not to it)
+            if pane is not None and pane.tab is not self.current_tab and not closing:
                 QTimer.singleShot(0, lambda: self.activate_tab(pane.tab))
         elif kind == QEvent.Type.MouseMove and not self.sidebar.isVisible() and not self._fullscreen:
             # Arc: with the sidebar hidden, touching its edge of the window slides it out
@@ -2107,16 +2139,24 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
 
     def open_in_split(self, url):
         base = self.current_tab
+        if base is not None and len(self.store.split_of(base) or []) >= MAX_PANES:
+            # (full: told so, before a tab's made for it, which was left behind, never opened, at the top of Today)
+            self.toast(f"Split View holds up to {MAX_PANES} tabs")
+            return
         tab = Tab(url)
         self.store.add_tab(tab, TODAY, self.store.active_space, 0)
         self.add_to_split(tab, base)
 
     def remove_from_split(self, tab):
+        rest = [t for t in (self.store.split_of(tab) or []) if t is not tab]
+
         def change():
             self.store.remove_from_split(tab)
             current = self.current_tab
             if current is not None:
-                self.activate_tab(tab if tab is current else current)
+                # (the tab taken out was the current one, as a click on its pane's × makes it: the panes left, not
+                # it alone, the rest gone from the screen)
+                self.activate_tab(rest[0] if current is tab and rest else current)
         motion.crossfade(self.centralWidget(), self.content, change)
 
     def separate_split(self):
@@ -2173,7 +2213,30 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         self.store.schedule_save()
         self.apply_theme()
 
-    def _restore_space_tab(self):
+    def _restore_space_tab(self):  # SLIDEDIAG (timed into the swipe log: _restore_space_tab_inner)
+        import time  # SLIDEDIAG
+        from .sidebar_native import _slide_log  # SLIDEDIAG
+        path = _slide_log()  # SLIDEDIAG
+        if path is None:  # SLIDEDIAG
+            return self._restore_space_tab_inner()  # SLIDEDIAG
+        space = self.store.active_space  # SLIDEDIAG
+        remembered = self.store.find_tab(space.active_tab_id) if space.active_tab_id else None  # SLIDEDIAG
+        started = time.perf_counter()  # SLIDEDIAG
+        result = self._restore_space_tab_inner()  # SLIDEDIAG
+        tab = self.current_tab  # SLIDEDIAG
+        loc = self.store.locate(tab) if tab is not None else None  # SLIDEDIAG
+        line = {"restore": True, "at": time.strftime("%H:%M:%S"), "space_index": self.store.spaces.index(space),  # SLIDEDIAG
+                "remembered": "none" if not space.active_tab_id else "gone" if remembered is None else "here",  # SLIDEDIAG
+                "shown": None if tab is None else loc[0] if loc else "?",  # SLIDEDIAG
+                "shown_is_remembered": tab is not None and tab is remembered,  # SLIDEDIAG
+                "was": getattr(self, "_slidediag_state", None),  # SLIDEDIAG
+                "ms": round((time.perf_counter() - started) * 1000, 1)}  # SLIDEDIAG
+        import json  # SLIDEDIAG
+        with open(path, "a") as f:  # SLIDEDIAG
+            f.write(json.dumps(line) + "\n")  # SLIDEDIAG
+        return result  # SLIDEDIAG
+
+    def _restore_space_tab_inner(self):  # SLIDEDIAG (was _restore_space_tab)
         # The page being left, pictured once: held over the page area till the new Space's page has drawn (PageVeil),
         # and the tab's thumbnail for its preview too
         leaving = self.current_tab
@@ -2184,11 +2247,15 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         space = self.store.active_space
         tab = self.store.find_tab(space.active_tab_id)
         if space.active_tab_id and tab not in self.store.visible_tabs():
-            # Its tab's gone from it (moved to another Space, say): the one used last that's still here, not the empty
-            # start page
+            # Its tab's gone from it (moved to another Space, say): the one used last that's still here, if it's open
+            # (awake, its page there). Not one that isn't: opened then, its page loading as the Space came in, a swipe
+            # there slowed and stuck, for a tab you hadn't asked for. The empty Space instead, as with none remembered
             own = {t.id: t for t in list(walk_tabs(space.pinned)) + list(walk_tabs(space.today))}
-            tab = next((own[i] for i in self._mru if i in own), None)
+            tab = next((own[i] for i in self._mru if i in own and own[i].view is not None
+                        and not self.is_sleeping(own[i])), None)
         if tab in self.store.visible_tabs():
+            self._slidediag_state = ("never loaded" if tab.view is None else "asleep" if self.is_sleeping(tab)  # SLIDEDIAG
+                                     else "open")  # SLIDEDIAG
             self.activate_tab(tab)
             if picture is not None and tab is not leaving:
                 self.content.veil(picture, tab.view)
@@ -2198,8 +2265,39 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
                 self.content.veil(picture, None)  # (the page left fades into the start view: no cut)
         self._left_picture = None
 
+    def _slidediag_check(self, after, swiped):  # SLIDEDIAG
+        import json, time  # SLIDEDIAG
+        from .sidebar_native import _slide_log  # SLIDEDIAG
+        from .content import PageVeil  # SLIDEDIAG
+        path = _slide_log()  # SLIDEDIAG
+        if path is None or sip.isdeleted(self):  # SLIDEDIAG
+            return  # SLIDEDIAG
+        spaces = self.store.spaces  # SLIDEDIAG
+        def where(tab):  # SLIDEDIAG
+            loc = self.store.locate(tab) if tab is not None else None  # SLIDEDIAG
+            return spaces.index(loc[1]) if loc and loc[1] in spaces else None  # SLIDEDIAG
+        widget = self.content.stack.currentWidget()  # SLIDEDIAG
+        on_screen = next((t for t in self.store.all_tabs() if t.view is widget), None) if hasattr(self.store, "all_tabs") else None  # SLIDEDIAG
+        if on_screen is None and widget is not None:  # SLIDEDIAG
+            on_screen = next((t for sp in spaces for t in walk_tabs(sp.pinned + sp.today) if t.view is widget), None)  # SLIDEDIAG
+        central = self.centralWidget()  # SLIDEDIAG
+        line = {"check": after, "at": time.strftime("%H:%M:%S"), "swiped": swiped,  # SLIDEDIAG
+                "active": spaces.index(self.store.active_space) if self.store.active_space in spaces else None,  # SLIDEDIAG
+                "current_tab_space": where(self.current_tab),  # SLIDEDIAG
+                "stack": "empty" if widget is self.content.empty else type(widget).__name__,  # SLIDEDIAG
+                "stack_tab_space": where(on_screen),  # SLIDEDIAG
+                "stack_is_current": on_screen is self.current_tab,  # SLIDEDIAG
+                "loading": bool(on_screen is not None and getattr(on_screen, "loading", False)),  # SLIDEDIAG
+                "veils": len(self.content.findChildren(PageVeil)),  # SLIDEDIAG
+                "covers": sum(type(w).__name__ == "Cover" and w.isVisible() for w in central.findChildren(QWidget)),  # SLIDEDIAG
+                "moving": bool(getattr(self.sidebar.native, "_moving", False))}  # SLIDEDIAG
+        with open(path, "a") as f:  # SLIDEDIAG
+            f.write(json.dumps(line) + "\n")  # SLIDEDIAG
+
     def switch_space(self, space, direction=None, swiped=False):
         """`swiped`: the native sidebar's own scroll has already moved to it (sidebar_native.py)."""
+        for after in (1000, 3000):  # SLIDEDIAG (what the page area really shows, a moment after)
+            QTimer.singleShot(after, lambda after=after, swiped=swiped: self._slidediag_check(after, swiped))  # SLIDEDIAG
         if space.id == self.store.active_space_id:
             return
         self.tab_preview.dismiss()
@@ -2222,7 +2320,31 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
             self.store.active_space_id = space.id
             # (a swipe's scroll has landed; a newer switch meanwhile has the last word)
             # The rest of the window fades over to the Space's colors, once nothing's moving
-            land = lambda: motion.crossfade(self.centralWidget(), self.centralWidget(), change, ms=220)  # noqa: E731
+            # (not over the sidebar, a native view Qt's painting can't show over, nor the page, which fades over by
+            # itself: only the window's own colors round them)
+            central = self.centralWidget()
+
+            def land():
+                # The colors, then the Space's tab on the next pass (its page has a fade of its own): together, 35 ms
+                # in one go, two or three frames that never came as the Spaces came to rest
+                motion.crossfade(central, central, lambda: self._set_active_space(space), ms=220)
+                # A tab whose page was never made (the first visit since launch): making it holds everything up a
+                # third of a second, so not as the Spaces land, or the swipe after it stalls; not at all when that swipe
+                # has already gone on past this Space
+                remembered = self.store.find_tab(space.active_tab_id)
+                if not (swiped and remembered is not None and remembered.view is None):
+                    QTimer.singleShot(0, lambda: self._restore_space_tab() if self.store.active_space_id == space.id
+                                      else None)
+                    return
+
+                def restore():
+                    if self.store.active_space_id != space.id:
+                        return  # (swiped on past it)
+                    if getattr(native, "_moving", False):  # (a swipe under way: wait for where it stops)
+                        QTimer.singleShot(UNLOADED_TAB_WAIT_MS, restore)
+                        return
+                    self._restore_space_tab()
+                QTimer.singleShot(UNLOADED_TAB_WAIT_MS, restore)
             QTimer.singleShot(0 if swiped else native.CHANGE_AFTER_MS,
                               lambda: land() if self.store.active_space_id == space.id else None)
             return

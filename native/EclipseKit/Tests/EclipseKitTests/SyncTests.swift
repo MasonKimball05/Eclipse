@@ -84,6 +84,22 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(synced.favorites.map(\.url), ["https://example.org"])
     }
 
+    func testASpaceNamedTwiceInTheOrderIsShownOnce() throws {
+        // (a damaged order: two pages of one id, and SwiftUI's paging broke)
+        let space: JSONValue = .object(["name": .string("Work"), "pinned": .array([])])
+        let synced = Synced(items: ["space:work": space, "order": .array([.string("work"), .string("work")])])
+        XCTAssertEqual(synced.spaces.map(\.id), ["work"])
+    }
+
+    func testAJSONLiveFoldersTitleSettingCountsAsPythonCountsIt() throws {
+        // (sync._without_titles keeps a Live Folder's "title": which field names its items, a setting)
+        let live: JSONValue = .object(["kind": .string("json"), "url": .string("https://api.example/x"),
+                                       "title": .string("name")])
+        XCTAssertEqual(withoutTitles(live), live)
+        let tab: JSONValue = .object(["url": .string("https://a.example/"), "title": .string("A")])
+        XCTAssertEqual(withoutTitles(tab), .object(["url": .string("https://a.example/")]))
+    }
+
     func testSitesLettersAreThemeSitePys() throws {
         for (host, letter) in fixture["letters"]?.object ?? [:] {
             XCTAssertEqual(siteLetter(host), letter.string, host)

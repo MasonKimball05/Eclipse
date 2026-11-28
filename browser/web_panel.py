@@ -33,6 +33,7 @@ class Site:
         self.url = url
         self.view = None
         self.button = None
+        self.links = []
 
     @property
     def where(self) -> str:
@@ -124,14 +125,15 @@ class WebPanel(QFrame):
         first = site.view is None
         if first:
             site.view = self.browser.create_view()
-            site.view.titleChanged.connect(lambda _title: self._dress(site))
-            site.view.urlChanged.connect(lambda _url: (self._named(site), self._save()))
-            site.view.iconChanged.connect(lambda _icon: self._dress(site))
-            site.view.installEventFilter(self)  # (its corners go where it's laid out)
             page = site.view.page()
-            # (a link that opens a window, a sign-in pop-up: a tab, as from Peek and Little windows; it did nothing)
-            page.newWindowRequested.connect(
-                lambda request, p=page: self.browser.handle_new_window(None, request, p.profile()))
+            site.links = [  # (the panel's own, let go if the page moves to a tab)
+                site.view.titleChanged.connect(lambda _title: self._dress(site)),
+                site.view.urlChanged.connect(lambda _url: (self._named(site), self._save())),
+                site.view.iconChanged.connect(lambda _icon: self._dress(site)),
+                # (a link that opens a window, a sign-in pop-up: a tab, as from Peek and Little windows; it did nothing)
+                page.newWindowRequested.connect(
+                    lambda request, p=page: self.browser.handle_new_window(None, request, p.profile()))]
+            site.view.installEventFilter(self)  # (its corners go where it's laid out)
             self.pages.addWidget(site.view)
             site.view.load(QUrl(site.url))
 
@@ -233,8 +235,20 @@ class WebPanel(QFrame):
         site = self.current
         if site is None:
             return
-        self.browser.open_url(site.where)
+        view = site.view
+        if view is None:
+            self.browser.open_url(site.where)
+            self.remove(site)
+            return
+        # The page itself, as it is (music playing, a reply half typed): opened again from its address, all that went
+        from PyQt6.QtCore import QObject
+        for link in site.links:
+            QObject.disconnect(link)
+        view.removeEventFilter(self)
+        self.pages.removeWidget(view)
+        site.view = None
         self.remove(site)
+        self.browser.adopt_view(view)
 
     def remove(self, site):
         index = self.sites.index(site)
@@ -293,7 +307,9 @@ class WebPanel(QFrame):
         self.browser.store.settings[SETTING] = {
             "sites": [s.where for s in self.sites],
             "current": self.sites.index(self.current) if self.current in self.sites else 0,
-            "open": not self.isHidden()}  # (as it's meant to be: not isVisible(), false while the window's away)
+            # (as it's meant to be: not isVisible(), false while the window's away; nor hidden for a page's full screen,
+            # which saved it closed, and so it started next time)
+            "open": not self.isHidden() or self in getattr(self.browser, "_hidden_for_fullscreen", [])}
         self.browser.store.schedule_save()
 
     def restyle(self):

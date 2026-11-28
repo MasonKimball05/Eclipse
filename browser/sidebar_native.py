@@ -14,8 +14,8 @@ import ctypes
 import hashlib
 import weakref
 
-from PyQt6.QtCore import QObject, QPoint, QTimer
-from PyQt6.QtGui import QColor, QCursor, QWindow
+from PyQt6.QtCore import QObject, QPoint, QRect, Qt, QTimer
+from PyQt6.QtGui import QColor, QCursor, QPainter, QRegion, QWindow
 from PyQt6.QtWidgets import QWidget
 
 from . import native
@@ -53,6 +53,83 @@ def _rgba(color) -> list[float]:
     return [round(c.redF(), 4), round(c.greenF(), 4), round(c.blueF(), 4), round(c.alphaF(), 4)]
 
 
+_SLIDE_STEPS = []  # SLIDEDIAG (recent sidebar messages: (when ms, name, how long ms))
+
+
+def _slide_log():  # SLIDEDIAG
+    """The swipe log's file, if its marker's there (slide-log.on in the data folder): else None."""  # SLIDEDIAG
+    from . import storage  # SLIDEDIAG
+    folder = storage.data_dir()  # SLIDEDIAG
+    return folder / "slide-log.jsonl" if (folder / "slide-log.on").exists() else None  # SLIDEDIAG
+
+
+def _slide_log_write(body, frames):  # SLIDEDIAG
+    import json, time  # SLIDEDIAG
+    path = _slide_log()  # SLIDEDIAG
+    if path is None:  # SLIDEDIAG
+        return  # SLIDEDIAG
+    now = round(time.monotonic() * 1000)  # SLIDEDIAG
+    steps = [s for s in _SLIDE_STEPS if now - s[0] < 2500 and (s[2] > 1 or s[1] not in ("scrolled",))]  # SLIDEDIAG
+    scrolled = sum(1 for s in _SLIDE_STEPS if now - s[0] < 2500 and s[1] == "scrolled")  # SLIDEDIAG
+    b = body.browser  # SLIDEDIAG
+    line = {"at": time.strftime("%H:%M:%S"), "space": b.store.active_space.name, "frames_ms": [round(f, 1) for f in frames],  # SLIDEDIAG
+            "late": sum(f > 25 for f in frames), "worst": sorted((round(f, 1) for f in frames), reverse=True)[:6],  # SLIDEDIAG
+            "steps": [(now - s[0], s[1], s[2]) for s in steps], "scrolled_msgs": scrolled,  # SLIDEDIAG
+            "spaces": len(b.store.spaces), "tabs": sum(len(list(walk_tabs(s.pinned + s.today))) for s in b.store.spaces)}  # SLIDEDIAG
+    with open(path, "a") as f:  # SLIDEDIAG
+        f.write(json.dumps(line) + "\n")  # SLIDEDIAG
+
+
+BLEND_STEPS = 48  # (how finely the window's colors turn over as the Spaces scroll)
+MOST_HELD_MS = 2000  # (the longest changes wait for the Spaces to stop scrolling)
+
+
+class SpaceBackdrop(QWidget):
+    """The window's colors as the Spaces scroll, Arc's way: the Space you're leaving's gradient, and the next one's
+    over it as far as the scroll has come, under everything else (the native sidebar has no background of its own:
+    the window's shows through it, as it does round the page). Before, the window kept the old Space's colors till
+    the scroll had stopped, then faded to the new ones: the Spaces slid across one background, then it changed.
+
+    Not over the page (it covers itself), so each frame paints only the sidebar's strip and the window's edges."""
+
+    def __init__(self, browser):
+        super().__init__(browser.centralWidget())
+        self.browser = browser
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)  # (every point it covers, it paints)
+        self.themes, self.mix = None, 0.0
+        self.hide()
+
+    def show_between(self, before, after, mix):
+        """`before`'s gradient, and `after`'s over it at `mix` (0 to 1)."""
+        central = self.browser.centralWidget()
+        if self.geometry() != central.rect():
+            self.setGeometry(central.rect())
+        stack = self.browser.content.stack
+        shown = QRegion(self.rect()) - QRegion(QRect(stack.mapTo(central, QPoint(0, 0)), stack.size()))
+        if self.mask() != shown:
+            self.setMask(shown)
+        self.themes, self.mix = (before, after), mix
+        if self.isHidden():
+            self.show()
+            self.lower()  # (under all the window's own parts, over its stylesheet's background)
+        self.update()
+        for corner in self.browser.content.corners:  # (the page's rounded corners: painted in the same colors)
+            corner.update()
+
+    def paintEvent(self, event):
+        if self.themes is None:
+            return
+        before, after = self.themes
+        p = QPainter(self)
+        width, height = self.width(), self.height()
+        p.fillRect(event.rect(), before.gradient(width, height))
+        if self.mix > 0:
+            p.setOpacity(self.mix)
+            p.fillRect(event.rect(), after.gradient(width, height))
+        p.end()
+
+
 class NativeSidebarBody(QObject):
     def __init__(self, browser, sidebar):
         super().__init__(sidebar)
@@ -65,6 +142,7 @@ class NativeSidebarBody(QObject):
         self._pending_icons: dict[str, str] = {}
         self._go = 0
         self._last = None
+        self._moving = self._held = False  # (the Spaces scrolling, and a change held back till they stop)
         # (a moment, not the next pass: ten tabs loading, or a title ticking, sent once, not once each)
         self._timer = QTimer(self, singleShot=True, interval=PUSH_AFTER_MS, timeout=self.push)
         self._waking = QTimer(self, singleShot=True, interval=300, timeout=self._wake)  # (as a Qt row's WAKE_AHEAD_MS)
@@ -96,8 +174,13 @@ class NativeSidebarBody(QObject):
         """Something changed: sent once the event loop's next pass comes (many changes, one message)."""
         self._timer.start()
 
-    def push(self):
+    def push(self, force=False):
         if not self.page.id:
+            return
+        if self._moving and not force:
+            # (the Spaces scrolling: sent once they stop. Sent while they moved, a page loading in the Space a swipe
+            # was heading for redrew every row of every Space, ten times a second, under your fingers)
+            self._held = True
             return
         state = {**self.state(), **native.theme_state(self.browser.theme)}
         icons = self._take_icons()
@@ -125,6 +208,7 @@ class NativeSidebarBody(QObject):
             "selected_id": current.id if current is not None else "",
             "colors": self._colors(theme),
             "compact": bool(side.compact),
+            "frame_log": _slide_log() is not None,  # SLIDEDIAG
             "marked": [t.id for t in side.marked],
         }
         return state
@@ -166,6 +250,7 @@ class NativeSidebarBody(QObject):
                 "profile_tip": f"This Space uses the “{space.profile}” profile (its own logins and cookies)",
                 "hint": "" if side.compact else "Drag tabs here to pin them", "colors": self._colors(theme),
                 "clear": active and bool(space.today) and not side.compact,
+                "selected": space.active_tab_id or "",  # (its own tab, in view as it slides in)
                 "tidy": {"label": tidy.text() if active and not tidy.isHidden() else "",
                          "enabled": tidy.isEnabled(), "tip": tidy.toolTip()},
                 "pinned": [self._node(n, PINNED, theme) for n in space.pinned],
@@ -269,7 +354,7 @@ class NativeSidebarBody(QObject):
         """Show `space`: its page scrolled into view (animated, unless not). `measure`: seconds of frames to count
         (the benchmark's), sent back as a "bench" action."""
         self._timer.stop()
-        self.push()  # (what's waiting first: a Space just made is in the view before it's scrolled to)
+        self.push(force=True)  # (what's waiting first: a Space just made is in the view before it's scrolled to)
         self._shown = space.id
         self._go += 1
         self._last = None
@@ -278,7 +363,64 @@ class NativeSidebarBody(QObject):
 
     # --- What's done on it --------------------------------------------------------------------------------
 
-    def _act(self, name, event):
+    def _set_moving(self, on):
+        self._moving = on
+        if on:
+            # (let go regardless after a while: a stop never said, the sidebar hidden mid-scroll say, held every change
+            # from then on)
+            QTimer.singleShot(MOST_HELD_MS, lambda: self._moving and self._set_moving(False))
+        elif self._held:
+            self._held = False
+            self.schedule()
+
+    def _scrolled(self, at):
+        """The Spaces scrolled (every frame of it): the window's colors part way between the two it's between."""
+        b, spaces = self.browser, self.browser.store.spaces
+        if not spaces or not b.isVisible():
+            return
+        from .space_slide import _smooth
+        at = max(0.0, min(at, len(spaces) - 1))
+        low = int(at)
+        high = min(low + 1, len(spaces) - 1)
+        # Over the middle of the way across, not all of it (as the Qt slide's colors turn over): each change of color
+        # repaints the window round the page, a few milliseconds a frame, at 120 a second. In steps too small to see
+        mix = round(_smooth(at - low) * BLEND_STEPS) / BLEND_STEPS
+        if mix <= 0:
+            mix, high = 0.0, low
+        elif mix >= 1:
+            low, mix = high, 0.0
+        backdrop = self._backdrop()
+        if mix == 0 and spaces[low] is b.store.active_space and getattr(b, "theme_space_id", None) == spaces[low].id:
+            backdrop.hide()  # (at rest on the Space the window's in, in its own colors: nothing to show)
+            return
+        before, after = self._theme(spaces[low]), self._theme(spaces[high])
+        if backdrop.isVisible() and backdrop.themes == (before, after) and backdrop.mix == mix:
+            return  # (no change you'd see: nothing repainted)
+        backdrop.show_between(before, after, mix)
+
+    def _backdrop(self) -> SpaceBackdrop:
+        found = getattr(self, "_space_backdrop", None)
+        if found is None:
+            found = self._space_backdrop = SpaceBackdrop(self.browser)
+        return found
+
+    def window_themed(self):
+        """The window's taken its Space's colors: the backdrop (showing just those) can go."""
+        found = getattr(self, "_space_backdrop", None)
+        if found is not None:
+            found.hide()
+
+    def _act(self, name, event):  # SLIDEDIAG (timed: _act_timed)
+        import time  # SLIDEDIAG
+        started = time.perf_counter()  # SLIDEDIAG
+        try:  # SLIDEDIAG
+            return self._act_inner(name, event)  # SLIDEDIAG
+        finally:  # SLIDEDIAG
+            if _slide_log() is not None and name not in ("frames",):  # SLIDEDIAG
+                _SLIDE_STEPS.append((round(time.monotonic() * 1000), name, round((time.perf_counter() - started) * 1000, 1)))  # SLIDEDIAG
+                del _SLIDE_STEPS[:-400]  # SLIDEDIAG
+
+    def _act_inner(self, name, event):  # SLIDEDIAG
         b, store = self.browser, self.browser.store
         first = str(event.get("id", "")).split(",")[0]
         node = store.find_node(first) if first else None
@@ -320,14 +462,28 @@ class NativeSidebarBody(QObject):
             b.clear_today()
         elif name == "tidy":
             self.sidebar._tidy_clicked()
+        elif name == "frames":  # SLIDEDIAG
+            _slide_log_write(self, event.get("frames_ms") or [])  # SLIDEDIAG
+            return  # SLIDEDIAG
+        elif name == "moving":
+            self._set_moving(bool(event.get("on")))
+            return
+        elif name == "scrolled":
+            self._scrolled(float(event.get("at", 0) or 0))
+            return
         elif name == "heading":
-            # A swipe on its way to a Space: its tab starts loading now, before it's there (window.prepare_space)
+            # A swipe on its way to a Space: its tab woken now, before it's there (window.prepare_space). Not made, if
+            # its page never was: that held the scroll up a third of a second, mid-swipe (made once you've stopped)
             space = next((s for s in store.spaces if s.id == event.get("id")), None)
             if space is not None:
-                b.prepare_space(space)
+                b.prepare_space(space, make=False)
             return
         elif name == "swiped":
             space = next((s for s in store.spaces if s.id == event.get("id")), None)
+            if space is not None:
+                # (it's there already, by your fingers: not taken for a switch it hasn't been told of, its next change
+                # sent with a "go" there, which cancelled the next swipe's landing as it came to rest)
+                self._shown = space.id
             if space is not None and space is not store.active_space:
                 b.switch_space(space, swiped=True)
         elif name == "move" and node is not None:

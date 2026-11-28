@@ -359,9 +359,21 @@ def _reseal(new: bytes, old: bytes | None, key: bytes | None = None):
                            private=True)
 
 
+def _copy_holds(recovery_key: bytes, key: bytes) -> bool:
+    saved = storage.read_json(storage.data_dir() / "passwords" / "recovery.json")
+    try:
+        return bool(saved) and recovery.unseal(recovery_key, saved, KEY_SEAL) == key
+    except Exception:
+        return False
+
+
 def _restore(recovery_key: bytes) -> int:
-    if _opens(secure_store.load(KEY_ACCOUNT)):
-        return 0  # (the key that's here works: nothing to bring back)
+    if _opens(here := secure_store.load(KEY_ACCOUNT)):
+        # (the key that's here works: nothing to bring back.) But passwords saved here while the PIN still needed
+        # entering had no copy made (or the backup's, of another key): one of this key now, or they weren't covered
+        if here is not None and not _copy_holds(recovery_key, here):
+            _reseal(recovery_key, None, key=here)
+        return 0
     saved = storage.read_json(storage.data_dir() / "passwords" / "recovery.json")
     if not saved:
         return 0

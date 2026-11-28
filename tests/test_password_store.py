@@ -299,3 +299,14 @@ def test_an_unreadable_logins_file_is_kept_not_started_over(data_dir, no_real_ke
     assert pw.for_page("https://example.com") == []
     path.write_bytes(good)
     assert pw.logins()[0]["password"] == "s3cret"
+
+
+def test_passwords_saved_before_the_pin_was_entered_on_a_restored_mac_are_covered_once_it_is(no_real_keychain):
+    """The backup had a PIN but no passwords: the first saved before Recover… made a key with no copy, and Recover…
+    (nothing to bring back) never made one, so the next Mac lost them."""
+    assert recovery.set_pin("correct horse battery")
+    no_real_keychain.clear()  # (a backup restored on a new Mac)
+    pw.add("https://example.com", "me", "made-here")
+    assert recovery.unlock("correct horse battery") == 0
+    no_real_keychain.clear()  # (and on to the next Mac)
+    assert recovery.unlock("correct horse battery") == 1 and pw.logins()[0]["password"] == "made-here"

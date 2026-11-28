@@ -115,3 +115,31 @@ def test_a_new_pin_keeps_every_passkey():
     recovery.set_pin("second pin 2")
     ps.secure_store.delete(ps.KEY_ACCOUNT.format(made["id"]))
     assert recovery.unlock("first pin 1") is None and recovery.unlock("second pin 2") == 1
+
+
+def test_a_passkey_made_before_the_pin_was_entered_on_a_restored_mac_is_backed_up_once_it_is(keychain):
+    """Kept out of the copy while the PIN still needed entering (rightly: not to write over it), it was never added
+    once the PIN was entered, though it was said to be backed up: gone on the next Mac."""
+    before = _new()
+    assert recovery.set_pin("correct horse")
+    keychain.clear()  # (a backup restored on a new Mac)
+    made_here = _new(user="aGVyZQ", name="here@example.com")
+    assert recovery.unlock("correct horse") == 1
+    keychain.clear()  # (and on to the next Mac)
+    assert recovery.unlock("correct horse") == 2
+    assert not ps.missing() and {before["id"], made_here["id"]} <= {p["id"] for p in ps.all_passkeys()}
+
+
+def test_a_passkeys_list_that_cant_be_read_is_left_alone_not_started_over(keychain):
+    """Set aside as other files are: every passkey went at once, the next one made wrote a list of just itself, and a
+    PIN change then dropped every other passkey's key from the recovery copy."""
+    first, second = _new(), _new(user="dHdv", name="two@example.com")
+    assert recovery.set_pin("correct horse")
+    path = ps._list_path()
+    path.write_text('{"version": 1, "passkeys": [')  # (half written)
+    assert ps.all_passkeys() == []
+    with pytest.raises(OSError):
+        _new(user="dGhyZWU", name="three@example.com")
+    assert path.read_text() == '{"version": 1, "passkeys": ['  # (still there, as it was)
+    assert recovery.set_pin("another pin 2")  # (and the copy keeps both keys)
+    assert set(ps._open_vault(recovery.key())) == {first["id"], second["id"]}

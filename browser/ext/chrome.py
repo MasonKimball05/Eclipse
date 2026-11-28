@@ -20,12 +20,12 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QUrl
 from PyQt6.QtWebEngineCore import (QWebEngineScript, QWebEngineUrlRequestJob, QWebEngineUrlScheme,
                                    QWebEngineUrlSchemeHandler)
 
 from .. import storage
-from .patterns import match_pattern, matches
+from .patterns import glob_pattern, match_pattern, matches, qt_header
 
 SCHEME = b"pbext"
 BACKGROUND_PAGE = "__background.html"
@@ -154,6 +154,12 @@ class ChromeExtension:
                 sites = [r for r in (match_pattern(p) for p in entry.get("matches", []) if isinstance(p, str)) if r]
                 if "matches" in entry and not (initiator and matches(initiator.rstrip("/") + "/", sites)):
                     continue  # (exposed to other sites, not this one)
+                if "matches" not in entry:
+                    # Only for the extensions it names (MV3's extension_ids): to every website, it was
+                    ids = [i for i in entry.get("extension_ids") or [] if isinstance(i, str)]
+                    other = QUrl(initiator) if initiator else QUrl()
+                    if not (other.scheme() == "pbext" and ("*" in ids or other.host() in ids)):
+                        continue
                 globs += [g for g in entry.get("resources", []) if isinstance(g, str)]
         return any(fnmatch.fnmatchcase(path, g.lstrip("/")) for g in globs)
 
@@ -210,6 +216,9 @@ class ChromeExtension:
         for i, entry in enumerate(self.manifest.get("content_scripts", [])):
             includes = [r for r in (match_pattern(p) for p in entry.get("matches", [])) if r]
             excludes = [r for r in (match_pattern(p) for p in entry.get("exclude_matches", [])) if r]
+            # (and its globs, which narrowed where it ran, or kept it off some pages: they were never read)
+            include_globs = [glob_pattern(g) for g in entry.get("include_globs", []) if isinstance(g, str)]
+            exclude_globs = [glob_pattern(g) for g in entry.get("exclude_globs", []) if isinstance(g, str)]
             js = "\n;\n".join(self._read(f) for f in entry.get("js", []))
             css = "\n".join(self._read(f) for f in entry.get("css", []))
             main_world = entry.get("world") == "MAIN"
@@ -218,6 +227,8 @@ class ChromeExtension:
   if (location.protocol === 'file:') return;  // (your own files: Chrome's off-by-default "Allow access to file URLs", which there's no switch for here)
   const test = (r) => {{ try {{ return new RegExp(r).test(href); }} catch (e) {{ return false; }} }};
   if (!{json.dumps(includes)}.some(test) || {json.dumps(excludes)}.some(test)) return;
+  {"" if not include_globs else f"if (!{json.dumps(include_globs)}.some(test)) return;"}
+  {"" if not exclude_globs else f"if ({json.dumps(exclude_globs)}.some(test)) return;"}
   {"" if entry.get("all_frames") else "if (window.top !== window) return;"}
   {"" if not css else f"const style = document.createElement('style'); style.textContent = {json.dumps(css)}; "
                        "(document.head || document.documentElement).appendChild(style);"}
@@ -237,7 +248,9 @@ class ChromeExtension:
 }})();"""
             script = QWebEngineScript()
             script.setName(f"pbx-ext-{self.id}-{i}")
-            script.setSourceCode(source)
+            # Where it may run, said to Qt too: the check above is in the same text as the extension's own, which
+            # can close it early and run on every page (file: too)
+            script.setSourceCode(qt_header([p for p in entry.get("matches", []) if isinstance(p, str)]) + source)
             script.setInjectionPoint(RUN_AT.get(entry.get("run_at", "document_idle"),
                                                 QWebEngineScript.InjectionPoint.Deferred))
             script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld if main_world else world)

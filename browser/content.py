@@ -41,8 +41,17 @@ class Corner(QWidget):
         cy = 0 if self.which[0] == "b" else RADIUS
         circle = QPainterPath()
         circle.addEllipse(QPointF(cx, cy), RADIUS, RADIUS)
-        p.fillPath(path.subtracted(circle),
-                   self.browser.theme.gradient(window.width(), window.height(), offset.x(), offset.y()))
+        corner = path.subtracted(circle)
+        # (the Spaces' scroll's colors, while it shows them: the window's own otherwise)
+        backdrop = getattr(getattr(getattr(self.browser, "sidebar", None), "native", None), "_space_backdrop", None)
+        if backdrop is not None and backdrop.isVisible() and backdrop.themes is not None:
+            before, after = backdrop.themes
+            p.fillPath(corner, before.gradient(window.width(), window.height(), offset.x(), offset.y()))
+            if backdrop.mix > 0:
+                p.setOpacity(backdrop.mix)
+                p.fillPath(corner, after.gradient(window.width(), window.height(), offset.x(), offset.y()))
+            return
+        p.fillPath(corner, self.browser.theme.gradient(window.width(), window.height(), offset.x(), offset.y()))
 
 
 def _open_answer_link(browser, view, url):
@@ -99,6 +108,7 @@ class FindBar(QFrame):
         self.input.setPlaceholderText("Find, or ask a question…")
         self.input.textChanged.connect(self._on_text)
         self.input.returnPressed.connect(self._on_return)
+        self.input.installEventFilter(self)
         self.count = QLabel("")
         self.ask_hint = QLabel("↩ Ask Claude")
         self.ask_hint.hide()
@@ -189,6 +199,16 @@ class FindBar(QFrame):
         if self.ask_hint.isVisible():
             self.count.setText("")
         self.find()
+
+    def eventFilter(self, watched, event):
+        if watched is self.input and event.type() == QEvent.Type.KeyPress \
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) \
+                and event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            # (⇧↩: the previous match, before the field's own Return, which went forward first: the two cancelled
+            # out, and a question was sent to Claude)
+            self.find(backward=True)
+            return True
+        return super().eventFilter(watched, event)
 
     def _on_return(self):
         if self._is_question():

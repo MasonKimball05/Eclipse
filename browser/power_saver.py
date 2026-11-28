@@ -10,8 +10,9 @@
 import sys
 import time
 
+from PyQt6 import sip
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWebEngineCore import QWebEnginePage
+from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineScript
 
 from . import macos, motion, windows_system
 from .features import Feature
@@ -59,10 +60,22 @@ class PowerSaverFeature(Feature):
 
     def freeze_idle(self):
         cutoff = time.time() - FREEZE_AFTER
+        from .window import TYPED_IN  # (window imports this module)
         for tab in list(self.window.resting_tabs()):
             page = tab.view.page()
             if page.lifecycleState() == QWebEnginePage.LifecycleState.Active and tab.last_active < cutoff:
-                page.setLifecycleState(QWebEnginePage.LifecycleState.Frozen)
+                # Whether something's typed in it and not sent, asked first: frozen, it can't say, and put to sleep
+                # later (sooner than ever, in Low Power Mode) a half-written comment went with it
+                page.runJavaScript(TYPED_IN, QWebEngineScript.ScriptWorldId.ApplicationWorld,
+                                   lambda typed, t=tab, p=page: self._freeze(t, p, typed))
+
+    @staticmethod
+    def _freeze(tab, page, typed):
+        if sip.isdeleted(page) or getattr(tab.view, "page", lambda: None)() is not page:
+            return
+        if page.lifecycleState() == QWebEnginePage.LifecycleState.Active and not tab.view.isVisible():
+            tab.typed_when_frozen = typed is True
+            page.setLifecycleState(QWebEnginePage.LifecycleState.Frozen)
 
     def thaw(self):
         """Low Power Mode's over: frozen tabs carry on (sleeping ones stay asleep until you look at them)."""

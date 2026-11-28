@@ -155,3 +155,29 @@ def test_the_update_window_wording_is_shared_by_its_qt_and_native_pages():
     failed = status_view({"state": "failed", "reason": "No room."})
     assert not failed["busy"] and failed["go_label"] == "Try Again" and failed["progress"] is None
     assert status_view({"state": "checking"}) == {}
+
+
+@pytest.mark.mac  # (the swap is a Mac shell script)
+def test_a_copy_still_running_from_a_path_with_brackets_holds_the_swap_back(tmp_path, monkeypatch):
+    """The path was matched as a pattern: "Eclipse (1).app" never matched itself, so a copy still running from there
+    (a link clicked in Mail as this one quit) had its folder moved from under it."""
+    import time
+    monkeypatch.setattr(release_update, "work_dir", lambda: tmp_path / "work")
+    (tmp_path / "work").mkdir()
+    current = _app(tmp_path / "Applications", 1, name="Eclipse (1).app")
+    new = _app(tmp_path / "work" / "new", 2)
+    (current / "Contents" / "MacOS").mkdir()
+    sleeper = current / "Contents" / "MacOS" / "Eclipse"
+    sleeper.write_text("#!/bin/sh\nsleep 30\n")
+    sleeper.chmod(0o755)
+    running = subprocess.Popen([str(sleeper)])
+    time.sleep(0.3)
+    try:
+        env, opened = _fake_open(tmp_path, starts=True)
+        env["ECLIPSE_QUIT_WAIT"] = "2"
+        subprocess.run(release_update.swap_command(current, new, pid=999_999), check=True, capture_output=True,
+                       env=env, timeout=20)
+        assert release_update.build_of(current) == 1 and new.exists()  # (left as it was)
+        assert not opened.exists()  # (and nothing opened: the running copy is this account's)
+    finally:
+        running.kill()

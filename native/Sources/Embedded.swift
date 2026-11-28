@@ -13,7 +13,7 @@ final class EmbeddedView: NSObject, NSPopoverDelegate {
 
     let model: PageModel
     let host: NSView
-    private var popover: NSPopover?
+    private(set) var popover: NSPopover?
 
     static func open(_ spec: [String: Any], id: Int32) -> Bool {
         let model = PageModel(id: id, state: spec)
@@ -38,6 +38,7 @@ final class EmbeddedView: NSObject, NSPopoverDelegate {
               let window = NSApp.windows.first(where: { window in
                   window.isVisible && window.contentView.map { UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()) } == wanted
               }), let anchor = window.contentView else { return false }
+        EditKeys.install()
         let model = PageModel(id: id, state: spec)
         let root = AnyView(Tinted(model: model, content: AnyView(FormView(model: model))))
         let controller = NSHostingController(rootView: root)
@@ -84,6 +85,7 @@ final class EmbeddedView: NSObject, NSPopoverDelegate {
         super.init()
         if let dark = model.state["dark"] as? Bool {
             host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            popover?.appearance = host.appearance  // (its frame and arrow too: the old look's, around the new)
         }
         if model.state["page"] as? String == "sidebar_body" {
             // A tab dragged over it: offered to it, for its rows to take. SwiftUI's own view does the taking but,

@@ -37,8 +37,10 @@ HIDE_FIXED = r"""
 (() => {
   // Fixed things, and sticky ones stuck at the top or bottom of the screen (a header): not sticky
   // headings further down the page, which belong where they are
-  const hidden = [], band = innerHeight * 0.25;
+  // (added to at each screenful: a nav made fixed once you've scrolled, or a sidebar that sticks further down)
+  const hidden = window.__ecShotHidden || [], band = innerHeight * 0.25, seen = new Set(hidden.map((h) => h[0]));
   for (const e of document.querySelectorAll('body *')) {
+    if (seen.has(e)) continue;
     const position = getComputedStyle(e).position;
     const r = position === 'sticky' ? e.getBoundingClientRect() : null;
     const stuck = r && r.height > 0 && r.top < innerHeight && r.bottom > 0 && (r.top < band || r.bottom > innerHeight - band);
@@ -152,6 +154,12 @@ class PageShot(QObject):
         if not self.view.isVisible():  # you switched tabs: a hidden page has nothing new to show
             self._fail("Stopped the screenshot: the page was put away")
             return
+        if self.index >= 1 and getattr(self, "_hid_for", None) != self.index:
+            # Here too, scrolled to this screenful: what's become fixed or stuck since (many sites make the header
+            # fixed once you scroll) showed again on every one after the first
+            self._hid_for = self.index
+            self.view.page().runJavaScript(HIDE_FIXED, WORLD, lambda _n: self._alive() and self._take())
+            return
         shot = self.view.grab()
         fingerprint = shot.toImage().scaled(64, 64)  # a small fingerprint is enough to compare
         settled = self._last is not None and fingerprint == self._last and fingerprint != self._previous
@@ -166,6 +174,7 @@ class PageShot(QObject):
         self.index += 1
         if self.index == 1 and len(self.rows) > 1:
             # After the first screenful: a header that stays put would show up on every one
+            self._hid_for = None
             self.view.page().runJavaScript(HIDE_FIXED, WORLD, lambda _n: self._alive() and self._next())
         else:
             self._next()

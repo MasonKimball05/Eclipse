@@ -162,6 +162,7 @@ class AppsUI(QObject):
     def issue_to_away(self, tab):
         """Queue a GitHub issue for homebase's Away runner (the local model), after you've checked it."""
         owner, repo, number = github_issue(tab.url)
+        url = tab.url
         hb = self.feature.homebase
 
         def got_projects(projects, error):
@@ -182,12 +183,17 @@ class AppsUI(QObject):
                 # there's no dialog to show, and certainly not from inside that teardown)
                 if found is None or tab.view is not view:
                     return
+                if tab.url != url:
+                    # (gone on to another issue in the same tab while homebase answered: its text, under the first
+                    # one's number, was one task of the two)
+                    self.browser.toast("The tab went to another page: give that issue to the queue from there")
+                    return
                 self._confirm_away(tab, owner, repo, number, found if isinstance(found, dict) else {},
-                                   choices, projects)
+                                   choices, projects, url)
             view.page().runJavaScript(ISSUE_TEXT, 1, read)
         hb.projects(got_projects)
 
-    def _confirm_away(self, tab, owner, repo, number, found, choices, projects):
+    def _confirm_away(self, tab, owner, repo, number, found, choices, projects, url=None):
         dialog = _dialog(self.browser, "Give Issue to the Away Queue", 560)
         form = QFormLayout(dialog)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -195,7 +201,7 @@ class AppsUI(QObject):
         for name in choices + [p for p in projects if p not in choices]:
             project.addItem(name)
         task = QPlainTextEdit(away_task_text(owner, repo, number, found.get("title") or tab.label,
-                                             found.get("body", ""), tab.url))
+                                             found.get("body", ""), url or tab.url))
         task.setMinimumHeight(220)
         note = FittedLabel("The local model works on it in its own branch next time the desktop is idle; you "
                       "review and accept it from homebase.")

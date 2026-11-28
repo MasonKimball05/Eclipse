@@ -49,7 +49,13 @@ SOURCE = r"""
 (() => {
   if (window.__pbCookies || location.protocol === 'pbext:') return;
   window.__pbCookies = true;
-  const site = location.hostname.replace(/^www\./, '');
+  // The site you're on: in a consent tool's frame (Sourcepoint's, TrustArc's), the top page's, not the frame's
+  // own host (which never matched a site you'd allowed, so its banner was turned down there anyway)
+  const top = (location.ancestorOrigins && location.ancestorOrigins.length)
+    ? location.ancestorOrigins[location.ancestorOrigins.length - 1] : location.origin;
+  let site = location.hostname;
+  try { site = new URL(top).hostname || site; } catch (e) {}
+  site = site.replace(/^www\./, '');
   if (%(allowed)s.some((s) => site === s || site.endsWith('.' + s))) return;
   const KNOWN = %(known)s, LABELS = new Set(%(labels)s);
   // Names consent tools give their banners. Not "privacy" (privacy settings pages) or a bare "cmp"

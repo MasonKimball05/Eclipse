@@ -189,6 +189,10 @@ class CertificateGuard:
             return host in self._visited_anyway.get(id(profile), set())
         return any(host in hosts for key, hosts in self._visited_anyway.items() if key not in self._private)
 
+    def _forget(self, key):
+        self._visited_anyway.pop(key, None)
+        self._private.discard(key)
+
     def warning(self, view):
         return self._cards.get(id(view))
 
@@ -197,9 +201,14 @@ class CertificateGuard:
         if card is not None:
             card.error.acceptCertificate()  # for this site, until the browser quits
             profile = view.page().profile()
-            self._visited_anyway.setdefault(id(profile), set()).add(_site(card.error.url()))
+            key = id(profile)
+            if key not in self._visited_anyway:
+                # (forgotten with the profile: kept by its id, a private window's lasted all session, and the next
+                # profile given that id had them, its passwords refused, or a lock in the pill for a bad certificate)
+                profile.destroyed.connect(lambda _=None, k=key: self._forget(k))
+            self._visited_anyway.setdefault(key, set()).add(_site(card.error.url()))
             if profile.isOffTheRecord():
-                self._private.add(id(profile))
+                self._private.add(key)
             card.done()
 
     def go_back(self, view):

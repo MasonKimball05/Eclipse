@@ -379,3 +379,106 @@ def test_the_hidden_sidebar_stays_out_while_a_tab_is_dragged():
     native = SimpleNamespace(_dragging=SimpleNamespace(isActive=lambda: True))
     assert dragging(SimpleNamespace(drag_active=False, native=native))
     assert not dragging(SimpleNamespace(drag_active=False, native=None))
+
+
+def test_the_native_librarys_pictures_are_each_sections_and_change_with_the_icon_and_theme(qapp, data_dir):
+    """Kept by host alone for the session: one row's picture went for every page of its site (Google Maps' pin for
+    all of google.com), a letter drawn before the icon came stayed, and a note's kept its first Space's color."""
+    from types import SimpleNamespace
+    from PyQt6.QtGui import QColor
+    from browser import library_native, storage
+    theme = SimpleNamespace(accent=QColor("#3366ff"), accent_text=QColor("#2244cc"))
+    lib = SimpleNamespace(browser=SimpleNamespace(theme=theme))
+    key = lambda url: library_native.NativeLibrary._icon_key(lib, url)
+    letter = key("https://www.google.com/maps/place/x")
+    from PyQt6.QtGui import QIcon, QPixmap
+
+    def icon(color):
+        pixmap = QPixmap(16, 16)
+        pixmap.fill(QColor(color))
+        return QIcon(pixmap)
+    storage.save_favicon("https://www.google.com/", icon("red"))  # (the site's own)
+    storage.save_favicon("https://www.google.com/maps/place/x", icon("blue"))  # (and Maps', another)
+    maps, search = key("https://www.google.com/maps/place/x"), key("https://www.google.com/search?q=a")
+    assert maps != letter and maps != search  # (the icon came: no longer the letter; and Maps is its own)
+    note = key("note:abc")
+    theme.accent_text = QColor("#cc2244")
+    assert key("note:abc") != note  # (another Space's color)
+
+
+def test_a_neighboring_space_isnt_woken_ahead_while_memory_is_short(monkeypatch):
+    """Every Space switch woke the tab next door that Memory Saver had just put to sleep (and counted it as used, so
+    it stayed awake another five minutes)."""
+    from types import SimpleNamespace
+    from browser import memory
+    from browser.window_sleep import TabSleep
+    tab = SimpleNamespace(view=object())
+    space = SimpleNamespace(active_tab_id="t")
+    woke = []
+    me = SimpleNamespace(saving_minutes=None, is_sleeping=lambda t: True, wake_ahead=woke.append,
+                         store=SimpleNamespace(active_space=object(), settings={}, find_tab=lambda i: tab,
+                                               locate=lambda t: (None, space)))
+    monkeypatch.setattr(memory, "pressure", lambda: memory.LOW)
+    TabSleep.prepare_space(me, space)
+    assert woke == []
+    monkeypatch.setattr(memory, "pressure", lambda: memory.NORMAL)
+    TabSleep.prepare_space(me, space)
+    assert woke == [tab]
+
+
+def test_handoff_is_offered_again_when_the_put_away_window_comes_back_from_the_dock(qapp, monkeypatch):
+    """Handoff heard the app come forward before the window did: still hidden then, it ended, and nothing offered the
+    page again till the next tab or page."""
+    from types import SimpleNamespace
+    from PyQt6.QtCore import QObject, Qt
+    from browser import handoff, macos
+    from tests.live.live_helpers import wait_until
+    offered = []
+    monkeypatch.setattr(macos, "handoff", lambda url, title: offered.append(url))
+    monkeypatch.setattr(macos, "end_handoff", lambda: offered.append(None))
+
+    class Window(QObject):
+        hidden = True
+        store = SimpleNamespace(settings={})
+        current_tab = SimpleNamespace(url="https://example.com/a", label="A")
+
+        def isHidden(self):
+            return self.hidden
+    window = Window()
+    feature = handoff.HandoffFeature.__new__(handoff.HandoffFeature)
+    feature.window = window
+    feature._app_state(Qt.ApplicationState.ApplicationActive)
+    window.hidden = False  # (the window's own handler, after: brought to the front)
+    assert wait_until(lambda: offered and offered[-1] == "https://example.com/a", 2)
+
+
+def test_two_downloads_landing_close_together_leave_the_icon_its_size(qapp):
+    """The second bounce took the icon's size mid-way through the first's, and settled back to that: bigger for good."""
+    from PyQt6.QtCore import QSize
+    from PyQt6.QtWidgets import QToolButton
+    from browser import download_arc
+    from tests.live.live_helpers import pause, wait_until
+    button = QToolButton()
+    button.setIconSize(QSize(16, 16))
+    download_arc.bounce(button, ms=200)
+    pause(0.08)  # (part way up)
+    download_arc.bounce(button, ms=200)
+    assert wait_until(lambda: button.iconSize() == QSize(16, 16), 2)
+    pause(0.3)
+    assert button.iconSize() == QSize(16, 16)
+
+
+def test_feedback_sends_the_details_it_showed_not_what_was_logged_since(qapp, monkeypatch):
+    """The preview was read once, the report again when sent: lines logged meanwhile went, never shown."""
+    from browser import feedback
+    logged = ["first line"]
+    monkeypatch.setattr(feedback, "details", lambda folder=None: "\n".join(logged))
+    window = feedback.FeedbackWindow.__new__(feedback.FeedbackWindow)
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QPlainTextEdit
+    window.preview = QPlainTextEdit(feedback.details())
+    window.said = SimpleNamespace(toPlainText=lambda: "It broke")
+    window.include = SimpleNamespace(isChecked=lambda: True)
+    logged.append("written after: https://private.example/path")
+    sent = feedback.FeedbackWindow.text(window)
+    assert "first line" in sent and "private.example" not in sent

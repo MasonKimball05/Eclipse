@@ -120,14 +120,15 @@ public func digest(_ value: JSONValue) -> String {
         .prefix(24).description
 }
 
-/// sync._without_titles: every "title" of an object that has a "url" (a tab) left out.
+/// sync._without_titles: every "title" of an object that has a "url" (a tab) left out; not a Live Folder's (it has a
+/// "kind": a JSON one's "title" is which field names its items, a setting, not a page's title).
 func withoutTitles(_ value: JSONValue) -> JSONValue {
     switch value {
     case .array(let items):
         return .array(items.map(withoutTitles))
     case .object(let o):
         var kept: [String: JSONValue] = [:]
-        for (key, item) in o where !(key == "title" && o["url"] != nil) {
+        for (key, item) in o where !(key == "title" && o["url"] != nil && o["kind"] == nil) {
             kept[key] = withoutTitles(item)
         }
         return .object(kept)

@@ -226,8 +226,9 @@ class ClaudeFeature(Feature):
         def got_sources(sources):
             state["sources"] = sources
             write()
-            if isinstance(tab.view, QWebEngineView):
-                tab.view.reload()  # show the source cards
+            view = tab.view
+            if isinstance(view, QWebEngineView) and view.url().toLocalFile() == str(path):
+                view.reload()  # show the source cards (not whatever page the tab's gone on to: reloaded, that)
 
         def finish(body, status=""):
             state["body"], state["status"] = body, status
@@ -347,7 +348,13 @@ class ClaudeFeature(Feature):
         space, before = self._tidy_undo
         self._tidy_undo = None
         alive = {id(t) for t in walk_tabs(space.today)}
-        restored = [n for n in before if isinstance(n, Folder) or id(n) in alive]  # closed tabs stay closed
+        # Folders from before only if still in Today (deleted since, one came back with its closed tabs; moved to
+        # Pinned, it was in both), and tabs from before only if open and not put in one of those since (it was
+        # listed twice, loose and in the folder). Closed tabs stay closed
+        top = {id(n) for n in space.today}
+        in_kept = {id(t) for n in before if isinstance(n, Folder) and id(n) in top for t in walk_tabs(n.children)}
+        restored = [n for n in before if (id(n) in top if isinstance(n, Folder)
+                                          else id(n) in alive and id(n) not in in_kept)]
         known = {id(t) for t in walk_tabs(restored)}
         opened_since = [t for t in walk_tabs(space.today) if id(t) not in known]
         space.today[:] = opened_since + restored

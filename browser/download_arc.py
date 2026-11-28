@@ -65,7 +65,11 @@ class Flight(QWidget):
 
 def bounce(button, ms=BOUNCE_MS):
     """The button's icon grows a little and settles back, as something lands in it."""
-    base = button.iconSize()
+    # Its size at rest, taken once: read again mid-bounce (two downloads close together), the second bounce settled
+    # back to the first one's grown size, and the icon stayed bigger, more so with each
+    base = getattr(button, "_rest_icon_size", None)
+    if base is None:
+        base = button._rest_icon_size = button.iconSize()
 
     def step(t):
         grow = math.sin(math.pi * t) * 5

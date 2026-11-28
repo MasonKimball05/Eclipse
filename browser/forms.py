@@ -130,6 +130,10 @@ def open_form(browser, title: str, sections: list[dict], buttons: list[dict], on
         spec["icons_add"] = {key: image if isinstance(image, str) else
                              native.png(image.pixmap(36, 36) if hasattr(image, "pixmap") else image)
                              for key, image in images.items()}
+    if popover_at is None and popover_beside is not None:
+        # (given only what it opens beside, as Site Settings is: taken for neither, it was a sheet with no buttons,
+        # and nothing on screen to close it)
+        popover_at = popover_beside.center()
     if popover_at is not None and browser.isVisible():
         here = browser.mapFromGlobal(popover_at)
         spec.update(popover_view=int(browser.winId()), popover_at=[here.x(), here.y()], sheet=True)

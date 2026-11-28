@@ -321,6 +321,12 @@ def test_a_live_folder_stays_in_pinned(store):
     assert item.home_url == "https://example.com/post"
     store.move_tab(feed, PINNED, index=0)  # (moving it about within Pinned is still fine)
     assert space.pinned[0] is feed
+    # Nor inside a plain folder: moved into one, then that one to Today, it went along
+    plain = store.add_folder(space, "Reading", kind=PINNED)
+    store.move_tab(feed, PINNED, folder=plain)
+    assert feed in plain.children
+    store.move_tab(plain, TODAY)
+    assert plain in space.pinned and plain not in space.today and item.home_url == "https://example.com/post"
 
 
 def test_moving_the_last_tab_out_of_a_nested_today_folder_takes_both_folders_away(store):

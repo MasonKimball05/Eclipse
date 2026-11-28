@@ -1,0 +1,17 @@
+<!doctype html>
+<title>Header on scroll</title>
+<style>
+  body { margin: 0; }
+  nav { height: 40px; background: rgb(128, 0, 128); }
+  nav.fixed { position: fixed; top: 0; left: 0; right: 0; }
+  .band { height: 600px; }
+</style>
+<nav></nav>
+<div class="band" style="background: rgb(0, 0, 255)"></div>
+<div class="band" style="background: rgb(0, 255, 0)"></div>
+<div class="band" style="background: rgb(255, 255, 0)"></div>
+<div class="band" style="background: rgb(0, 255, 255)"></div>
+<script>
+// As many sites do: the header made fixed once you've scrolled a little
+addEventListener('scroll', () => document.querySelector('nav').classList.toggle('fixed', scrollY > 100));
+</script>
