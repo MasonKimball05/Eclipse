@@ -13,6 +13,7 @@
 
 from pathlib import Path
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, QProcess, pyqtSignal
 
 TEAM_ID = "F4P3T9JYP2"  # the maker's Apple Developer team (as in "Developer ID Application: Mason Kimball (F4P3T9JYP2)")
@@ -71,11 +72,14 @@ class Verification(QObject):
         process = QProcess(self)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         process.finished.connect(lambda code, _status: self._step(process, code))
-        process.errorOccurred.connect(lambda _error: process.state() == QProcess.ProcessState.NotRunning
+        # (it couldn't start at all: no "finished" follows)
+        process.errorOccurred.connect(lambda error: error == QProcess.ProcessError.FailedToStart
                                       and self._step(process, -1))
         process.start(command[0], command[1:])
 
     def _step(self, process, code):
+        if sip.isdeleted(process) or sip.isdeleted(self):
+            return  # (the app's closing: Qt ends the process on its way out)
         if process.property("done"):
             return
         process.setProperty("done", True)

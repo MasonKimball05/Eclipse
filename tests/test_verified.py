@@ -3,6 +3,7 @@
 import plistlib
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -10,13 +11,15 @@ import pytest
 
 from browser import verified
 
+LIMIT_S = 180  # (GitHub's Macs take a minute to check a big app, and spctl may ask Apple)
+
 pytestmark = pytest.mark.mac  # (codesign and spctl)
 
 
 def _check(bundle, team=""):
     from PyQt6.QtCore import QCoreApplication
     check = verified.Verification(bundle=Path(bundle), team=team)
-    end = time.monotonic() + 60
+    end = time.monotonic() + LIMIT_S
     while check.state == verified.CHECKING and time.monotonic() < end:
         QCoreApplication.processEvents()
         time.sleep(0.02)
@@ -77,5 +80,34 @@ def test_a_notarized_developer_id_app_is_verified_only_for_its_own_team(qapp):
     if found is None:
         pytest.skip("no Developer ID app in /Applications")
     app, team = found
-    assert _check(app, team=team) == verified.VERIFIED
+    state = _check(app, team=team)
+    if state == verified.CHECKING:
+        pytest.skip(f"macOS was still checking {app.name} after {LIMIT_S} s")  # (its answer, not Eclipse's)
+    assert state == verified.VERIFIED
     assert _check(app, team="ABCDE12345") == verified.OTHER  # (someone else's)
+
+
+def test_a_check_still_running_when_its_dropped_doesnt_take_python_with_it(tmp_path):
+    """As when Eclipse quits just after Settings asked: QProcess says its program crashed and finished as it's
+    destroyed, with nothing of it left to ask, and an error there aborts Python (in a process of its own: it would
+    take the tests too)."""
+    code = """
+import sys
+from pathlib import Path
+from PyQt6 import sip
+from PyQt6.QtCore import QCoreApplication
+from browser import verified
+app = QCoreApplication([])
+verified.Verification._run_real = verified.Verification._run
+verified.Verification._run = lambda self, command: self._run_real(["/bin/sleep", "30"])
+for whole in (True, False):
+    check = verified.Verification(bundle=Path(sys.argv[1]), team="")
+    process = check.children()[0]
+    assert process.waitForStarted(5000)
+    sip.delete(check if whole else process)
+    assert len(check._results) == 0 and (whole or check.state == verified.CHECKING)
+print("still here")
+"""
+    ran = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=30,
+                         cwd=Path(__file__).resolve().parent.parent)
+    assert ran.returncode == 0 and "still here" in ran.stdout, ran.stderr[-1500:]
