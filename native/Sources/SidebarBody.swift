@@ -404,6 +404,7 @@ final class FingerLeash {
     static let flickAtLeast: CGFloat = 0.06  // (…once it's gone this far that way, of a Space: a twitch as fingers lift,
     //                                           quick but going nowhere, took the Spaces one further)
     static var endingOn: CGFloat?  // (the Space a glide's ending a swipe on, while it does: OneSpaceAtATime keeps to it)
+    static var composited = true  // (the glide drawn by Core Animation: Glide.composite)
 
     /// How far fingers that have gone `fingers` move the Spaces: just as far, to a whole Space, then a little more,
     /// pulling against them.
@@ -585,6 +586,7 @@ final class FingerLeash {
 
         func start() {
             guard let view else { return finish() }
+            if composite(view) { return }
             started = CACurrentMediaTime() - 1.0 / 120  // (a frame's worth at once: no pause as your fingers let go)
             let link = view.displayLink(target: self, selector: #selector(tick(_:)))
             link.add(to: .main, forMode: .common)
@@ -600,7 +602,61 @@ final class FingerLeash {
             tick(link)
         }
 
+        /// The glide drawn by Core Animation, as Arc's is: the scroll put on its Space at once (the window told at once
+        /// too, its work done while it glides), and the clip view's layer sprung there from where it was, in the system's
+        /// render server. Frame by frame from the main thread, as before, any moment Python or Qt held it (a page, the
+        /// window's colors, other apps keeping the Mac busy) was a frame the glide never drew: it stuck, then jumped.
+        private func composite(_ view: NSScrollView) -> Bool {
+            let clip = view.contentView
+            guard FingerLeash.composited, let layer = clip.layer, abs(x0) >= 0.5 else { return false }
+            let from = clip.bounds.origin.x
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            clip.scroll(to: NSPoint(x: target, y: clip.bounds.origin.y))  // (straight there: a scroll sent was taken later)
+            view.reflectScrolledClipView(clip)
+            finish()
+            let landed = clip.bounds.origin.x
+            CATransaction.commit()
+            guard abs(landed - target) < 1, let model = layer.presentation()?.bounds ?? Optional(layer.bounds),
+                  abs(layer.bounds.origin.x - landed) < 1 else {
+                return true  // (somewhere else: on it, unanimated, rather than a glide to the wrong place)
+            }
+            var start = model
+            start.origin.x = from
+            let spring = CASpringAnimation(keyPath: "bounds")
+            // (per second; ECLIPSE_GLIDE_SLOWER: slowed down, for a test that pictures it from another program)
+            let slower = getenv("ECLIPSE_GLIDE_SLOWER").flatMap { Double(String(cString: $0)) } ?? 1
+            let w = (v0 == 0 ? FingerLeash.back : FingerLeash.spring) * 1000 / max(slower, 1)
+            spring.mass = 1
+            spring.stiffness = w * w
+            spring.damping = 2 * w  // (critically damped: on it, at most a touch past)
+            // (its speed as your fingers let go, toward its Space, as a share of the way there each second)
+            spring.initialVelocity = x0 == 0 ? 0 : -v0 * 1000 / x0
+            spring.fromValue = NSValue(rect: start)
+            spring.toValue = NSValue(rect: layer.bounds)
+            spring.duration = min(spring.settlingDuration, 0.9 * max(slower, 1))
+            spring.isRemovedOnCompletion = true
+            layer.add(spring, forKey: Self.key)
+            CATransaction.flush()  // (to the render server now: not at the end of this turn of the main thread, however long)
+            animating = layer
+            return true
+        }
+        static let key = "eclipse.glide"
+        private weak var animating: CALayer?
+
+        /// Fingers down again mid-glide: the Spaces stay where they're shown, and the fingers have them from there.
+        private func catchComposited() {
+            guard let layer = animating, layer.animation(forKey: Self.key) != nil, let view else { return }
+            let shown = layer.presentation()?.bounds.origin.x ?? layer.bounds.origin.x
+            layer.removeAnimation(forKey: Self.key)
+            animating = nil
+            let clip = view.contentView
+            clip.scroll(to: NSPoint(x: shown, y: clip.bounds.origin.y))
+            view.reflectScrolledClipView(clip)
+        }
+
         func stop() {
+            catchComposited()
             link?.invalidate()
             link = nil
             backup?.invalidate()

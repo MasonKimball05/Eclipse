@@ -6,10 +6,11 @@ import subprocess
 import sys
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEasingCurve, Qt, QVariantAnimation
+from PyQt6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation
 from PyQt6.QtWidgets import QGraphicsOpacityEffect
 
 FAST, NORMAL = 140, 200
+FRAME_MS = 16
 SPRING_OVERSHOOT = 0.8  # (Qt's own is 1.7: a third of a bounce)
 
 
@@ -196,6 +197,80 @@ def crossfade(host, widget, change, ms=FAST + 40):
         cover.opacity = value
         cover.update()
     animate(cover, 1.0, 0.0, step, ms, lambda: (cover.hide(), cover.deleteLater()))
+
+    def gone_anyway():
+        # A picture of the window left over it was the window frozen (a fade that never got to its end, however
+        # that came about): gone a moment after it should have, whatever happened to its fade
+        if sip.isdeleted(cover) or not cover.isVisible():
+            return
+        _slidediag_stuck(cover)  # SLIDEDIAG
+        cover.hide()
+        cover.deleteLater()
+    QTimer.singleShot(ms + COVER_GRACE_MS, gone_anyway)
+
+
+COVER_GRACE_MS = 1000  # (after a crossfade's fade should have ended, its picture's taken away whatever happened)
+
+
+def fade_away(window, host, change, ms=FAST + 40, later=0):
+    """crossfade, with the fading picture drawn by Core Animation where it can be (macOS, the native pages built):
+    Qt's fades by repainting the whole window under it every frame, on the main thread (35–50 ms a frame on a big
+    window), and a swipe between Spaces lands with one, just as the next swipe often starts. Here the picture's
+    handed over once and the render server fades it. Qt's crossfade where it can't.
+
+    later: change() that many ms on, the picture already over the window (a frame each, not one long one). Says
+    whether it's still to come."""
+    if reduced() or not host.isVisible() or not window.isVisible():
+        change()
+        return
+    fade = _native_fade()
+    if fade is None:
+        crossfade(host, host, change, ms)
+        return
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QImage
+    rect = host.rect().translated(host.mapTo(window, QPoint(0, 0)))
+    # (of the window, not `host` alone: what's the window's own over it, its buttons or a toast, is under the picture
+    # too, and went out while it faded)
+    image = window.grab(rect).toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    # (its pixels where Qt has them: copied once, into the layer's picture)
+    done = fade(int(window.winId()), int(image.constBits()), image.width(), image.height(), image.bytesPerLine(),
+                rect.x(), rect.y(), rect.width(), rect.height(), ms / 1000)
+    if not done:
+        crossfade(host, host, change, ms)
+        return
+    if later:
+        QTimer.singleShot(later, lambda: None if sip.isdeleted(window) else change())
+        return True
+    change()
+
+
+def _native_fade():
+    if sys.platform != "darwin":
+        return None
+    from . import native
+    lib = native._load() if native.available() else None
+    fade = getattr(lib, "eclipse_native_fade_picture", None) if lib is not None else None  # (an older build: none)
+    if fade is not None:
+        import ctypes
+        fade.argtypes = [ctypes.c_size_t, ctypes.c_void_p, ctypes.c_long, ctypes.c_long, ctypes.c_long,
+                         ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+        fade.restype = ctypes.c_bool
+    return fade
+
+
+def _slidediag_stuck(cover):  # SLIDEDIAG
+    import json, time  # SLIDEDIAG
+    from .sidebar_native import _slide_log  # SLIDEDIAG
+    path = _slide_log()  # SLIDEDIAG
+    if path is None:  # SLIDEDIAG
+        return  # SLIDEDIAG
+    animation = getattr(cover, "_pb_animation", None)  # SLIDEDIAG
+    state = None if animation is None or sip.isdeleted(animation) else str(animation.state())  # SLIDEDIAG
+    line = {"stuck_cover": True, "at": time.strftime("%H:%M:%S"), "opacity": round(getattr(cover, "opacity", -1), 3),  # SLIDEDIAG
+            "animation": state, "size": [cover.width(), cover.height()]}  # SLIDEDIAG
+    with open(path, "a") as f:  # SLIDEDIAG
+        f.write(json.dumps(line) + "\n")  # SLIDEDIAG
 
 
 class FadesIn:

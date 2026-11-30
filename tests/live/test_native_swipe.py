@@ -299,6 +299,60 @@ def test_a_swipe_away_from_a_loading_page_shows_the_spaces_own(window, site, mon
         server.shutdown()
 
 
+def test_a_swipes_glide_goes_on_while_the_app_is_busy(window, monkeypatch, tmp_path):
+    """The glide after your fingers let go was drawn a frame at a time from the main thread, which Python and Qt share:
+    any moment they held it (a page, the window's colors, other apps keeping the Mac busy), the Spaces stuck, then
+    jumped. Arc's carries on regardless. Now Core Animation draws it, in the system's render server: pictures of the
+    window taken while the main thread's held from the moment the fingers lift (nothing of Qt's or AppKit's own is
+    drawn meanwhile) still show the Spaces moving."""
+    import subprocess
+    from PyQt6.QtGui import QImage
+    from browser import macos, sidebar_native
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available():
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    _no_app_nap()
+    spaces = _spaces(window)
+    window.resize(1100, 760)
+    window.show()
+    window.sidebar.use_native(True)
+    window.switch_space(spaces[0])
+    wait_until(lambda: False, 1.5)
+    body = window.sidebar.native
+    target = _scroll_view(ctypes.c_void_p(body.page.view()))
+    middle = body.container.mapToGlobal(body.container.rect().center())
+    number = macos._send(macos._send(ctypes.c_void_p(int(window.winId())), "window"), "windowNumber",
+                         restype=ctypes.c_long)
+    box = body.container.geometry()
+    box.moveTopLeft(body.container.mapTo(window, box.topLeft() * 0))
+
+    def band(path):
+        # (a band across the middle of the Spaces' rows: not the scroll bar, which fades by itself at the bottom)
+        image = QImage(str(path))
+        if image.isNull():
+            return None
+        ratio = image.height() / window.height()
+        top, high = int((box.top() + box.height() * 0.3) * ratio), int(box.height() * 0.3 * ratio)
+        return bytes(image.copy(int((box.left() + 4) * ratio), top, int((box.width() - 8) * ratio), high)
+                     .bits().asarray(int((box.width() - 8) * ratio) * high * 4))
+    shot = lambda at, name: f"sleep {at}; screencapture -x -o -l {number} {tmp_path}/{name}.png"
+    subprocess.run(shot(0, "test"), shell=True)
+    if band(tmp_path / "test.png") is None:
+        pytest.skip("pictures of the window can't be taken here")
+    monkeypatch.setenv("ECLIPSE_GLIDE_SLOWER", "6")  # (long enough for pictures taken by another program)
+    _swipe(target, (middle.x(), middle.y()), -12, [], then=0, coast_ms=16, changes=5)  # (a third of the way, let go)
+    released = time.perf_counter()
+    taking = subprocess.Popen(" & ".join(shot(at, n) for n, at in enumerate((0.15, 0.6, 1.05))) + "; wait", shell=True)
+    while time.perf_counter() - released < 1.6:  # (the main thread held: nothing of Qt's or AppKit's is drawn)
+        time.sleep(0.005)
+    taking.wait()
+    import hashlib
+    pictures = [band(tmp_path / f"{n}.png") for n in range(3)]
+    assert None not in pictures
+    assert len({hashlib.sha1(p).hexdigest() for p in pictures}) == 3  # (the Spaces moving all the while)
+    assert wait_until(lambda: window.store.active_space is spaces[1], 1.5)  # (and onto the next Space)
+
+
 def test_a_flicks_long_momentum_doesnt_hold_the_window_back(window, monkeypatch):
     """A trackpad's momentum runs on a second or more after a flick, long after the Space has snapped into place:
     waited out, the window changed Space seconds after the sidebar."""
@@ -456,3 +510,102 @@ def test_a_swipe_goes_as_far_as_the_fingers_and_glides_on_at_their_speed(window,
             assert there is not None and there - lifted < 0.22, (there, points[-5:])  # (glided on, not crept)
         monkeypatch.setattr(body, "_scrolled", real)
         assert wait_until(lambda: window.store.active_space is spaces[1], 1.5)
+
+
+def test_a_swipes_landing_fade_is_drawn_by_core_animation(window, monkeypatch, tmp_path):
+    """A swipe lands with the window fading over to the Space's colors. Qt's fade (a widget painting a picture of the
+    window a little fainter each frame) repainted the whole window every frame, on the main thread: 35–50 ms a frame
+    on a big window, for a quarter of a second, just as the next swipe often started. Now the picture's a layer Core
+    Animation fades: no widget of Qt's over the window while it fades, and pictures of the window show it where Qt
+    drew it (the window as it was, just after; the new Space's colors once it's gone)."""
+    import subprocess
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtGui import QImage
+    from PyQt6.QtWidgets import QWidget
+    from browser import macos, motion, sidebar_native
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available() or motion._native_fade() is None:
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    monkeypatch.setattr(motion, "reduced", lambda: False)
+    _no_app_nap()
+    spaces = _spaces(window)
+    window.resize(1100, 760)
+    window.show()
+    window.sidebar.use_native(True)
+    window.switch_space(spaces[0])
+    wait_until(lambda: False, 1.5)
+    number = macos._send(macos._send(ctypes.c_void_p(int(window.winId())), "window"), "windowNumber",
+                         restype=ctypes.c_long)
+    body = window.sidebar.native
+    sidebar = QRect(body.container.mapTo(window, body.container.rect().topLeft()), body.container.size())
+
+    def picture(name):
+        subprocess.run(["screencapture", "-x", "-o", "-l", str(number), f"{tmp_path}/{name}.png"])
+        image = QImage(str(tmp_path / f"{name}.png"))
+        return None if image.isNull() else image
+
+    def apart(a, b):
+        # (how different two pictures of the window are, out of 255: its own colors, not the native sidebar's rows)
+        ratio = a.height() / window.height()
+        total = count = 0
+        for y in range(10, window.height() - 10, 12):
+            for x in range(10, window.width() - 10, 12):
+                if sidebar.contains(x, y):
+                    continue
+                p, q = a.pixelColor(int(x * ratio), int(y * ratio)), b.pixelColor(int(x * ratio), int(y * ratio))
+                total += abs(p.red() - q.red()) + abs(p.green() - q.green()) + abs(p.blue() - q.blue())
+                count += 3
+        return total / count
+    before = picture("before")
+    if before is None:
+        pytest.skip("pictures of the window can't be taken here")
+    central = window.centralWidget()
+    covers = lambda: [w for w in central.findChildren(QWidget) if type(w).__name__ == "Cover" and w.isVisible()]
+    motion.fade_away(window, central, lambda: window._set_active_space(spaces[1]), ms=8000)
+    assert covers() == []  # (no picture of Qt's painted over it)
+    wait_until(lambda: False, 0.4)  # (Qt has drawn the new colors under it)
+    just_after = picture("just_after")
+    wait_until(lambda: False, 8.6)
+    after = picture("after")
+    assert apart(before, after) > 12  # (the Spaces' colors do differ)
+    assert apart(before, just_after) < apart(before, after) / 4  # (the picture over it, where Qt drew it)
+
+
+def test_a_landing_fade_doesnt_cover_the_windows_buttons(window, monkeypatch, tmp_path):
+    """The window's buttons are Eclipse's own, beside the central widget: the landing's picture was of that alone,
+    laid over them too, so they went out at every swipe and faded back in."""
+    import subprocess
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QImage
+    from PyQt6.QtWidgets import QWidget
+    from browser import macos, motion, sidebar_native
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available() or motion._native_fade() is None:
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    monkeypatch.setattr(motion, "reduced", lambda: False)
+    window.resize(1100, 760)
+    window.show()
+    window.sidebar.use_native(True)
+    wait_until(lambda: False, 1.0)
+    # (something as they are: a widget of the window's own, over the central widget, in a color nothing else has)
+    mark = QWidget(window)
+    mark.setStyleSheet("background: #00ff00")
+    mark.setGeometry(600, 300, 60, 60)
+    mark.show()
+    mark.raise_()
+    number = macos._send(macos._send(ctypes.c_void_p(int(window.winId())), "window"), "windowNumber",
+                         restype=ctypes.c_long)
+
+    def color(name):
+        wait_until(lambda: False, 0.4)
+        subprocess.run(["screencapture", "-x", "-o", "-l", str(number), f"{tmp_path}/{name}.png"])
+        image = QImage(str(tmp_path / f"{name}.png"))
+        if image.isNull():
+            pytest.skip("pictures of the window can't be taken here")
+        c = image.pixelColor(QPoint(630, 330) * (image.height() / window.height()))
+        return c.red(), c.green(), c.blue()
+    before = color("before")
+    motion.fade_away(window, window.centralWidget(), lambda: None, ms=8000)
+    during = color("during")
+    mark.deleteLater()
+    assert max(abs(a - b) for a, b in zip(before, during)) < 12, (before, during)

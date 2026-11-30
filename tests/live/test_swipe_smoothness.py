@@ -25,7 +25,9 @@ def _timed(window, log):
     targets = [(window, "prepare_space"), (window, "switch_space"), (window, "_set_active_space"),
                (window, "_restore_space_tab"), (window, "apply_theme"), (window, "activate_tab"),
                (window, "_ensure_view"), (window, "create_view"), (window.sidebar.native, "push"),
-               (window.sidebar.native, "refresh"), (window.sidebar, "update_selection"), (window.sidebar, "rebuild")]
+               (window.sidebar.native, "refresh"), (window.sidebar, "update_selection"), (window.sidebar, "rebuild"),
+               (window, "setStyleSheet"), (window.centralWidget(), "grab"), (window.sidebar.native, "window_themed"),
+               (window.sidebar.native, "_scrolled"), (window.sidebar.native, "_on_action")]
     from browser import motion
     originals = []
     for owner, name in targets:
@@ -131,6 +133,9 @@ def test_swipes_between_spaces_with_pages_open(window, site, monkeypatch):
         with open(os.environ["ECLIPSE_SWIPE_WIDGETS"], "w") as f:
             json.dump({"total": len(found), "hidden": sum(not w.isVisible() for w in found),
                        "kinds": Counter(type(w).__name__ for w in found).most_common(12)}, f)
+    if os.environ.get("ECLIPSE_QT_FADE"):  # (the landing's fade drawn by Qt, as it was: to compare)
+        from browser import motion
+        monkeypatch.setattr(motion, "_native_fade", lambda: None)
     log, results = [], []
     undo = _timed(window, log)
     import cProfile

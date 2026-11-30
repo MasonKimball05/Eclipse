@@ -619,6 +619,23 @@ def test_split_view_crossfades_and_tidies_up(window, site):
     assert wait_until(lambda: not covers(), 1) and not window.content.splitting
 
 
+def test_a_fade_cut_short_doesnt_leave_its_picture_over_the_window(window, site):
+    """A crossfade's picture of the window whose fade never got to its end stayed over the window for good: the window
+    seemed frozen, still showing the page you'd left. Now it goes a moment after its fade should have ended anyway."""
+    from PyQt6.QtWidgets import QWidget
+    from browser import motion
+    open_page(window, f"{site}/index.html")
+    central = window.centralWidget()
+    covers = lambda: [w for w in central.children() if isinstance(w, QWidget) and type(w).__name__ == "Cover"
+                      and w.isVisible()]
+    motion.crossfade(central, central, lambda: None, ms=150)
+    cover = covers()[0]
+    motion.stop(cover)  # (its fade stopped where it was: the picture still there)
+    pause(0.4)
+    assert covers()  # (not gone by its fade)
+    assert wait_until(lambda: not covers(), motion.COVER_GRACE_MS / 1000 + 1)
+
+
 def test_a_favorite_squeezes_when_pressed_and_springs_back(window, site):
     from PyQt6.QtGui import QMouseEvent
     tab = open_page(window, f"{site}/index.html")

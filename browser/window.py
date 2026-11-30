@@ -2265,39 +2265,8 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
                 self.content.veil(picture, None)  # (the page left fades into the start view: no cut)
         self._left_picture = None
 
-    def _slidediag_check(self, after, swiped):  # SLIDEDIAG
-        import json, time  # SLIDEDIAG
-        from .sidebar_native import _slide_log  # SLIDEDIAG
-        from .content import PageVeil  # SLIDEDIAG
-        path = _slide_log()  # SLIDEDIAG
-        if path is None or sip.isdeleted(self):  # SLIDEDIAG
-            return  # SLIDEDIAG
-        spaces = self.store.spaces  # SLIDEDIAG
-        def where(tab):  # SLIDEDIAG
-            loc = self.store.locate(tab) if tab is not None else None  # SLIDEDIAG
-            return spaces.index(loc[1]) if loc and loc[1] in spaces else None  # SLIDEDIAG
-        widget = self.content.stack.currentWidget()  # SLIDEDIAG
-        on_screen = next((t for t in self.store.all_tabs() if t.view is widget), None) if hasattr(self.store, "all_tabs") else None  # SLIDEDIAG
-        if on_screen is None and widget is not None:  # SLIDEDIAG
-            on_screen = next((t for sp in spaces for t in walk_tabs(sp.pinned + sp.today) if t.view is widget), None)  # SLIDEDIAG
-        central = self.centralWidget()  # SLIDEDIAG
-        line = {"check": after, "at": time.strftime("%H:%M:%S"), "swiped": swiped,  # SLIDEDIAG
-                "active": spaces.index(self.store.active_space) if self.store.active_space in spaces else None,  # SLIDEDIAG
-                "current_tab_space": where(self.current_tab),  # SLIDEDIAG
-                "stack": "empty" if widget is self.content.empty else type(widget).__name__,  # SLIDEDIAG
-                "stack_tab_space": where(on_screen),  # SLIDEDIAG
-                "stack_is_current": on_screen is self.current_tab,  # SLIDEDIAG
-                "loading": bool(on_screen is not None and getattr(on_screen, "loading", False)),  # SLIDEDIAG
-                "veils": len(self.content.findChildren(PageVeil)),  # SLIDEDIAG
-                "covers": sum(type(w).__name__ == "Cover" and w.isVisible() for w in central.findChildren(QWidget)),  # SLIDEDIAG
-                "moving": bool(getattr(self.sidebar.native, "_moving", False))}  # SLIDEDIAG
-        with open(path, "a") as f:  # SLIDEDIAG
-            f.write(json.dumps(line) + "\n")  # SLIDEDIAG
-
     def switch_space(self, space, direction=None, swiped=False):
         """`swiped`: the native sidebar's own scroll has already moved to it (sidebar_native.py)."""
-        for after in (1000, 3000):  # SLIDEDIAG (what the page area really shows, a moment after)
-            QTimer.singleShot(after, lambda after=after, swiped=swiped: self._slidediag_check(after, swiped))  # SLIDEDIAG
         if space.id == self.store.active_space_id:
             return
         self.tab_preview.dismiss()
@@ -2327,14 +2296,18 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
             def land():
                 # The colors, then the Space's tab on the next pass (its page has a fade of its own): together, 35 ms
                 # in one go, two or three frames that never came as the Spaces came to rest
-                motion.crossfade(central, central, lambda: self._set_active_space(space), ms=220)
+                # (its fade drawn by Core Animation: Qt's repaints the whole window every frame of it)
+                # The picture, the colors and the tab each on a frame of its own, and only for a Space you're still in
+                here = lambda: self.store.active_space_id == space.id  # noqa: E731
+                wait = motion.FRAME_MS if motion.fade_away(
+                    self, central, lambda: self._set_active_space(space) if here() else None, ms=220,
+                    later=motion.FRAME_MS) else 0
                 # A tab whose page was never made (the first visit since launch): making it holds everything up a
                 # third of a second, so not as the Spaces land, or the swipe after it stalls; not at all when that swipe
                 # has already gone on past this Space
                 remembered = self.store.find_tab(space.active_tab_id)
                 if not (swiped and remembered is not None and remembered.view is None):
-                    QTimer.singleShot(0, lambda: self._restore_space_tab() if self.store.active_space_id == space.id
-                                      else None)
+                    QTimer.singleShot(wait * 2, lambda: self._restore_space_tab() if here() else None)
                     return
 
                 def restore():
