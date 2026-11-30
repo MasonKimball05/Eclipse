@@ -2213,30 +2213,7 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         self.store.schedule_save()
         self.apply_theme()
 
-    def _restore_space_tab(self):  # SLIDEDIAG (timed into the swipe log: _restore_space_tab_inner)
-        import time  # SLIDEDIAG
-        from .sidebar_native import _slide_log  # SLIDEDIAG
-        path = _slide_log()  # SLIDEDIAG
-        if path is None:  # SLIDEDIAG
-            return self._restore_space_tab_inner()  # SLIDEDIAG
-        space = self.store.active_space  # SLIDEDIAG
-        remembered = self.store.find_tab(space.active_tab_id) if space.active_tab_id else None  # SLIDEDIAG
-        started = time.perf_counter()  # SLIDEDIAG
-        result = self._restore_space_tab_inner()  # SLIDEDIAG
-        tab = self.current_tab  # SLIDEDIAG
-        loc = self.store.locate(tab) if tab is not None else None  # SLIDEDIAG
-        line = {"restore": True, "at": time.strftime("%H:%M:%S"), "space_index": self.store.spaces.index(space),  # SLIDEDIAG
-                "remembered": "none" if not space.active_tab_id else "gone" if remembered is None else "here",  # SLIDEDIAG
-                "shown": None if tab is None else loc[0] if loc else "?",  # SLIDEDIAG
-                "shown_is_remembered": tab is not None and tab is remembered,  # SLIDEDIAG
-                "was": getattr(self, "_slidediag_state", None),  # SLIDEDIAG
-                "ms": round((time.perf_counter() - started) * 1000, 1)}  # SLIDEDIAG
-        import json  # SLIDEDIAG
-        with open(path, "a") as f:  # SLIDEDIAG
-            f.write(json.dumps(line) + "\n")  # SLIDEDIAG
-        return result  # SLIDEDIAG
-
-    def _restore_space_tab_inner(self):  # SLIDEDIAG (was _restore_space_tab)
+    def _restore_space_tab(self):
         # The page being left, pictured once: held over the page area till the new Space's page has drawn (PageVeil),
         # and the tab's thumbnail for its preview too
         leaving = self.current_tab
@@ -2254,8 +2231,6 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
             tab = next((own[i] for i in self._mru if i in own and own[i].view is not None
                         and not self.is_sleeping(own[i])), None)
         if tab in self.store.visible_tabs():
-            self._slidediag_state = ("never loaded" if tab.view is None else "asleep" if self.is_sleeping(tab)  # SLIDEDIAG
-                                     else "open")  # SLIDEDIAG
             self.activate_tab(tab)
             if picture is not None and tab is not leaving:
                 self.content.veil(picture, tab.view)

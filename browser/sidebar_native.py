@@ -53,33 +53,6 @@ def _rgba(color) -> list[float]:
     return [round(c.redF(), 4), round(c.greenF(), 4), round(c.blueF(), 4), round(c.alphaF(), 4)]
 
 
-_SLIDE_STEPS = []  # SLIDEDIAG (recent sidebar messages: (when ms, name, how long ms))
-
-
-def _slide_log():  # SLIDEDIAG
-    """The swipe log's file, if its marker's there (slide-log.on in the data folder): else None."""  # SLIDEDIAG
-    from . import storage  # SLIDEDIAG
-    folder = storage.data_dir()  # SLIDEDIAG
-    return folder / "slide-log.jsonl" if (folder / "slide-log.on").exists() else None  # SLIDEDIAG
-
-
-def _slide_log_write(body, frames):  # SLIDEDIAG
-    import json, time  # SLIDEDIAG
-    path = _slide_log()  # SLIDEDIAG
-    if path is None:  # SLIDEDIAG
-        return  # SLIDEDIAG
-    now = round(time.monotonic() * 1000)  # SLIDEDIAG
-    steps = [s for s in _SLIDE_STEPS if now - s[0] < 2500 and (s[2] > 1 or s[1] not in ("scrolled",))]  # SLIDEDIAG
-    scrolled = sum(1 for s in _SLIDE_STEPS if now - s[0] < 2500 and s[1] == "scrolled")  # SLIDEDIAG
-    b = body.browser  # SLIDEDIAG
-    line = {"at": time.strftime("%H:%M:%S"), "space": b.store.active_space.name, "frames_ms": [round(f, 1) for f in frames],  # SLIDEDIAG
-            "late": sum(f > 25 for f in frames), "worst": sorted((round(f, 1) for f in frames), reverse=True)[:6],  # SLIDEDIAG
-            "steps": [(now - s[0], s[1], s[2]) for s in steps], "scrolled_msgs": scrolled,  # SLIDEDIAG
-            "spaces": len(b.store.spaces), "tabs": sum(len(list(walk_tabs(s.pinned + s.today))) for s in b.store.spaces)}  # SLIDEDIAG
-    with open(path, "a") as f:  # SLIDEDIAG
-        f.write(json.dumps(line) + "\n")  # SLIDEDIAG
-
-
 BLEND_STEPS = 48  # (how finely the window's colors turn over as the Spaces scroll)
 MOST_HELD_MS = 2000  # (the longest changes wait for the Spaces to stop scrolling)
 
@@ -208,7 +181,6 @@ class NativeSidebarBody(QObject):
             "selected_id": current.id if current is not None else "",
             "colors": self._colors(theme),
             "compact": bool(side.compact),
-            "frame_log": _slide_log() is not None,  # SLIDEDIAG
             "marked": [t.id for t in side.marked],
         }
         return state
@@ -410,17 +382,7 @@ class NativeSidebarBody(QObject):
         if found is not None:
             found.hide()
 
-    def _act(self, name, event):  # SLIDEDIAG (timed: _act_timed)
-        import time  # SLIDEDIAG
-        started = time.perf_counter()  # SLIDEDIAG
-        try:  # SLIDEDIAG
-            return self._act_inner(name, event)  # SLIDEDIAG
-        finally:  # SLIDEDIAG
-            if _slide_log() is not None and name not in ("frames",):  # SLIDEDIAG
-                _SLIDE_STEPS.append((round(time.monotonic() * 1000), name, round((time.perf_counter() - started) * 1000, 1)))  # SLIDEDIAG
-                del _SLIDE_STEPS[:-400]  # SLIDEDIAG
-
-    def _act_inner(self, name, event):  # SLIDEDIAG
+    def _act(self, name, event):
         b, store = self.browser, self.browser.store
         first = str(event.get("id", "")).split(",")[0]
         node = store.find_node(first) if first else None
@@ -462,9 +424,6 @@ class NativeSidebarBody(QObject):
             b.clear_today()
         elif name == "tidy":
             self.sidebar._tidy_clicked()
-        elif name == "frames":  # SLIDEDIAG
-            _slide_log_write(self, event.get("frames_ms") or [])  # SLIDEDIAG
-            return  # SLIDEDIAG
         elif name == "moving":
             self._set_moving(bool(event.get("on")))
             return

@@ -117,15 +117,10 @@ struct SidebarBodyView: View {
                 moved(to: Double(page))  // (no scroll geometry: the scroll position's id, which can lag)
             }
         }
-        .modifier(AtRest(moving: { [track, model, meter] now in
+        .modifier(AtRest(moving: { [track, model] now in
                              track.moving = now
                              if now { track.unhover() }  // (the row the pointer was on: no longer pointed at)
                              model.act("moving", ["on": now])  // (Python holds its changes till it stops)
-                             if now, model.bool("frame_log") {  // SLIDEDIAG
-                                 meter.measure(for: 1.6) { ticks, started in  // SLIDEDIAG
-                                     model.act("frames", ["frames_ms": zip(ticks.dropFirst(), ticks).map { ($0 - $1) * 1000 }])  // SLIDEDIAG
-                                 }  // SLIDEDIAG
-                             }  // SLIDEDIAG
                          }, position: { now in moved(to: now) }, touched: { here in chosen.from = here.rounded() },
                              stopped: { if settling.waiting { settling.poke(after: Settling.restWait) } }) { page in
             // A switch from Python come to rest: on its Space (switches interrupting each other could leave it on

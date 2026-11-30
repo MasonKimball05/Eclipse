@@ -33,6 +33,10 @@ NOTES = """
 - **Linear and Jira Live Folders**: New Live Folder → Linear for the issues assigned to you, or Jira for a search's
   issues (yours, unresolved, unless you say otherwise), kept up to date in your sidebar. Their keys stay in the
   Keychain.
+- **Smoother swipes between Spaces**: the slide after you let go, and the fade as a Space lands, are drawn by macOS
+  itself (the native sidebar), so they keep moving even when a page or the window is busy.
+- **Fixes all over**: several crashes, and many smaller fixes in tabs, Spaces, sync, passwords, downloads, extensions,
+  Settings and the iPhone app.
 
 ## Lately
 

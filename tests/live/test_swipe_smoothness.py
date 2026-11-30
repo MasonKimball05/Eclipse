@@ -85,9 +85,6 @@ def test_swipes_between_spaces_with_pages_open(window, site, monkeypatch):
         space.theme = {"colors": [colors[n]], "intensity": 0.6}
         for i in range(int(os.environ.get("ECLIPSE_SWIPE_TABS", "12"))):  # (yours may have hundreds)
             store.add_tab(Tab(f"{site}/{pages[(n + i) % 4]}?{n}-{i}", f"Tab {i} in {space.name}"), TODAY, space)
-    if os.environ.get("ECLIPSE_SWIPE_LOGCHECK"):  # SLIDEDIAG (the swipe log, on: checked it writes)
-        from browser import storage  # SLIDEDIAG
-        (storage.data_dir() / "slide-log.on").touch()  # SLIDEDIAG
     window.resize(1200, 800)
     window.show()
     window.sidebar.use_native(True)
@@ -167,11 +164,5 @@ def test_swipes_between_spaces_with_pages_open(window, site, monkeypatch):
         if profile is not None:
             profile.disable()
             profile.dump_stats(os.environ["ECLIPSE_SWIPE_PROFILE"])
-    if os.environ.get("ECLIPSE_SWIPE_LOGCHECK"):  # SLIDEDIAG
-        from browser import storage  # SLIDEDIAG
-        wait_until(lambda: False, 2)  # SLIDEDIAG
-        log_path = storage.data_dir() / "slide-log.jsonl"  # SLIDEDIAG
-        with open(os.environ["ECLIPSE_SWIPE_LOGCHECK"], "w") as f:  # SLIDEDIAG
-            f.write(log_path.read_text() if log_path.exists() else "")  # SLIDEDIAG
     with open(os.environ["ECLIPSE_SWIPE_BENCH"], "w") as f:
         json.dump(results, f, indent=1)

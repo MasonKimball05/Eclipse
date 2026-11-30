@@ -203,7 +203,6 @@ def crossfade(host, widget, change, ms=FAST + 40):
         # that came about): gone a moment after it should have, whatever happened to its fade
         if sip.isdeleted(cover) or not cover.isVisible():
             return
-        _slidediag_stuck(cover)  # SLIDEDIAG
         cover.hide()
         cover.deleteLater()
     QTimer.singleShot(ms + COVER_GRACE_MS, gone_anyway)
@@ -257,20 +256,6 @@ def _native_fade():
                          ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]
         fade.restype = ctypes.c_bool
     return fade
-
-
-def _slidediag_stuck(cover):  # SLIDEDIAG
-    import json, time  # SLIDEDIAG
-    from .sidebar_native import _slide_log  # SLIDEDIAG
-    path = _slide_log()  # SLIDEDIAG
-    if path is None:  # SLIDEDIAG
-        return  # SLIDEDIAG
-    animation = getattr(cover, "_pb_animation", None)  # SLIDEDIAG
-    state = None if animation is None or sip.isdeleted(animation) else str(animation.state())  # SLIDEDIAG
-    line = {"stuck_cover": True, "at": time.strftime("%H:%M:%S"), "opacity": round(getattr(cover, "opacity", -1), 3),  # SLIDEDIAG
-            "animation": state, "size": [cover.width(), cover.height()]}  # SLIDEDIAG
-    with open(path, "a") as f:  # SLIDEDIAG
-        f.write(json.dumps(line) + "\n")  # SLIDEDIAG
 
 
 class FadesIn:
