@@ -13,6 +13,7 @@
 # plan to the open window, keeping the pages of tabs that are still there.
 
 import copy
+import ctypes
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer
@@ -107,6 +109,12 @@ def machine_id() -> str | None:
     """This Mac's own hardware id (None where it can't be had)."""
     if sys.platform != "darwin":
         return None
+    try:  # (asked of the system itself: running ioreg for it was 15 ms of every launch)
+        found, wait = (ctypes.c_ubyte * 16)(), (ctypes.c_long * 2)(5, 0)
+        if ctypes.CDLL(None).gethostuuid(found, wait) == 0 and any(found):
+            return str(uuid.UUID(bytes=bytes(found))).upper()
+    except (OSError, AttributeError):
+        pass
     try:
         out = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True,
                              timeout=5).stdout

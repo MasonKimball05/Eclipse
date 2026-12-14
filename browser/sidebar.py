@@ -201,12 +201,12 @@ class Sidebar(QWidget):
         self.tidy_btn.setObjectName("ClearButton")
         self.tidy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.tidy_btn.clicked.connect(self._tidy_clicked)
-        self._tidy_state = "idle"
-        self.set_tidy_state("idle")
         divider_row.addWidget(divider, 1, Qt.AlignmentFlag.AlignVCenter)
         divider_row.addWidget(self.tidy_btn)
         divider_row.addWidget(self.clear_btn)
         body_layout.addLayout(divider_row)
+        self._tidy_state = "idle"
+        self.set_tidy_state("idle")  # (once it's in the sidebar: shown before, macOS made it a window of its own)
 
         self.new_tab_row = NewTabRow(browser)
         body_layout.addWidget(self.new_tab_row)

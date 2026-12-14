@@ -1,12 +1,15 @@
+import ctypes
 import hashlib
 import logging
 import sys
+import threading
 from pathlib import Path
 
 # QtWebEngine must be imported before the QApplication is created
 from PyQt6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
 from PyQt6.QtCore import QEvent, QObject, QTimer, QUrl, pyqtSlot
 from PyQt6.QtGui import QDesktopServices
+from PyQt6 import QtNetwork
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication
 
@@ -124,6 +127,22 @@ class LinkReceiver(QObject):
         socket.disconnected.connect(done)
 
 
+class _Room(ctypes.Structure):  # (more than it needs: what's returned is written where the caller says, as C++ has it)
+    _fields_ = [("words", ctypes.c_void_p * 3)]
+
+
+def _ready_network():
+    """Qt reads the system's certificates at the first secure request, about 100 ms: on a thread of its own as the app
+    starts, not on the main one when the first site's icon is fetched. Asked of Qt directly: through PyQt, every other
+    thread's Python waits meanwhile (QSslConfiguration::defaultConfiguration)."""
+    try:
+        ready = ctypes.CDLL(QtNetwork.__file__)["_ZN17QSslConfiguration20defaultConfigurationEv"]
+    except (OSError, AttributeError):
+        return  # (read at the first request, as before)
+    ready.restype, ready.argtypes = _Room, ()
+    ready()
+
+
 def run() -> int:
     # PyQt aborts the whole app when an exception escapes a Qt callback and no hook is set; one
     # bad callback (a closed popup, an odd web page) shouldn't take every tab down with it
@@ -142,6 +161,8 @@ def run() -> int:
     links = _links(sys.argv[1:])
     if _hand_off(links):
         return 0
+    if sys.platform == "darwin":
+        threading.Thread(target=_ready_network, name="network", daemon=True).start()
     if sys.platform == "win32":  # (Windows opens eclipse-browser:// links with this copy: windows_system.py)
         windows_system.register_url_scheme(OWN_SCHEME, brand.NAME)
     QLocalServer.removeServer(_server_name())  # left behind if the last run crashed

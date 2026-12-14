@@ -744,3 +744,41 @@ def test_the_space_buttons_follow_a_swipe_as_it_goes(window, monkeypatch):
     window.switch_space(spaces[0])
     assert lit() == [0]
     assert not wait_until(lambda: seen.append(lit()) or lit() != [0], 1.0), seen[-1]
+
+
+def test_the_next_spaces_pictures_are_only_made_once_a_slide_needs_them(window, monkeypatch):
+    """The native sidebar's own swipes use none: making them anyway held the app up 160 ms, 4 seconds into a launch."""
+    from browser import sidebar_native
+    from browser.space_slide import slide_pictures, space_pictures
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available():
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    _spaces(window)
+    window.store.settings["prepare_spaces"] = True
+    window.sidebar.use_native(True)
+    pictures = space_pictures(window)
+    monkeypatch.setattr(pictures, "_quiet", lambda: True)
+    pictures.prepare()
+    assert not pictures.kept
+    slide_pictures(window).prepare()  # (a swipe over the Favorites or the Space buttons)
+    assert pictures.kept
+
+
+def test_making_a_sidebar_opens_no_window_of_its_own(window, qapp):
+    """The tidy button was shown before it was in the sidebar: macOS made it a window, at every launch."""
+    from PyQt6.QtCore import QEvent, QObject
+    from browser.sidebar import Sidebar
+    shown = []
+
+    class Watch(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Type.Show and getattr(obj, "isWindow", lambda: False)():
+                shown.append(type(obj).__name__)
+            return False
+    watch = Watch()
+    qapp.installEventFilter(watch)
+    try:
+        Sidebar(window).deleteLater()
+    finally:
+        qapp.removeEventFilter(watch)
+    assert shown == []

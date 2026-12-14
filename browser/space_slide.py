@@ -274,7 +274,7 @@ def slide_region(window, widget, change, direction, target=None, choose=None):
     change() (its colors and page) once the slide's landed."""
     from .motion import NORMAL
     slide = SpaceSlide(window, direction)  # holds the old look meanwhile
-    pictures = space_pictures(window)
+    pictures = slide_pictures(window)
     ready = pictures.get(target) if target is not None else None
     if not slide.interrupted:
         pictures.keep(window.store.active_space, slide.before)
@@ -320,6 +320,7 @@ class SpacePictures(QObject):
         super().__init__(window)
         self.window = window
         self.kept: dict[str, tuple] = {}  # Space id: (what it was taken for, the picture)
+        self.used = False  # (a Qt slide has run: with the native sidebar, one only does over its Favorites or buttons)
         self.stale: set[str] = set()  # Spaces whose pictures are kept, but to be made again (their tabs may differ)
         self._idle = QTimer(self, singleShot=True, interval=PREPARE_MS, timeout=self.prepare)
         window.store.structure_changed.connect(self.forget)
@@ -378,6 +379,8 @@ class SpacePictures(QObject):
         happening)."""
         if not self.window.store.settings.get(PREPARE, True):
             return  # (off: the tests, which want a window that only does what they ask)
+        if self.window.sidebar.native is not None and not self.used:
+            return  # (the native sidebar's Spaces need no pictures: made anyway, they held a launch up 160 ms)
         if not self._quiet():
             self.soon()
             return
@@ -438,4 +441,11 @@ def space_pictures(window) -> SpacePictures:
     pictures = getattr(window, "space_pictures", None)
     if pictures is None:
         pictures = window.space_pictures = SpacePictures(window)
+    return pictures
+
+
+def slide_pictures(window) -> SpacePictures:
+    """The pictures, for a slide that's beginning (and kept ready from now on)."""
+    pictures = space_pictures(window)
+    pictures.used = True
     return pictures

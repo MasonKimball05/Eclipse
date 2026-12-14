@@ -104,7 +104,7 @@ class Menus:
             ("New Little Window", "ph.app-window", self.new_little_window),
             ("New Private Window", "ph.ghost", lambda: self.private.new_window()),
             ("Reopen Closed Tab", "ph.clock-counter-clockwise", self.reopen_closed_tab),
-            ("Reader View", "ph.book-open-text", self.toggle_reader),
+            ("Reader View", "ph.book-open", self.toggle_reader),
             ("What's New", "ph.gift", self.show_whats_new),
             ("Show Crash Logs", "ph.bug", self.show_crash_logs),
             ("Send Feedback…", "ph.chat-teardrop-text", self.send_feedback),

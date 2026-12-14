@@ -10,6 +10,12 @@ from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 
 from .theme import dot_icon
 
+# The icon sets Eclipse draws from, of the twelve qtawesome brings: loading them all, at the first icon, was 40 ms of
+# every launch (tests/test_icons.py: none from another set is used)
+ICON_SETS = ("ph", "msc")
+if hasattr(qta, "_BUNDLED_FONTS"):
+    qta._BUNDLED_FONTS = tuple(font for font in qta._BUNDLED_FONTS if font[0] in ICON_SETS)
+
 # Curated for Spaces, in the order the picker shows them
 SYMBOLS = [
     "ph.house", "ph.briefcase", "ph.code", "ph.terminal-window", "ph.book-open", "ph.graduation-cap",

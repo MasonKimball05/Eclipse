@@ -21,7 +21,8 @@ import qtawesome as qta
 
 from .features import Feature
 
-from .space_slide import (CONTENT_RADIUS, SpaceSlide, _smooth, content_rect, slide_region, space_pictures,  # noqa: F401
+from .space_slide import (CONTENT_RADIUS, SpaceSlide, _smooth, content_rect, slide_pictures, slide_region,
+                          space_pictures,  # noqa: F401
                           space_rect)
 
 WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
@@ -733,7 +734,7 @@ class SpaceSwipe(QObject):
         self.target = spaces[(spaces.index(self.previous) + direction) % len(spaces)] if len(spaces) > 1 else None
         self.slide = SpaceSlide(b, direction)
         self.switched = False
-        pictures = space_pictures(b)
+        pictures = slide_pictures(b)
         if not self.slide.interrupted:
             pictures.keep(self.previous, self.slide.before)
         ready = pictures.get(self.target) if self.target is not None else None

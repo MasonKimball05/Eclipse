@@ -166,6 +166,34 @@ def parse_list(text: str) -> set[str]:
     return domains
 
 
+PARSED = "parsed.txt"  # (the lists' sites as last read, one a line, under what they were read from)
+
+
+def read_lists(paths) -> set[str]:
+    """The sites in these lists. Kept as read, beside them, till a list changes: working through the lists'
+    80,000-odd lines was 30 to 45 ms of every launch, and reading them back is about 5."""
+    found = [(path, path.stat()) for path in paths if path.exists()]
+    if not found:
+        return set()
+    key = "read 1 " + " ".join(f"{path.name}:{stat.st_size}:{stat.st_mtime_ns}" for path, stat in found)
+    kept = found[0][0].with_name(PARSED)
+    try:
+        first, _, rest = kept.read_text(encoding="utf-8").partition("\n")
+        if first == key and rest:
+            return set(rest.split("\n"))
+    except (OSError, ValueError):
+        pass  # (none yet, or damaged)
+    domains = set()
+    for path, _stat in found:
+        domains |= parse_list(path.read_text(errors="replace"))
+    if domains:
+        try:
+            storage.write_text(kept, key + "\n" + "\n".join(domains))
+        except OSError:
+            pass  # (a full disk: read the long way next time too)
+    return domains
+
+
 class AdBlocker(QWebEngineUrlRequestInterceptor):
     # A request was blocked on this site (the first-party host, without "www.")
     blocked = pyqtSignal(str)
@@ -330,12 +358,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         return folder
 
     def _load_cached_lists(self):
-        domains = set(BUILTIN_DOMAINS)
-        for name in BLOCK_LISTS:
-            path = self._list_dir() / name
-            if path.exists():
-                domains |= parse_list(path.read_text(errors="replace"))
-        self.domains = domains
+        self.domains = set(BUILTIN_DOMAINS) | read_lists([self._list_dir() / name for name in BLOCK_LISTS])
 
     def update_lists(self, force=False):
         for name, url in BLOCK_LISTS.items():

@@ -1445,7 +1445,7 @@ def test_the_welcome_brings_bookmarks_history_and_passwords_over(window, tmp_pat
     import sqlite3
     from cryptography.hazmat.primitives import padding
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-    from PyQt6.QtWidgets import QCheckBox, QLabel, QPushButton
+    from PyQt6.QtWidgets import QPushButton
     from browser import arc_import, browser_import, password_store, welcome
     from test_live import _stand_ins
     _stand_ins(monkeypatch)
@@ -1471,8 +1471,10 @@ def test_the_welcome_brings_bookmarks_history_and_passwords_over(window, tmp_pat
     monkeypatch.setattr(password_store, "browser_secret", lambda name: b"chrome-key")
     page = welcome.Welcome(window)
     page.show()
-    boxes = [b.text() for b in page.findChildren(QCheckBox)]
-    assert boxes[0] == "Chrome: Bookmarks and history" and boxes[1].startswith("Chrome's saved passwords")
+    (_source, box, passwords), = page.picks
+    assert box.isChecked() and (box.text(), box.accessibleName()) == (
+        "Bookmarks and history", "Chrome: Bookmarks and history")
+    assert passwords.isChecked() and passwords.accessibleName() == "Chrome's saved passwords"
     next(b for b in page.findChildren(QPushButton) if b.text() == "Import").click()
     assert wait_until(lambda: page.pages.currentIndex() == 1, 5), "didn't get to Make it yours"
     space = window.store.space("import-chrome-default")

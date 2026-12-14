@@ -11,20 +11,25 @@ from .shortcuts import for_here
 from .motion import FadesIn
 from .theme import quiet_scrollbars, stylesheet
 
-EDITION = 32
+EDITION = 33
 SETTING = "whats_new_seen"
 
 NOTES = """
 ## This week
+
+- **Eclipse opens faster**: its window is up about a third sooner, and it answers right away instead of pausing for a
+  moment once or twice in the first few seconds.
+- **A proper welcome**: see how the sidebar, Spaces and the command bar work, pick your color, and let macOS know that
+  websites you say yes to can use the camera, microphone, location or your screen. Any time: **Help → Welcome Tour**.
+- **Reader View is in ⌘T again**: typing its name there found nothing.
+
+## Lately
 
 - **Swiping between Spaces keeps up with you**: swipe quickly through several and each swipe follows your fingers,
   the Spaces you only pass no longer holding up the next. The buttons at the bottom of the sidebar follow along, and
   clicking one lights it right away.
 - **Shorter hitches**: a GitHub live folder refreshing, or the first site to ask which voices your Mac has, holds
   Eclipse up much less.
-
-## Lately
-
 - **Site Settings**: click the shield in the address pill (or ⌘T → Site Settings, or right-click a tab) for
   everything about the site you're on in one place: what it may use (camera, microphone, location,
   notifications), its ads, zoom and dark page, the apps it may open without asking, and Clear Cookies & Site Data

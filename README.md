@@ -15,7 +15,8 @@ it was signed.
 1. Download **Eclipse.dmg** from the [latest release](https://github.com/MasonKimball05/Eclipse/releases/latest),
    open it, and drag **Eclipse** onto the **Applications** folder beside it.
 2. Open it. The welcome offers to bring over your bookmarks, history and passwords from Chrome, Brave, Edge,
-   Safari or Arc, and to make Eclipse your default browser.
+   Safari or Arc, and to make Eclipse your default browser, then shows you around. (Again any time: **Help →
+   Welcome Tour**.)
 3. Press **⌘T** for anything: a site, a search, an open tab, something from your history, or a command.
 
 Eclipse updates itself: once a day it checks for a new release and offers it, after macOS has confirmed the
