@@ -11,11 +11,19 @@ from .shortcuts import for_here
 from .motion import FadesIn
 from .theme import quiet_scrollbars, stylesheet
 
-EDITION = 31
+EDITION = 32
 SETTING = "whats_new_seen"
 
 NOTES = """
 ## This week
+
+- **Swiping between Spaces keeps up with you**: swipe quickly through several and each swipe follows your fingers,
+  the Spaces you only pass no longer holding up the next. The buttons at the bottom of the sidebar follow along, and
+  clicking one lights it right away.
+- **Shorter hitches**: a GitHub live folder refreshing, or the first site to ask which voices your Mac has, holds
+  Eclipse up much less.
+
+## Lately
 
 - **Site Settings**: click the shield in the address pill (or ⌘T → Site Settings, or right-click a tab) for
   everything about the site you're on in one place: what it may use (camera, microphone, location,
@@ -35,11 +43,6 @@ NOTES = """
   Keychain.
 - **Smoother swipes between Spaces**: the slide after you let go, and the fade as a Space lands, are drawn by macOS
   itself (the native sidebar), so they keep moving even when a page or the window is busy.
-- **Fixes all over**: several crashes, and many smaller fixes in tabs, Spaces, sync, passwords, downloads, extensions,
-  Settings and the iPhone app.
-
-## Lately
-
 - **Edit a Live Folder**: right-click one and choose Edit Live Folder… to change what it follows, its name, how
   often it refreshes (every 5 minutes to every 4 hours) and how many items it shows (10 to 100).
 - **Pages get their own shortcuts**: a web app's keys work as it means them, as in Chrome: ⌘S saves in Google

@@ -12,6 +12,7 @@
 
 import ctypes
 import hashlib
+import time
 import weakref
 
 from PyQt6.QtCore import QObject, QPoint, QRect, Qt, QTimer
@@ -116,6 +117,8 @@ class NativeSidebarBody(QObject):
         self._go = 0
         self._last = None
         self._moving = self._held = False  # (the Spaces scrolling, and a change held back till they stop)
+        self._swipes, self._moved_at = 0, 0.0  # (how many times they've begun to, and when they last began or stopped)
+        self._going_until = 0.0  # (a switch's own scroll on its way: its Space's button is lit from the start)
         # (a moment, not the next pass: ten tabs loading, or a title ticking, sent once, not once each)
         self._timer = QTimer(self, singleShot=True, interval=PUSH_AFTER_MS, timeout=self.push)
         self._waking = QTimer(self, singleShot=True, interval=300, timeout=self._wake)  # (as a Qt row's WAKE_AHEAD_MS)
@@ -330,14 +333,28 @@ class NativeSidebarBody(QObject):
         self._shown = space.id
         self._go += 1
         self._last = None
+        self._going_until = time.monotonic() + 0.5  # (not each Space it scrolls past on its way)
+        self.sidebar.point_at_space(space)
         self.page.update({"current": space.id, "go": self._go, "animate": animate,
                           **({"measure": measure} if measure else {"measure": None})})
 
     # --- What's done on it --------------------------------------------------------------------------------
 
+    def swiping_since(self, swipes) -> int:
+        """How long (ms) to wait for a swipe begun since `swipes` (a count of them) to say which Space it's on: it does
+        a moment after the fingers are up (SWIPE_SAYS_MS). 0: none has, or it came back to where it was."""
+        if self._swipes == swipes:
+            return 0
+        if self._moving:
+            return self.SWIPE_SAYS_MS
+        return max(0, round(self.SWIPE_SAYS_MS - (time.monotonic() - self._moved_at) * 1000))
+
+    SWIPE_SAYS_MS = 250  # (about 140, as swiped for real)
+
     def _set_moving(self, on):
-        self._moving = on
+        self._moving, self._moved_at = on, time.monotonic()
         if on:
+            self._swipes += 1
             # (let go regardless after a while: a stop never said, the sidebar hidden mid-scroll say, held every change
             # from then on)
             QTimer.singleShot(MOST_HELD_MS, lambda: self._moving and self._set_moving(False))
@@ -352,6 +369,8 @@ class NativeSidebarBody(QObject):
             return
         from .space_slide import _smooth
         at = max(0.0, min(at, len(spaces) - 1))
+        if time.monotonic() >= self._going_until:
+            self.sidebar.point_at_space(spaces[int(at + 0.5)])
         low = int(at)
         high = min(low + 1, len(spaces) - 1)
         # Over the middle of the way across, not all of it (as the Qt slide's colors turn over): each change of color
@@ -443,6 +462,8 @@ class NativeSidebarBody(QObject):
                 # (it's there already, by your fingers: not taken for a switch it hasn't been told of, its next change
                 # sent with a "go" there, which cancelled the next swipe's landing as it came to rest)
                 self._shown = space.id
+                self._going_until = 0.0
+                self.sidebar.point_at_space(space)
             if space is not None and space is not store.active_space:
                 b.switch_space(space, swiped=True)
         elif name == "move" and node is not None:

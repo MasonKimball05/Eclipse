@@ -1,0 +1,32 @@
+import sys
+import time
+
+import pytest
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS's voices")
+def test_a_page_asking_for_voices_doesnt_hold_the_app_up(window, site):
+    """The first page of a launch to ask which voices there are (speechSynthesis.getVoices) held the whole app up for
+    about 270 ms, as macOS loaded them. They're loaded on a thread of their own, soon after launch."""
+    from PyQt6.QtCore import QCoreApplication
+    from browser import macos
+    from tests.live.live_helpers import open_page, wait_until
+    window.resize(1000, 700)
+    window.show()
+    open_page(window, f"{site}/article.html")
+    page = window.current_tab.view.page()
+
+    def longest(work, seconds=1.5):
+        worst, last = 0.0, time.perf_counter()
+        work()
+        end = last + seconds
+        while time.perf_counter() < end:
+            QCoreApplication.processEvents()
+            now = time.perf_counter()
+            worst, last = max(worst, now - last), now
+        return worst * 1000
+    wait_until(lambda: False, 1.0)
+    loading = longest(macos.warm_up_voices)
+    asked = longest(lambda: page.runJavaScript("speechSynthesis.getVoices().length"))
+    print(f"loading {loading:.0f} ms, asked {asked:.0f} ms")
+    assert loading < 120 and asked < 150, (loading, asked)

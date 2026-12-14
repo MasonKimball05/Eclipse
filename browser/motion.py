@@ -244,18 +244,47 @@ def fade_away(window, host, change, ms=FAST + 40, later=0):
     change()
 
 
-def _native_fade():
+def _native(name):
+    """One of the native pages' picture functions (native/Sources/Fade.swift), or None (not macOS, not built, or an
+    older build without it)."""
     if sys.platform != "darwin":
         return None
     from . import native
     lib = native._load() if native.available() else None
-    fade = getattr(lib, "eclipse_native_fade_picture", None) if lib is not None else None  # (an older build: none)
-    if fade is not None:
+    found = getattr(lib, name, None) if lib is not None else None
+    if found is not None:
         import ctypes
-        fade.argtypes = [ctypes.c_size_t, ctypes.c_void_p, ctypes.c_long, ctypes.c_long, ctypes.c_long,
-                         ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]
-        fade.restype = ctypes.c_bool
-    return fade
+        picture = [ctypes.c_size_t, ctypes.c_void_p, ctypes.c_long, ctypes.c_long, ctypes.c_long,
+                   ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+        found.argtypes, found.restype = {
+            "eclipse_native_fade_picture": (picture + [ctypes.c_double], ctypes.c_bool),
+            "eclipse_native_hold_picture": (picture + [ctypes.c_double, ctypes.c_double], ctypes.c_long),
+            "eclipse_native_fade_held": ([ctypes.c_long, ctypes.c_double], ctypes.c_bool),
+        }[name]
+    return found
+
+
+def _native_fade():
+    return _native("eclipse_native_fade_picture")
+
+
+def hold_picture(window, rect, picture, radius=0, longest_ms=1000) -> int:
+    """`picture` (a QPixmap) held over `rect` of `window` by Core Animation, under its native views, till
+    fade_held(): its number, or 0 where it can't be (not macOS, the native pages not built, Reduce Motion)."""
+    hold = _native("eclipse_native_hold_picture")
+    if hold is None or reduced() or not window.isVisible() or picture.isNull():
+        return 0
+    from PyQt6.QtGui import QImage
+    image = picture.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    return hold(int(window.winId()), int(image.constBits()), image.width(), image.height(), image.bytesPerLine(),
+                rect.x(), rect.y(), rect.width(), rect.height(), radius, longest_ms / 1000) or 0
+
+
+def fade_held(number, ms):
+    """A picture hold_picture() put up, faded away in `ms` (0: gone at once)."""
+    fade = _native("eclipse_native_fade_held")
+    if fade is not None and number:
+        fade(number, ms / 1000)
 
 
 class FadesIn:

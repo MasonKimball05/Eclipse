@@ -3,7 +3,7 @@
 
 import qtawesome as qta
 from PyQt6 import sip
-from PyQt6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, Qt, QTimer, QUrl, QVariantAnimation
+from PyQt6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, QVariantAnimation
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QTextBrowser,
@@ -395,10 +395,17 @@ class PageVeil(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.picture, self.opacity = picture, 1.0
         self.setGeometry(content.stack.geometry())
-        self.show()
-        content._raise_overlays()  # (the rounded corners stay over it)
-        self.stackUnder(content.corners[0])
         self._fading = False
+        # Drawn by Core Animation where it can be (motion.hold_picture): painted by Qt, each frame of the fade repainted
+        # the page area on the main thread as a swipe glided on and the next began. This widget's then never shown,
+        # just its timing
+        window = content.window()
+        self.held = motion.hold_picture(window, self.geometry().translated(content.mapTo(window, QPoint(0, 0))),
+                                        picture, RADIUS, VEIL_MAX_MS + VEIL_FADE_MS + 500)
+        if not self.held:
+            self.show()
+            content._raise_overlays()  # (the rounded corners stay over it)
+            self.stackUnder(content.corners[0])
         drawn = view.focusProxy() if view is not None else None
         self._watched = drawn
         if drawn is not None:
@@ -420,6 +427,11 @@ class PageVeil(QWidget):
         self._fading = True
         if self._watched is not None and not sip.isdeleted(self._watched):
             self._watched.removeEventFilter(self)
+        if self.held:
+            motion.fade_held(self.held, VEIL_FADE_MS)
+            self.held = 0
+            self.deleteLater()
+            return
 
         def step(value):
             self.opacity = value
@@ -702,6 +714,8 @@ class ContentFrame(QFrame):
         if picture is None or picture.isNull() or motion.reduced():
             return
         for old in self.findChildren(PageVeil):
+            motion.fade_held(old.held, 0)
+            old.held = 0
             old.hide()
             old.deleteLater()
         PageVeil(self, picture, view)

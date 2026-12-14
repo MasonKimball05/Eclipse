@@ -604,8 +604,143 @@ def test_a_landing_fade_doesnt_cover_the_windows_buttons(window, monkeypatch, tm
             pytest.skip("pictures of the window can't be taken here")
         c = image.pixelColor(QPoint(630, 330) * (image.height() / window.height()))
         return c.red(), c.green(), c.blue()
-    before = color("before")
+    for _ in range(10):  # (covered by your windows, it can be a while before a picture of it has the mark)
+        before = color("before")
+        if before[1] > 200 and before[0] < 100:
+            break
+        mark.update()
+    assert before[1] > 200 and before[0] < 100, before
     motion.fade_away(window, window.centralWidget(), lambda: None, ms=8000)
     during = color("during")
     mark.deleteLater()
     assert max(abs(a - b) for a, b in zip(before, during)) < 12, (before, during)
+
+
+def test_the_page_left_is_held_and_faded_by_core_animation(window, monkeypatch, tmp_path):
+    """Changing Space, the page just left is held over the page area till the new one has drawn, then faded (PageVeil).
+    Painted by Qt, each frame of that fade repainted the page area on the main thread, just as the swipe glided on and
+    the next began. Now Core Animation holds and fades it: no widget of Qt's shown, and pictures of the window show it
+    over the page, its corners rounded as the page's are, till it's faded."""
+    import subprocess
+    from PyQt6.QtCore import QPoint, QRect
+    from PyQt6.QtGui import QColor, QImage, QPixmap
+    from browser import macos, motion
+    from browser.content import PageVeil, RADIUS, VEIL_FADE_MS
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if motion._native("eclipse_native_hold_picture") is None:
+        pytest.skip("the native pages aren't built")
+    monkeypatch.setattr(motion, "reduced", lambda: False)
+    window.resize(1000, 700)
+    window.show()
+    wait_until(lambda: False, 0.8)
+    number = macos._send(macos._send(ctypes.c_void_p(int(window.winId())), "window"), "windowNumber",
+                         restype=ctypes.c_long)
+
+    def picture(name):
+        subprocess.run(["screencapture", "-x", "-o", "-l", str(number), f"{tmp_path}/{name}.png"])
+        image = QImage(str(tmp_path / f"{name}.png"))
+        return None if image.isNull() else image
+    content = window.content
+    area = QRect(content.mapTo(window, content.stack.geometry().topLeft()), content.stack.size())
+    magenta = QPixmap(area.size() * 2)
+    magenta.setDevicePixelRatio(2)
+    magenta.fill(QColor(255, 0, 255))
+    content.veil(magenta, None)  # (to the start view: it fades a moment later)
+    veil = content.findChildren(PageVeil)[-1]
+    assert veil.held and not veil.isVisible()  # (Core Animation's: no widget painting it)
+    shot = picture("held")
+    if shot is None:
+        pytest.skip("pictures of the window can't be taken here")
+    ratio = shot.height() / window.height()
+    at = lambda image, p: image.pixelColor(int(p.x() * ratio), int(p.y() * ratio))  # noqa: E731
+    middle = at(shot, area.center())
+    assert (middle.red(), middle.green(), middle.blue()) == (255, 0, 255)  # over the page area…
+    corner = at(shot, area.topLeft() + QPoint(1, 1))
+    assert (corner.red(), corner.green(), corner.blue()) != (255, 0, 255)  # …its corners rounded (RADIUS) as the page's
+    assert RADIUS > 2
+    wait_until(lambda: False, (VEIL_FADE_MS + 600) / 1000)
+    gone = at(picture("gone"), area.center())
+    assert (gone.red(), gone.green(), gone.blue()) != (255, 0, 255)  # …and faded away
+
+
+def test_spaces_swiped_past_arent_landed_on(window, monkeypatch):
+    """The window lands on a Space (its text colors, its tab: some 60 ms) a moment after a swipe brings it there.
+    Swiping on through several, each landing held the next swipe up under your fingers, for a Space only passed: now
+    only the last is landed on. And a swipe begun meanwhile that comes back to where it was still is."""
+    from browser import sidebar_native
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available():
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    _no_app_nap()
+    spaces = _spaces(window)
+    assert len(spaces) >= 3
+    window.resize(1100, 760)
+    window.show()
+    window.sidebar.use_native(True)
+    window.switch_space(spaces[0])
+    assert wait_until(lambda: window.theme_space_id == spaces[0].id, 3)
+    wait_until(lambda: False, 0.8)
+    body = window.sidebar.native
+    target = _scroll_view(ctypes.c_void_p(body.page.view()))
+    middle = body.container.mapToGlobal(body.container.rect().center())
+    at = (middle.x(), middle.y())
+    landed, real = [], window.apply_theme
+    monkeypatch.setattr(window, "apply_theme", lambda: (landed.append(window.store.active_space.id), real()))
+    for _ in range(2):  # (the second about 80 ms after the first has changed Space, as swiped for real)
+        _swipe(target, at, -30, [], then=90, coast_ms=120)
+    assert wait_until(lambda: window.store.active_space is spaces[2], 2)
+    assert wait_until(lambda: window.theme_space_id == spaces[2].id, 2)  # (the last one is, soon)
+    wait_until(lambda: False, 0.5)
+    assert landed == [spaces[2].id]
+    # Swiped back one, then a touch that starts a swipe and goes nowhere, before it has landed
+    landed.clear()
+    _swipe(target, at, 30, [], then=40, coast_ms=120)
+    assert window.store.active_space is spaces[1] and landed == []
+    body._act("moving", {"on": True})
+    body._act("moving", {"on": False})
+    assert wait_until(lambda: window.theme_space_id == spaces[1].id, 2)
+    wait_until(lambda: False, 0.5)
+    assert landed == [spaces[1].id]
+
+
+def test_the_space_buttons_follow_a_swipe_as_it_goes(window, monkeypatch):
+    """The buttons at the bottom lit the Space you're in once the window had landed on it: waiting till you've stopped
+    swiping, that was seconds behind after several quick swipes. They follow the Spaces' own scroll now."""
+    from browser import sidebar_native
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available():
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    _no_app_nap()
+    spaces = _spaces(window)
+    window.resize(1100, 760)
+    window.show()
+    window.sidebar.use_native(True)
+    window.switch_space(spaces[0])
+    assert wait_until(lambda: window.theme_space_id == spaces[0].id, 3)
+    wait_until(lambda: False, 0.8)
+    body = window.sidebar.native
+
+    def lit():
+        return [spaces.index(b.space) for b in window.sidebar.space_buttons if b.property("selected")]
+    target = _scroll_view(ctypes.c_void_p(body.page.view()))
+    middle = body.container.mapToGlobal(body.container.rect().center())
+    at = (middle.x(), middle.y())
+    assert lit() == [0]
+    landed, real = [], window.apply_theme
+    monkeypatch.setattr(window, "apply_theme", lambda: (landed.append(1), real()))
+    for n in (1, 2):  # (quick swipes, one after another: lit as each gets there, before the window lands on any)
+        _swipe(target, at, -30, [], then=0, coast_ms=80)
+        assert lit() == [n] and not landed, (n, lit(), landed)
+        wait_until(lambda: False, 0.11)
+    assert wait_until(lambda: window.theme_space_id == spaces[2].id, 3)
+    assert lit() == [2]
+    # Turned back part way: lit as it passes the middle, and back again
+    body._scrolled(1.4)
+    assert lit() == [1]
+    body._scrolled(2.0)
+    assert lit() == [2]
+    # A click: lit at once, and not each Space it scrolls past
+    seen = []
+    window.switch_space(spaces[0])
+    assert lit() == [0]
+    assert not wait_until(lambda: seen.append(lit()) or lit() != [0], 1.0), seen[-1]

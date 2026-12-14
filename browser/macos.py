@@ -4,6 +4,7 @@
 import ctypes
 import ctypes.util
 import sys
+import threading
 
 NS_WINDOW_TITLE_HIDDEN = 1
 APP_BUNDLE_ID = "com.masonkimball.eclipse"  # must match tools/build_app.py
@@ -31,6 +32,20 @@ def _cocoa() -> bool:
         return False
     from PyQt6.QtGui import QGuiApplication
     return QGuiApplication.platformName() == "cocoa"
+
+
+def warm_up_voices():
+    """Have macOS load its list of voices, on a thread of its own. The first page to ask for them (many sites do, only
+    to look) had the whole app wait for that, about a quarter of a second, once each launch. It's kept after."""
+    if not _cocoa():
+        return
+
+    def load():
+        _objc.objc_autoreleasePoolPush.restype = ctypes.c_void_p
+        pool = _objc.objc_autoreleasePoolPush()
+        _send(_objc.objc_getClass(b"NSSpeechSynthesizer"), "defaultVoice")
+        _objc.objc_autoreleasePoolPop(ctypes.c_void_p(pool))
+    threading.Thread(target=load, name="voices", daemon=True).start()
 
 
 def hide_title_text(widget):

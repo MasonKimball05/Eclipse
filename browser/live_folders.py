@@ -33,7 +33,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin
 
 from PyQt6 import sip
-from PyQt6.QtCore import QObject, QProcess, QThread, QTimer, QUrl, QUrlQuery, pyqtSignal
+from PyQt6.QtCore import QObject, QThread, QTimer, QUrl, QUrlQuery, pyqtSignal
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineScript
@@ -702,6 +702,10 @@ class LiveFolders(QObject):
         for job in self.findChildren(_RepoScan):
             job.scanned.disconnect()
             job.wait(20_000)
+        for job in self.findChildren(_GhRun):
+            job.over.disconnect()
+            job.stop()
+            job.wait(5_000)
 
     # GitHub ------------------------------------------------------------------------------------
 
@@ -747,16 +751,16 @@ class LiveFolders(QObject):
 
     def _gh(self, args, done, fail):
         """Run `gh` with `args`, which asks for JSON: done(the rows) or fail(what went wrong)."""
-        process = QProcess(self)
+        job = _GhRun([find_tool("gh"), *args], self)
 
-        def finished(code, _status):
-            if sip.isdeleted(process) or sip.isdeleted(self):
-                return  # (the app's closing: Qt ends the process on its way out)
-            output = bytes(process.readAllStandardOutput()).decode(errors="replace")
-            error_text = bytes(process.readAllStandardError()).decode(errors="replace").strip()
-            process.deleteLater()
+        def finished(code, output, error_text):
+            if sip.isdeleted(self):
+                return  # (the app's closing)
+            if code is None:
+                fail("Couldn't run gh.")
+                return
             if code != 0:
-                fail(error_text or "gh failed")
+                fail(error_text.strip() or "gh failed")
                 return
             try:
                 rows = json.loads(output or "[]")
@@ -764,12 +768,8 @@ class LiveFolders(QObject):
                 fail("Couldn't read gh's answer.")
                 return
             done(rows if isinstance(rows, list) else [])
-        process.finished.connect(finished)
-        QTimer(process, singleShot=True, interval=GH_TIMEOUT_MS, timeout=process.kill).start()  # (stuck: it fails)
-        # (it couldn't start at all: no "finished" follows)
-        process.errorOccurred.connect(lambda error: error == QProcess.ProcessError.FailedToStart and (
-            process.deleteLater(), fail("Couldn't run gh.")))
-        process.start(find_tool("gh"), args)
+        job.over.connect(finished)
+        job.start()
 
 
 def _titled(row) -> str:
@@ -1100,6 +1100,45 @@ class _RepoScan(QThread):
             self.scanned.emit(scan_repos(self.root), None)
         except ValueError as error:
             self.scanned.emit([], str(error))
+
+
+class _GhRun(QThread):
+    """One run of `gh`, off the main thread. Started by Qt from there, the five a GitHub folder asks at once held the
+    whole app up for 85 to 150 ms, a few seconds after launch: each copies the app's memory map to start."""
+    over = pyqtSignal(object, str, str)  # (its exit code, None if it couldn't start; what it printed, and its errors)
+
+    def __init__(self, command, parent):
+        super().__init__(parent)
+        self.command, self.process, self.stopped = command, None, False
+        self.finished.connect(self.deleteLater)
+
+    def run(self):
+        try:
+            # (close_fds off: Python then has the system start it without copying the app first)
+            self.process = process = subprocess.Popen(
+                self.command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError:
+            self.over.emit(None, "", "")
+            return
+        if self.stopped:
+            process.kill()
+        try:
+            output, errors = process.communicate(timeout=GH_TIMEOUT_MS / 1000)
+        except subprocess.TimeoutExpired:  # (stuck: it fails)
+            process.kill()
+            # (not read to the end: something it started can hold its output open long after)
+            process.wait()
+            process.stdout.close()
+            process.stderr.close()
+            self.over.emit(-1, "", "")
+            return
+        self.over.emit(process.returncode, output.decode(errors="replace"), errors.decode(errors="replace"))
+
+    def stop(self):
+        self.stopped = True
+        if self.process is not None:
+            self.process.kill()
 
 
 # --- Linear and Jira ------------------------------------------------------------------------------------------

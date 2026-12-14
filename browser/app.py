@@ -171,6 +171,7 @@ def run() -> int:
     elif crashed:
         window.toast(f"{brand.NAME} didn't quit properly last time. Your tabs are back.",
                      lambda: window.send_feedback(crashed=True), "Report It")
+    QTimer.singleShot(2500, macos.warm_up_voices)
     # After an update with something new, a short tour of it (once)
     QTimer.singleShot(1500, lambda: setattr(window, "_whats_new", whats_new.show_if_new(window)))
 

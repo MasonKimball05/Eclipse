@@ -118,6 +118,10 @@ MRU_KEPT = 300  # (tabs remembered in the order you last used them, for ⌃Tab)
 
 
 SAVE_FAILED_GAP_S = 60  # (a save failing every few seconds says so once a minute)
+# After a swipe's let go, before the window lands on its Space (its text colors, its tab): some 60 ms of work. Swiping on
+# through several, the next one starts about 80 ms after, and that work, for a Space only passed, held it up under your
+# fingers. The Space's own colors show behind meanwhile, and it's still gliding in when this is up
+SWIPE_SETTLE_MS = 150
 UNLOADED_TAB_WAIT_MS = 350  # (after a swipe lands, before a Space's tab whose page was never made is opened)
 
 
@@ -2293,8 +2297,18 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
                         return
                     self._restore_space_tab()
                 QTimer.singleShot(UNLOADED_TAB_WAIT_MS, restore)
-            QTimer.singleShot(0 if swiped else native.CHANGE_AFTER_MS,
-                              lambda: land() if self.store.active_space_id == space.id else None)
+            self._landing = landing = getattr(self, "_landing", 0) + 1
+            swipes = native._swipes
+
+            def settled():
+                if self._landing != landing or self.store.active_space_id != space.id:
+                    return  # (on to another since: that one's landing has the last word)
+                wait = native.swiping_since(swipes) if swiped else 0
+                if wait:  # (swiping on already: if that goes to another Space, this one was only passed)
+                    QTimer.singleShot(wait, settled)
+                    return
+                land()
+            QTimer.singleShot(SWIPE_SETTLE_MS if swiped else native.CHANGE_AFTER_MS, settled)
             return
         if self.sidebar.isVisible() and self.isVisible() and self.store.active_space in spaces:
             # The sidebar slides over to the new Space, like Arc's

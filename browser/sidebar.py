@@ -478,21 +478,16 @@ class Sidebar(QWidget):
             btn.deleteLater()
         self.space_buttons = []
         store = self.browser.store
-        text = self.browser.theme.text
         for i, space in enumerate(store.spaces):
-            active = space.id == store.active_space_id
             btn = SpaceDot(self.browser, space)
             btn.setFixedSize(SPACE_BUTTON, SPACE_BUTTON)
             btn.setProperty("has_icon", bool(space.icon))
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setToolTip(f"{space.name}  (⌃{i + 1})" if i < 9 else space.name)
             btn.setProperty("name_tip", btn.toolTip())
-            btn.setAccessibleName(f"{space.name} Space" + (", current" if active else ""))
-            # Quiet when inactive, full strength when it's the Space you're in
-            icon = space_icon(space, text if active else _with_alpha(text, 0.5), 32)
-            btn.setIcon(icon if active or is_symbol(space.icon) or not space.icon else faded(icon, 0.5))
+            btn.setProperty("selected", space.id == store.active_space_id)  # (first: it's styled once, as it shows)
+            self._dress_space_button(btn, space.id == store.active_space_id)
             btn.setIconSize(QSize(16, 16) if space.icon else QSize(10, 10))
-            btn.setProperty("selected", active)
             btn.clicked.connect(lambda _, s=space: self.browser.switch_space(s))
             btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             btn.customContextMenuRequested.connect(
@@ -502,6 +497,25 @@ class Sidebar(QWidget):
                 btn.show()  # (see TabSection.set_tabs)
             self.space_buttons.append(btn)
         self._fit_switcher()
+
+    def _dress_space_button(self, btn, active):
+        """Quiet when inactive, full strength when it's the Space you're in."""
+        space, text = btn.space, self.browser.theme.text
+        btn.setAccessibleName(f"{space.name} Space" + (", current" if active else ""))
+        icon = space_icon(space, text if active else _with_alpha(text, 0.5), 32)
+        btn.setIcon(icon if active or is_symbol(space.icon) or not space.icon else faded(icon, 0.5))
+        repolish(btn, selected=active)
+
+    def point_at_space(self, space):
+        """`space`'s button lit as the one you're in, while a swipe is still going there: the window itself changes
+        Space once you've stopped, and the buttons waiting for that fell seconds behind several quick swipes."""
+        changed = [b for b in self.space_buttons if bool(b.property("selected")) != (b.space is space)]
+        if not changed or not any(b.space is space for b in self.space_buttons):
+            return
+        for btn in changed:
+            self._dress_space_button(btn, btn.space is space)
+        if len(self.space_buttons) > getattr(self, "_switcher_fit", 0):
+            self._fit_switcher()  # (only some show: the ones round it)
 
     # --- Several tabs at once (⌘-click, ⇧-click), as in Arc ---------------------------
 

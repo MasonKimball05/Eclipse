@@ -165,6 +165,21 @@ def test_live_folders_run_gh_for_real(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(lf, "GH_TIMEOUT_MS", 300)
     lf.LiveFolders._gh(owner, ["search", "prs"], rows.extend, errors.append)
     assert _wait(qapp, lambda: errors, 5)  # (stuck: given up on, as a failure)
+    # One that can't be started says so; and quitting stops one still running, without waiting for its answer
+    errors.clear()
+    monkeypatch.setattr(lf, "find_tool", lambda name: str(tmp_path / "nothing-here"))
+    lf.LiveFolders._gh(owner, ["search", "prs"], rows.extend, errors.append)
+    assert _wait(qapp, lambda: errors) and errors == ["Couldn't run gh."]
+    import time
+    _fake_gh(tmp_path, monkeypatch, "{}", delay=30)
+    monkeypatch.setattr(lf, "GH_TIMEOUT_MS", 30_000)
+    (tmp_path / "gh").write_text("#!/bin/sh\nexec sleep 30\n")
+    errors.clear()
+    lf.LiveFolders._gh(owner, ["search", "prs"], rows.extend, errors.append)
+    _wait(qapp, lambda: False, 0.3)
+    began = time.time()
+    lf.LiveFolders.shutdown(owner)
+    assert time.time() - began < 3 and not errors
 
 
 def test_a_merged_pr_isnt_polled_for_its_leftover_checks(qapp):
