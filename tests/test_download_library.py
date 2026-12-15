@@ -2,6 +2,7 @@
 file you already have. The folders are all under tmp_path: never ~/Downloads."""
 import json
 import os
+import sys
 import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -68,9 +69,9 @@ def test_a_folder_that_cant_be_used_falls_back_to_the_save_to_folder(tmp_path):
     blocked.write_text("")
     locked = tmp_path / "locked"
     locked.mkdir()
-    os.chmod(locked, 0o500)
+    os.chmod(locked, 0o500)  # (read-only: on a Mac; Windows' folders don't take it, so not tried there)
     try:
-        for folder in (blocked / "inside", locked):
+        for folder in (blocked / "inside", *([locked] if sys.platform != "win32" else [])):
             settings = {library.RULES_SETTING: [{"when": "type", "value": "pdf", "folder": str(folder)}]}
             assert library.folder_for(settings, str(tmp_path / "D"), "a.pdf") == (tmp_path / "D", "")
     finally:
@@ -94,6 +95,7 @@ def test_downloads_are_remembered_searched_and_saved(tmp_path):
     assert b["url"] == "" and b["host"] == "pics.example"  # (a data: address isn't kept: it's the whole file)
     assert history.search("quarterly") == [a] and history.search("REPORT example") == [a]
     assert history.search("cats") == [b] and history.search("") == [b, a] and history.search("nothing") == []
+    assert wait_until(lambda: a.get("sha256") and b.get("sha256"))  # (read through: Windows can't rename it till then)
     # Renamed (Tidy Downloads): found by its new name
     renamed = tmp_path / "Acme Report.pdf"
     first.rename(renamed)
@@ -109,6 +111,21 @@ def test_downloads_are_remembered_searched_and_saved(tmp_path):
     again.clear()
     again.flush()
     assert library.DownloadHistory(tmp_path / "downloads.json").entries == []
+
+
+def test_the_threads_never_hold_the_history(tmp_path):
+    """The hashing and saving threads hold plain data only: one holding the last reference destroyed the QObject on
+    that thread, and Qt crashed (CI's unit tests, a few tests later)."""
+    import gc
+    import weakref
+    (tmp_path / "a.txt").write_text("x")
+    history = library.DownloadHistory(tmp_path / "downloads.json")
+    history.record(str(tmp_path / "a.txt"))
+    history.save()
+    gone = weakref.ref(history)
+    del history
+    gc.collect()
+    assert gone() is None  # (nothing else, a thread included, kept it)
 
 
 def test_only_the_newest_are_kept(tmp_path, monkeypatch):

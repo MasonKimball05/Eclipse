@@ -165,8 +165,7 @@ class DownloadHistory(QObject):
         data = storage.read_json(self.path) or {}
         self.entries: list[dict] = [e for e in data.get("downloads", []) if isinstance(e, dict) and e.get("path")]
         self._haystacks: dict[str, str] = {}
-        self._writing = threading.Lock()
-        self._saves = 0
+        self._writer = _Writer(self.path)  # (what the save thread holds: never this, a QObject, see _Writer)
         self._timer = QTimer(self, singleShot=True, interval=SAVE_DELAY_MS, timeout=self.save)
         self._hashes_done = []  # (finished on a thread: picked up on the main one)
         self._pickup = QTimer(self, interval=200, timeout=self._take_hashes)
@@ -257,10 +256,10 @@ class DownloadHistory(QObject):
     # --- Contents, on a thread ------------------------------------------------------------------------------
 
     def _hash_later(self, entry: dict):
-        path = Path(entry["path"])
+        path, done, entry_id = Path(entry["path"]), self._hashes_done, entry["id"]
 
-        def work():
-            self._hashes_done.append((entry["id"], str(path), sha256(path)))
+        def work():  # (holds the list, never self: see _Writer)
+            done.append((entry_id, str(path), sha256(path)))
         threading.Thread(target=work, name="download-hash", daemon=True).start()
         self._pickup.start()
 
@@ -280,30 +279,39 @@ class DownloadHistory(QObject):
     def save(self, background=True):
         """Made into text here; written (and synced to disk) on a thread. A newer save is never written over."""
         self._timer.stop()
-        text = json.dumps({"version": 1, "downloads": self.entries}, indent=1)
-        self._saves += 1
-        number = self._saves
-        if background:
-            threading.Thread(target=self._write, args=(text, number), name="downloads-save", daemon=True).start()
-        else:
-            self._write(text, number)
-
-    def _write(self, text: str, number: int):
-        with self._writing:
-            if number < getattr(self, "_written", 0):
-                return
-            try:
-                storage.write_encoded(self.path, text)
-                self._written = number
-            except OSError:
-                pass  # (saved with the next change)
+        self._writer.save(json.dumps({"version": 1, "downloads": self.entries}, indent=1), background)
 
     def flush(self):
         """At quit: anything still to save, saved now (after any write already on its way)."""
-        with self._writing:
+        with self._writer.lock:
             pass
         if self._timer.isActive():
             self.save(background=False)
+
+
+class _Writer:
+    """Writes downloads.json on a thread. A plain object, so the thread never holds the DownloadHistory: if it held
+    the last reference, the QObject (and its timers) would be destroyed on that thread, which crashes Qt."""
+
+    def __init__(self, path: Path):
+        self.path, self.lock, self.saves, self.written = path, threading.Lock(), 0, 0
+
+    def save(self, text: str, background: bool):
+        self.saves += 1
+        if background:
+            threading.Thread(target=self.write, args=(text, self.saves), name="downloads-save", daemon=True).start()
+        else:
+            self.write(text, self.saves)
+
+    def write(self, text: str, number: int):
+        with self.lock:
+            if number < self.written:
+                return
+            try:
+                storage.write_encoded(self.path, text)
+                self.written = number
+            except OSError:
+                pass  # (saved with the next change)
 
 
 def watch(history: DownloadHistory, item):
