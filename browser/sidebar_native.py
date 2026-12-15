@@ -21,9 +21,12 @@ from PyQt6.QtWidgets import QWidget
 
 from . import native
 from .models import PINNED, TODAY, Folder, Tab, walk_tabs
+from .sidebar_common import is_away, tab_icon
+from .tab_titles import shown_title
 
 SETTING = "native_sidebar"
 PUSH_AFTER_MS = 30  # (changes this close together go to the sidebar as one)
+NUMBERS_KEPT = 5000  # (nodes' numbers remembered: more, and they start again)
 ICON_KEYS_KEPT = 2000  # (pictures remembered by their Qt key: more, and they start again)
 
 
@@ -127,6 +130,10 @@ class NativeSidebarBody(QObject):
         self._dragging = QTimer(self, interval=100, timeout=self._drag_check)
         self._shown = browser.store.active_space_id  # (the Space it was last told to show)
         self._split: set[int] = set()
+        self._marked: set[int] = set()
+        self._previews = True
+        self._numbers: dict[str, tuple[int, dict]] = {}  # (node or Space id → its number, and what it was then)
+        self._number = 0
         self.page = native.NativePage({"page": "sidebar_body", **self.state(), **native.theme_state(browser.theme),
                                        "icons_add": self._take_icons(), "go": 0}, self, embed=True)
         self.container = None
@@ -179,6 +186,8 @@ class NativeSidebarBody(QObject):
         self._watch_tabs()
         current = b.current_tab
         self._split = {id(t) for t in (store.split_of(current) or []) if t is not current} if current else set()
+        self._marked = {id(t) for t in side.marked}
+        self._previews = store.settings.get("tab_previews", True)
         state = {
             "spaces": [self._space(s) for s in store.spaces], "current": store.active_space_id,
             "selected_id": current.id if current is not None else "",
@@ -220,7 +229,7 @@ class NativeSidebarBody(QObject):
         active = space is self.browser.store.active_space
         # (the divider's Tidy and Clear are the Space you're on's: a page sliding in shows its own, none)
         tidy = side.tidy_btn
-        return {"id": space.id, "name": space.name, "emoji": value if value and not is_symbol(value) else "",
+        return self._numbered({"id": space.id, "name": space.name, "emoji": value if value and not is_symbol(value) else "",
                 "icon": icon, "profile": space.profile if space.profile != "default" else "",
                 "profile_tip": f"This Space uses the “{space.profile}” profile (its own logins and cookies)",
                 "hint": "" if side.compact else "Drag tabs here to pin them", "colors": self._colors(theme),
@@ -229,31 +238,43 @@ class NativeSidebarBody(QObject):
                 "tidy": {"label": tidy.text() if active and not tidy.isHidden() else "",
                          "enabled": tidy.isEnabled(), "tip": tidy.toolTip()},
                 "pinned": [self._node(n, PINNED, theme) for n in space.pinned],
-                "today": [self._node(n, TODAY, theme) for n in space.today]}
+                "today": [self._node(n, TODAY, theme) for n in space.today]})
 
-    def _node(self, node, kind, theme) -> dict:
+    def _numbered(self, node: dict) -> dict:
+        """`node` with its number ("rev"): a new one whenever anything in it has changed since it was last made. The
+        view draws again only what has a new one (SidebarBody.swift's sameNode: it can't tell from the node itself)."""
+        known = self._numbers.get(node["id"])
+        if known is None or known[1] != node:
+            self._number += 1
+            if len(self._numbers) > NUMBERS_KEPT:
+                self._numbers.clear()  # (tabs long closed; those still there get new ones, drawn once more)
+            known = self._numbers[node["id"]] = (self._number, dict(node))
+        node["rev"] = known[0]
+        return node
+
+    def _node(self, node, kind, theme, live=None) -> dict:
+        """`live`: the Live Folder it's in, however deep, or None (handed down: looked for from the top for each
+        folder, it went through every tab of every Space each time)."""
         b = self.browser
         if isinstance(node, Folder):
-            icon, count = self._folder_look(node, theme)
+            icon, count = self._folder_look(node, theme, live)
             tabs = sum(1 for _ in walk_tabs(node.children))
-            return {"id": node.id, "kind": "folder", "name": node.name, "icon": icon, "count": count,
-                    "expanded": node.expanded, "fixed": b.store.live_folder_of(node) is not None,
+            return self._numbered({"id": node.id, "kind": "folder", "name": node.name, "icon": icon, "count": count,
+                    "expanded": node.expanded, "fixed": live is not None,
                     # (a Live Folder's contents are its feed's: nothing's dropped in)
-                    "locked": bool(node.live or b.store.live_folder_of(node)), "size": len(node.children),
+                    "locked": bool(node.live or live), "size": len(node.children),
                     "live": bool(node.live), "live_tip": _live_tip(node),
                     "tip": "" if node.expanded else f"{tabs} tab{'s' if tabs != 1 else ''}",
-                    "children": [self._node(c, kind, theme) for c in node.children] if node.expanded else []}
-        from .sidebar import is_away, tab_icon
-        from .tab_titles import shown_title
+                    "children": [self._node(c, kind, theme, node if node.live else live)
+                                 for c in node.children] if node.expanded else []})
         current = b.current_tab
         sleeping = b.is_sleeping(node)
         audible, muted = b.tab_audio(node)
-        marked = {id(t) for t in self.sidebar.marked}
         away = kind != TODAY and is_away(node)
         shown = shown_title(node, b.store.settings)
         badge = str(node.unread or node.app_unread or ("•" if node.notified else ""))
         # As a Qt row's: its tooltip only when there's no preview to say it (and none on the tab you're on)
-        previews = b.store.settings.get("tab_previews", True) and node is not current
+        previews = self._previews and node is not current
         tip = "" if previews else ((node.label + "\n" if shown != node.label else "") + node.url
                                    + ("\nSleeping — click to wake" if sleeping else "")
                                    + ("\nKept awake" if node.awake else ""))
@@ -265,20 +286,19 @@ class NativeSidebarBody(QObject):
             can.append("unmute it" if muted else "mute it")
         if away:
             can.append("take it back to its pinned page")
-        return {"id": node.id, "kind": "tab", "title": shown,
+        return self._numbered({"id": node.id, "kind": "tab", "title": shown,
                 "icon": self._icon(tab_icon(node, theme)), "away": away,
                 "dim": (kind == PINNED and node.view is None) or sleeping, "fresh": bool(node.fresh),
                 "badge": badge, "audio": "muted" if muted else "playing" if audible else "",
-                "selected": node is current, "marked": id(node) in marked, "insplit": id(node) in self._split,
+                "selected": node is current, "marked": id(node) in self._marked, "insplit": id(node) in self._split,
                 "tip": tip, "label": ", ".join([node.label] + [e for e in extras if e]),
                 "hint": "Its menu can " + ", ".join(can[:-1]) + (" or " if len(can) > 1 else "") + can[-1],
                 # (an unloaded pinned tab has nothing to unload)
-                "close": ("unload" if node.view is not None else "") if kind == PINNED else "close"}
+                "close": ("unload" if node.view is not None else "") if kind == PINNED else "close"})
 
-    def _folder_look(self, folder, theme):
+    def _folder_look(self, folder, theme, parent):
         from .sidebar import GITHUB_SECTION_ICONS, _row_icon, _with_alpha
         live = folder.live or {}
-        parent = self.browser.store.live_folder_of(folder)
         if live:
             icon = _row_icon("ph.github-logo" if live.get("kind") == "github" else "ph.rss", theme.accent_text)
         elif parent is not None and parent.live.get("kind") == "github":

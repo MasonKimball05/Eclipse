@@ -15,6 +15,7 @@
 # list covers the biggest ad networks until the first download finishes.
 
 import ipaddress
+import threading
 import time
 
 from PyQt6.QtCore import QTimer, QUrl, pyqtSignal
@@ -201,6 +202,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
     # the site a link's tracking was taken off on. Never from a private window (see OffTheRecord).
     tracker_blocked = pyqtSignal(str, str)
     link_cleaned = pyqtSignal(str)
+    _lists_read = pyqtSignal(object)  # (a list downloaded and read, on a thread: every site on them now)
     reports = True
 
     def __init__(self, store, parent):
@@ -211,6 +213,8 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         self.counts: dict[str, int] = {}
         self._network = QNetworkAccessManager(self)
         self.link_cleaner = clean_links.Cleaner()
+        self._reading = threading.Lock()  # (one list at a time: they're read together, into one file)
+        self._lists_read.connect(self._use_lists)
         self._load_cached_lists()
         QTimer.singleShot(5000, self.update_lists)
 
@@ -357,8 +361,14 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         folder.mkdir(exist_ok=True)
         return folder
 
+    def _list_paths(self):
+        return [self._list_dir() / name for name in BLOCK_LISTS]
+
     def _load_cached_lists(self):
-        self.domains = set(BUILTIN_DOMAINS) | read_lists([self._list_dir() / name for name in BLOCK_LISTS])
+        self._use_lists(read_lists(self._list_paths()))
+
+    def _use_lists(self, sites):
+        self.domains = set(BUILTIN_DOMAINS) | sites
 
     def update_lists(self, force=False):
         for name, url in BLOCK_LISTS.items():
@@ -371,11 +381,26 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         reply.deleteLater()
         if reply.error() != QNetworkReply.NetworkError.NoError:
             return  # keep the cached copy; we'll try again next launch
-        text = bytes(reply.readAll()).decode(errors="replace")
-        if len(parse_list(text)) < 500:
-            return  # an error page, not a block list
-        path.write_text(text)
-        self._load_cached_lists()
+        # On a thread: reading them takes a tenth of a second or so, twice over when both lists come, with no page
+        # or key answered meanwhile
+        threading.Thread(target=self._take_list, args=(bytes(reply.readAll()), path, self._list_paths()),
+                         name="block lists", daemon=True).start()
+
+    def _take_list(self, data, path, paths):
+        """(On a thread.) Keep a downloaded list, if it is one, and read them all again."""
+        text = data.decode(errors="replace")
+        with self._reading:
+            if len(parse_list(text)) < 500:
+                return  # an error page, not a block list
+            try:
+                storage.write_text(path, text)
+            except OSError:
+                return  # (a full disk: the one before still stands, and it's tried again next launch)
+            sites = read_lists(paths)
+        try:
+            self._lists_read.emit(sites)
+        except RuntimeError:
+            pass  # (the window's gone: closing)
 
 
 class OffTheRecord(AdBlocker):

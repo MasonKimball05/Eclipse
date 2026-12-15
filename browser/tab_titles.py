@@ -5,6 +5,7 @@
 # at the row shows the whole title. Off in Settings → Tabs.
 
 import re
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 SETTING = "tidy_titles"
@@ -79,8 +80,13 @@ def tidy(title: str, url: str) -> str:
     return site if _squash(rest) in _GENERIC else rest
 
 
+LONG = 3000  # (a title and address longer than this between them aren't kept)
+_tidied = lru_cache(maxsize=4096)(tidy)  # (the sidebar asks for every tab's again whenever one changes)
+
+
 def shown_title(tab, settings: dict) -> str:
     """What the sidebar calls a tab."""
     if tab.custom_title or not tab.title or not settings.get(SETTING, True):
         return tab.label
-    return tidy(tab.title, tab.url) or tab.label
+    work = tidy if len(tab.title) + len(tab.url) > LONG else _tidied
+    return work(tab.title, tab.url) or tab.label

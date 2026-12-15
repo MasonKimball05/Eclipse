@@ -1,0 +1,10 @@
+<!doctype html><title>Top bar</title>
+<style>body{margin:0;height:3000px} #bar{position:fixed;top:0;left:0;right:0;height:56px;background:#eee}
+#bar>*{position:absolute;top:10px;height:30px} #link{left:10px;width:60px} #field{left:100px;width:120px}
+#words{left:240px;width:200px;margin:0} #hand{left:460px;width:40px;cursor:pointer;background:#ccc}
+#mine{left:520px;width:40px;background:#bbb} #small{left:580px;width:40px;background:#aaa}</style>
+<div id=bar><a id=link href="#x">Link</a><input id=field><p id=words>Words</p><div id=hand></div><div id=mine></div>
+<div id=small tabindex=0></div></div>
+<p style="margin-top:100px">Some words further down the page to select</p>
+<script>window.heard=[];for(const k of ["mousedown","mousemove","mouseup","click"])document.addEventListener(k,()=>heard.push(k));
+mine.addEventListener("mousedown",e=>e.preventDefault())</script>

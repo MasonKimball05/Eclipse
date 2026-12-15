@@ -140,6 +140,7 @@ LINK_MENU_SCRIPT = """
 # this (see ext/host.py); an invisible character, so it can't collide with a site's own logging
 EXTENSION_CALL = "\u2063pbx:"
 PASSWORD_CALL = "\u2063pbp:"
+DRAG_CALL = "\u2063pb-drag:"  # (whether a press at the top of the page could move the window: page_drag.py)
 PAINTED_CALL = "\u2063pb-painted"  # (a page's about to draw its first frame: see MainWindow._dark_until_painted)  # (the password script's messages: they can hold a password, so never logged)
 ADDRESS_CALL = "\u2063pba:"  # (the address script's: never logged either, they're about you)
 CARD_CALL = "\u2063pbc:"  # (the payment card script's: can hold a card number, so never logged)
@@ -171,6 +172,8 @@ class WebPage(QWebEnginePage):
     card_messages = None
     # Set by the window: called when the page is about to draw its first frame (PAINTED_CALL)
     first_paint = None
+    # Set by page_drag.py: called with "free" or "taken" as the mouse goes down at the top of the page (DRAG_CALL)
+    drag_answer = None
     # Set by the window: url -> darken this page? (dark_pages.py), decided as each page starts loading
     dark_rule = None
     # Set by the window, for every page: (page, url, main_frame, redirect) when a page tries to open
@@ -225,6 +228,10 @@ class WebPage(QWebEnginePage):
         if message == PAINTED_CALL:
             if self.first_paint is not None:
                 self.first_paint()
+            return
+        if message.startswith(DRAG_CALL):
+            if self.drag_answer is not None:
+                self.drag_answer(message[len(DRAG_CALL):])
             return
         if message.startswith(PASSWORD_CALL):
             if self.password_messages is not None:

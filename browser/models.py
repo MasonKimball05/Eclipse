@@ -7,6 +7,8 @@
 #   - Today tabs are ephemeral and get archived after sitting unused for a while
 #   - Pinned and Today tabs can be grouped into (nested) folders (Tidy Tabs makes Today ones)
 
+import json
+import threading
 import time
 import uuid
 
@@ -41,6 +43,7 @@ DEFAULT_FAVORITES = [
 ]
 
 
+@storage.remembered
 def display_host(url: str) -> str:
     return QUrl(url).host().removeprefix("www.")
 
@@ -221,8 +224,11 @@ class Store(QObject):
         self._save_timer = QTimer(self, singleShot=True, interval=500, timeout=self.save)
         # History in a file of its own, saved less often: in the session file, the whole of it (most of the file,
         # a couple of MB) was written out again after every page you went to and every title change
-        self._history_timer = QTimer(self, singleShot=True, interval=HISTORY_SAVE_MS, timeout=self.save_history)
+        self._history_timer = QTimer(self, singleShot=True, interval=HISTORY_SAVE_MS,
+                                     timeout=lambda: self.save_history(background=True))
         self._history_dirty = False
+        self._history_writing = threading.Lock()  # (one write at a time, and never an older one over a newer)
+        self._history_saves = self._history_written = 0
 
         # If the session file is unreadable (or missing after a crash mid-save), the copy before it
         data = storage.read_json(path) or storage.read_json(storage.previous_copy(path)) or {}
@@ -269,11 +275,39 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
         self._history_dirty = True
         self._history_timer.start()
 
-    def save_history(self):
+    def save_history(self, background=False):
+        """History to its file, if it's changed. `background`: written on a thread (the timer's, while you browse:
+        about 13 ms, most of it waiting for the disk, every 15 seconds you go from page to page); now otherwise
+        (quitting, a backup: it's there before they go on)."""
         self._history_timer.stop()
-        if self._history_dirty:
-            storage.write_json(self.history_path, {"version": 1, "history": self._history[:HISTORY_LIMIT]})
-            self._history_dirty = False
+        if not background:
+            with self._history_writing:
+                pass  # (one on its way on a thread finishes first: quitting could end it half done, a backup copy the file before it)
+        if not self._history_dirty:
+            return
+        self._history_dirty = False
+        self._history_saves += 1
+        # (made into text here: on the thread too it held the window up, only one thread runs Python at a time. The
+        # thread has the writing, and the wait for the disk)
+        text = json.dumps({"version": 1, "history": self._history[:HISTORY_LIMIT]}, indent=1)
+        if background:
+            threading.Thread(target=self._write_history, args=(text, self._history_saves), name="history",
+                             daemon=True).start()
+        else:
+            self._write_history(text, self._history_saves, quietly=False)
+
+    def _write_history(self, text, number, quietly=True):
+        with self._history_writing:
+            if number < self._history_written:
+                return  # (a newer save got there first: this one's older history isn't written over it)
+            try:
+                storage.write_encoded(self.history_path, text)
+            except OSError:
+                if not quietly:
+                    raise
+                self._history_dirty = True  # (a full disk, say: written again with the next change)
+                return
+            self._history_written = number
 
     def flush(self):
         """Save now if a save is waiting (quitting: the window's own save is only made when it's closed, and a

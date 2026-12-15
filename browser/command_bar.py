@@ -28,6 +28,7 @@ from .content import answer_browser, fit_answer
 from .models import display_host, frecency
 from .page_index import read_on
 from .shortcuts import for_here
+from .storage import remembered
 from .storage import favicon
 from .sidebar import tab_icon
 from .theme import legible, letter_icon, mix, quiet_scrollbars
@@ -119,6 +120,7 @@ def parse_site_search(query: str) -> tuple[str, str] | None:
     return None
 
 
+@remembered
 def url_key(url: str) -> str:
     """"https://www.github.com/x" → "github.com/x": what you'd type to mean it."""
     return re.sub(r"^[a-z][a-z0-9+.-]*://(www\.)?", "", url, flags=re.IGNORECASE)
@@ -157,10 +159,15 @@ def inline_completion(typed: str, candidates) -> tuple[str, str, str] | None:
     return typed + host[len(typed):], front, title if url_key(url).rstrip("/").lower() == host else host
 
 
-def matches_query(query: str, title: str, url: str) -> bool:
-    """Every word of the query appears in the title or address ("pyqt docs" finds "Qt for Python · docs")."""
-    haystack = f"{title} {url}".lower()
-    return all(word in haystack for word in query.lower().split())
+def haystack(title: str, url: str) -> str:
+    """What a query's words are looked for in (made once for each page of history: see _rank_history)."""
+    return f"{title} {url}".lower()
+
+
+def matches_query(words: list[str], within: str) -> bool:
+    """Every word of the query (in lower case) appears in the title or address ("pyqt docs" finds "Qt for Python ·
+    docs")."""
+    return all(word in within for word in words)
 
 
 ROW_HEIGHT = 42
@@ -317,6 +324,10 @@ class ResultDelegate(QStyledItemDelegate):
 
 
 SHADOW_BLUR, SHADOW_DROP, SHADOW_ALPHA = 48, 12, 90  # the panel's shadow: how soft, how far down, how dark
+# Blurred small and scaled up, half a pixel a point: it's all soft, so it looks the same (4 in 255 apart at most), and
+# blurring it at full size held up every letter that changed how many results there were by 13 to 18 ms
+SHADOW_RATIO = 0.5
+RANKS_KEPT_S = 600  # (how long history's order by use is good for, when no page has been visited since)
 
 
 class CommandBar(QWidget):
@@ -327,6 +338,8 @@ class CommandBar(QWidget):
         self.browser = browser
         self.mode = "new"
         self.request = None
+        self._ranked_from, self._ranked_at = None, 0.0  # (the history _ranked was made from, and when)
+        self._ranked, self._from_history, self._haystacks = [], [], []
         self._copied_at = 0.0  # when the clipboard last changed (macOS tells us as the app comes forward)
         QApplication.clipboard().dataChanged.connect(lambda: setattr(self, "_copied_at", time.time()))
         self.setObjectName("CommandBackdrop")
@@ -382,12 +395,10 @@ class CommandBar(QWidget):
         self._completion = None  # (text shown, url, title) while an autocompletion is in the box
         self._prev_typed = ""
         self._quiet = True  # the text we start with (the current address, say) isn't typing
-        now = time.time()
         store = self.browser.store
-        self._ranked = sorted(store.history, key=lambda e: frecency(e, now), reverse=True)[:2000]
+        self._rank_history()
         # What autocomplete can suggest: history by frecency, plus open tabs and favorites (strongly)
-        self._candidates = [(e["url"], e.get("title", ""), frecency(e, now)) for e in self._ranked]
-        self._candidates += [(t.home_url or t.url, t.label, 400) for t in store.all_tabs()
+        self._candidates = self._from_history + [(t.home_url or t.url, t.label, 400) for t in store.all_tabs()
                              if (t.home_url or t.url).startswith(("http://", "https://"))]
         self.browser.emit("command_bar_opened")  # (your GitHub repos, say, refreshed for next time)
         self._set_site(None)
@@ -404,10 +415,24 @@ class CommandBar(QWidget):
         self._quiet = False
         self._prev_typed = ""  # the starting text is selected, so the first key typed replaces it
 
+    def _rank_history(self):
+        """History, most used first, and each entry's words to look through: kept from one opening to the next while
+        history's the same list (a visit makes a new one: Store.record_history)."""
+        history, now = self.browser.store.history, time.time()
+        if self._ranked_from is history and now - self._ranked_at < RANKS_KEPT_S:
+            return
+        self._ranked_from, self._ranked_at = history, now
+        scored = sorted(((frecency(e, now), e) for e in history), key=lambda pair: pair[0], reverse=True)[:2000]
+        self._ranked = [e for _, e in scored]
+        self._from_history = [(e["url"], e.get("title", ""), score) for score, e in scored]
+        self._haystacks = [haystack(e["title"], e["url"]) for e in self._ranked]
+
     def close_bar(self):
         self._cancel_answer()
         self.hide()
+        self.input.blockSignals(True)  # (emptied, not typed in: it looked up results for nothing, unseen)
         self.input.clear()
+        self.input.blockSignals(False)
         if self.browser.current_tab and self.browser.current_tab.view:
             self.browser.current_tab.view.setFocus()
 
@@ -453,7 +478,7 @@ class CommandBar(QWidget):
         if self._shadow is not None and self._shadow[0] == size:
             return self._shadow[1]
         from PyQt6.QtWidgets import QGraphicsBlurEffect, QGraphicsPathItem, QGraphicsScene
-        ratio = self.devicePixelRatioF()
+        ratio = SHADOW_RATIO
         picture = QPixmap(QSize(size.width() + 2 * SHADOW_BLUR, size.height() + 2 * SHADOW_BLUR) * ratio)
         picture.setDevicePixelRatio(ratio)
         picture.fill(Qt.GlobalColor.transparent)
@@ -464,16 +489,20 @@ class CommandBar(QWidget):
         item.setPen(QPen(Qt.PenStyle.NoPen))
         item.setBrush(QColor(0, 0, 0, SHADOW_ALPHA))
         blur = QGraphicsBlurEffect()
-        blur.setBlurRadius(SHADOW_BLUR)
+        blur.setBlurRadius(SHADOW_BLUR * ratio / 2)  # (counted in the small picture's pixels)
         blur.setBlurHints(QGraphicsBlurEffect.BlurHint.QualityHint)
         item.setGraphicsEffect(blur)
         scene.addItem(item)
         painter = QPainter(picture)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        scene.render(painter, scene.sceneRect(), scene.sceneRect())  # (in points: the picture is twice that in pixels)
+        scene.render(painter, scene.sceneRect(), scene.sceneRect())  # (in points, whatever the picture's pixels)
         painter.end()
-        self._shadow = (QSize(size), picture)
-        return picture
+        # Full size from here, so each frame of the bar arriving only copies it
+        whole = picture.scaled(QSize(size.width() + 2 * SHADOW_BLUR, size.height() + 2 * SHADOW_BLUR)
+                               * self.devicePixelRatioF(), transformMode=Qt.TransformationMode.SmoothTransformation)
+        whole.setDevicePixelRatio(self.devicePixelRatioF())
+        self._shadow = (QSize(size), whole)
+        return whole
 
     def _set_intro(self, value):
         self._intro = value
@@ -779,12 +808,11 @@ class CommandBar(QWidget):
         results += self.browser.gather("command_results", self, query, seen)  # (your GitHub repos, by name…)
 
         limit = MAX_ROWS + 4
-        for entry in self._ranked:  # most-used first, not just most recent
+        words = q.split()
+        for entry, within in zip(self._ranked, self._haystacks):  # most-used first, not just most recent
             if len(results) >= limit:
                 break
-            if entry["url"] in seen:
-                continue
-            if not q or matches_query(q, entry["title"], entry["url"]):
+            if entry["url"] not in seen and matches_query(words, within):
                 seen.add(entry["url"])
                 results.append(self._url_result(entry, ""))
         if completed is not None:  # the autocompleted site goes first, so Return opens it

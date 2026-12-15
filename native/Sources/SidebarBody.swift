@@ -33,7 +33,7 @@ private func rgba(_ value: Any?) -> Color {
 }
 
 /// What the rows need of the Space's look.
-struct SidebarLook {
+struct SidebarLook: Equatable {
     let text: Color
     let accent: Color
     let accentText: Color
@@ -47,6 +47,30 @@ struct SidebarLook {
         hover = rgba(json["hover"])
         selected = rgba(json["selected"])
     }
+}
+
+/// What every row draws from besides its own node, handed down as values. The rows hold the model only to tell Python
+/// what's done on them: watching it, one tab's title changing drew every row of every Space again (11 ms of it, for a
+/// page in the background counting its messages). Each is compared instead (SameNode), and drawn when it's changed.
+struct SidebarShared: Equatable {
+    let compact: Bool
+    let dragging: String
+    let marked: [String]
+    let pictures: Int  // (how many there are: one that's come, the rows look for theirs again)
+
+    @MainActor init(_ model: PageModel) {
+        compact = model.bool("compact")
+        dragging = model.string("dragging")
+        marked = model.state["marked"] as? [String] ?? []
+        pictures = model.images.count
+    }
+}
+
+/// Whether two nodes (or Spaces) are the same, all they hold included: Python numbers each, and gives it a new number
+/// whenever anything in it changes (sidebar_native.py's _numbered). One without a number is never the same.
+private func sameNode(_ a: JSON, _ b: JSON) -> Bool {
+    guard let one = a.int("rev"), let other = b.int("rev") else { return false }
+    return one == other && a.str("id") == b.str("id")
 }
 
 @available(macOS 14, *)
@@ -69,10 +93,13 @@ struct SidebarBodyView: View {
     private var look: SidebarLook { SidebarLook(model.state["colors"] as? JSON ?? [:]) }
 
     var body: some View {
+        let shared = SidebarShared(model)
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
                 ForEach(Array(spaces.enumerated()), id: \.element.spaceId) { _, space in
-                    SpaceList(space: space, look: (space["colors"] as? JSON).map(SidebarLook.init) ?? look, model: model)
+                    SpaceList(space: space, look: (space["colors"] as? JSON).map(SidebarLook.init) ?? look, model: model,
+                              shared: shared, selectedId: model.string("selected_id"))
+                        .equatable()
                         .containerRelativeFrame(.horizontal)
                         .id(Optional(space.spaceId))
                 }
@@ -179,7 +206,25 @@ struct SidebarBodyView: View {
         .environment(\.sidebarTrack, track)
         .environment(\.sidebarDrops, SidebarDrops.of(model.id))
         .onAppear { SidebarDrops.of(model.id).space = model.string("current") }
+        .onReceive(model.$state) { state in
+            // (rows taken away: their spots go too. A row not drawn again since it last changed isn't always told it's
+            // gone, and its spot, where the row was, took drops meant for what's there now)
+            SidebarDrops.of(model.id).keep(rows: Self.rowKeys(state["spaces"] as? [JSON] ?? []))
+        }
         .onChange(of: model.string("current")) { now in SidebarDrops.of(model.id).space = now }
+    }
+
+    /// The drop spots of every row there is ("row <space> <id>"): tabs and folders, in folders that are open.
+    static func rowKeys(_ spaces: [JSON]) -> Set<String> {
+        var keys = Set<String>()
+        func add(_ nodes: [JSON], _ space: String) {
+            for node in nodes {
+                keys.insert("row \(space) \(node.str("id"))")
+                add(node.list("children"), space)
+            }
+        }
+        for space in spaces { add(space.list("pinned") + space.list("today"), space.spaceId) }
+        return keys
     }
 
     /// The scroll's moved (every frame of it): where the next swipe's measured from, landed if it's on its way in,
@@ -820,10 +865,16 @@ private extension Dictionary where Key == String, Value == Any {
 }
 
 @available(macOS 14, *)
-private struct SpaceList: View {
+private struct SpaceList: View, Equatable {
     let space: JSON
     let look: SidebarLook
-    @ObservedObject var model: PageModel
+    let model: PageModel  // (not watched: see SidebarShared)
+    let shared: SidebarShared
+    let selectedId: String
+
+    nonisolated static func == (a: SpaceList, b: SpaceList) -> Bool {
+        sameNode(a.space, b.space) && a.look == b.look && a.shared == b.shared && a.selectedId == b.selectedId
+    }
 
     var body: some View {
         let pinned = space.list("pinned"), today = space.list("today")
@@ -841,7 +892,8 @@ private struct SpaceList: View {
                     }
                     ForEach(Array(pinned.enumerated()), id: \.element.nodeId) { index, node in
                         NodeView(node: node, depth: 0, section: "pinned", index: index, parent: nil, locked: false,
-                                 look: look, model: model, space: space.str("id"))
+                                 look: look, model: model, shared: shared, space: space.str("id"))
+                            .equatable()
                             .transition(.opacity.combined(with: .move(edge: .leading)))
                     }
                     // The divider and New Tab are one place to drop: first in Today, the room under New Tab (on its own
@@ -849,13 +901,14 @@ private struct SpaceList: View {
                     // dragged out of Pinned landed back where it was, the room it opened pushing New Tab down)
                     VStack(alignment: .leading, spacing: 0) {
                         divider()
-                        NewTabRow(look: look, model: model)
+                        NewTabRow(look: look, model: model, compact: shared.compact)
                     }
                     .modifier(DropAt(model: model, look: look, space: space.str("id"), place: "new tab",
                                      section: "today", index: 0, below: true))
                     ForEach(Array(today.enumerated()), id: \.element.nodeId) { index, node in
                         NodeView(node: node, depth: 0, section: "today", index: index, parent: nil, locked: false,
-                                 look: look, model: model, space: space.str("id"))
+                                 look: look, model: model, shared: shared, space: space.str("id"))
+                            .equatable()
                             .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)),
                                                     removal: .opacity.combined(with: .move(edge: .bottom))))
                     }
@@ -880,7 +933,7 @@ private struct SpaceList: View {
                 let remembered = space.str("selected")
                 if !remembered.isEmpty { proxy.scrollTo(remembered) }
             }
-            .onChange(of: model.string("selected_id")) { id in
+            .onChange(of: selectedId) { id in
                 // A tab you switch to that's out of sight comes into view (only on switching, as Qt's)
                 guard !id.isEmpty, space.str("id") == model.string("current") else { return }
                 withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo(id) }
@@ -905,10 +958,10 @@ private struct SpaceList: View {
                 } else if !space.str("emoji").isEmpty {
                     Text(space.str("emoji")).font(.system(size: 14))
                 }
-                if !model.bool("compact") {
+                if !shared.compact {
                     Text(space.str("name")).font(.system(size: 13, weight: .semibold)).foregroundStyle(look.text)
                 }
-                if !space.str("profile").isEmpty && !model.bool("compact") {
+                if !space.str("profile").isEmpty && !shared.compact {
                     Text(space.str("profile"))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(look.text.opacity(0.6))
@@ -918,7 +971,7 @@ private struct SpaceList: View {
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
-            .frame(maxWidth: model.bool("compact") ? .infinity : nil)
+            .frame(maxWidth: shared.compact ? .infinity : nil)
             .contentShape(Rectangle())
         }
         .buttonStyle(HoverButtonStyle(look: look))
@@ -958,7 +1011,7 @@ private extension Dictionary where Key == String, Value == Any {
 }
 
 @available(macOS 14, *)
-private struct NodeView: View {
+private struct NodeView: View, Equatable {
     let node: JSON
     let depth: Int
     let section: String
@@ -966,23 +1019,29 @@ private struct NodeView: View {
     let parent: String?
     let locked: Bool  // (its folder's a Live Folder's: nothing's dropped beside it)
     let look: SidebarLook
-    @ObservedObject var model: PageModel
+    let model: PageModel  // (not watched: see SidebarShared)
+    let shared: SidebarShared
     let space: String
     var outer: FolderPlace? = nil  // (the folder it's in, where that is)
     var last = false  // (the last in its folder)
 
+    nonisolated static func == (a: NodeView, b: NodeView) -> Bool {
+        sameNode(a.node, b.node) && a.index == b.index && a.depth == b.depth && a.section == b.section
+            && a.parent == b.parent && a.locked == b.locked && a.look == b.look && a.shared == b.shared
+            && a.space == b.space && a.outer == b.outer && a.last == b.last
+    }
+
     /// Being dragged (it, or the picked tabs it's one of): faded where it was, so it isn't in two places at once.
     private var carried: Bool {
-        let dragging = model.string("dragging"), id = node.str("id")
+        let dragging = shared.dragging, id = node.str("id")
         guard !dragging.isEmpty else { return false }
-        let marked = model.state["marked"] as? [String] ?? []
-        return id == dragging || (marked.contains(dragging) && marked.contains(id))
+        return id == dragging || (shared.marked.contains(dragging) && shared.marked.contains(id))
     }
 
     var body: some View {
         if node.str("kind") == "folder" {
             VStack(alignment: .leading, spacing: 0) {
-                FolderRow(folder: node, depth: depth, look: look, model: model)
+                FolderRow(folder: node, depth: depth, look: look, model: model, compact: shared.compact)
                     .opacity(carried ? 0.35 : 1)
                     .modifier(RowDrop(model: model, look: look, id: node.str("id"), space: space, section: section,
                                       index: index, parent: parent, depth: depth, locked: locked, folder: node,
@@ -991,16 +1050,18 @@ private struct NodeView: View {
                     let children = node.list("children")
                     ForEach(Array(children.enumerated()), id: \.element.nodeId) { i, child in
                         NodeView(node: child, depth: depth + 1, section: section, index: i, parent: node.str("id"),
-                                 locked: node.flag("locked"), look: look, model: model, space: space,
+                                 locked: node.flag("locked"), look: look, model: model, shared: shared, space: space,
                                  outer: FolderPlace(parent: parent, index: index, depth: depth),
                                  last: i == children.count - 1)
+                            .equatable()
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
             }
             .modifier(FolderClip())  // (its tabs slide out from under it as it opens)
         } else {
-            TabRow(tab: node, depth: depth, look: look, model: model)
+            TabRow(tab: node, depth: depth, look: look, model: model, compact: shared.compact,
+                   dragging: !shared.dragging.isEmpty)
                 .opacity(carried ? 0.35 : 1)
                 .animation(.easeOut(duration: 0.15), value: carried)
                 .id(node.str("id"))  // (scrolled to when it's the tab you switch to)
@@ -1012,7 +1073,7 @@ private struct NodeView: View {
 }
 
 /// Where a folder is: the folder it's in (nil, at the top of its section), its place there, and how deep it is.
-struct FolderPlace {
+struct FolderPlace: Equatable {
     let parent: String?
     let index: Int
     let depth: Int
@@ -1044,7 +1105,7 @@ private struct DropRoom: View {
 }
 
 private struct RowDrop: ViewModifier {
-    @ObservedObject var model: PageModel
+    let model: PageModel
     let look: SidebarLook
     let id: String
     let space: String
@@ -1143,7 +1204,7 @@ private struct RowDrop: ViewModifier {
 /// A place that isn't a row that a tab drops on (the empty Pinned hint, the divider, the end of Today): there, in
 /// that section, with the line above it.
 private struct DropAt: ViewModifier {
-    @ObservedObject var model: PageModel
+    let model: PageModel
     let look: SidebarLook
     let space: String
     let place: String  // (which it is: its spot's own name, two of them can drop at the same place)
@@ -1217,6 +1278,14 @@ final class SidebarDrops: ObservableObject {
     func place(_ key: String, _ rect: CGRect, _ spot: DropSpot) {
         // (while room's made, rows that slid keep where they were laid out)
         spots[key] = (room == nil ? rect : spots[key]?.rect ?? rect, spot)
+    }
+
+    /// Only these rows' spots (`rows`) are kept, and every spot that isn't a row's (the hint, New Tab, the end of
+    /// Today) or is the tests' ("ghost").
+    func keep(rows: Set<String>) {
+        for key in spots.keys where key.hasPrefix("row ") && !key.hasPrefix("row ghost ") && !rows.contains(key) {
+            remove(key)
+        }
     }
 
     func remove(_ key: String) {
@@ -1440,7 +1509,9 @@ private struct TabRow: View {
     let tab: JSON
     let depth: Int
     let look: SidebarLook
-    @ObservedObject var model: PageModel
+    let model: PageModel  // (not watched: see SidebarShared)
+    let compact: Bool
+    let dragging: Bool
     @State private var hovering = false
     @Environment(\.sidebarTrack) private var track
     @State private var part: String?
@@ -1457,7 +1528,7 @@ private struct TabRow: View {
     }
 
     var body: some View {
-        if model.bool("compact") { compactRow } else { fullRow }
+        if compact { compactRow } else { fullRow }
     }
 
     /// Collapsed to icons: the icon alone, in the middle, with a dot for anything unread.
@@ -1471,7 +1542,7 @@ private struct TabRow: View {
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(rowFill))
             .contentShape(Rectangle())
             .onHover(perform: hovered)
-            .onChange(of: model.string("dragging").isEmpty) { idle in if !idle { hovered(false) } }
+            .onChange(of: dragging) { now in if now { hovered(false) } }
             .background(GeometryReader { geometry in
                 let _ = frame.rect = geometry.frame(in: .named("sidebarBody"))
                 Color.clear
@@ -1546,7 +1617,7 @@ private struct TabRow: View {
             Color.clear
         })
         .onHover(perform: hovered)
-        .onChange(of: model.string("dragging").isEmpty) { idle in if !idle { hovered(false) } }
+        .onChange(of: dragging) { now in if now { hovered(false) } }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .gesture(TapGesture().modifiers(.command).onEnded { model.act("activate", ["id": id, "mark": "add"]) })
         .gesture(TapGesture().modifiers(.shift).onEnded { model.act("activate", ["id": id, "mark": "extend"]) })
@@ -1605,12 +1676,12 @@ private struct FolderRow: View {
     let folder: JSON
     let depth: Int
     let look: SidebarLook
-    @ObservedObject var model: PageModel
+    let model: PageModel  // (not watched: see SidebarShared)
+    let compact: Bool
     @State private var hovering = false
     @Environment(\.sidebarTrack) private var track
 
     var body: some View {
-        let compact = model.bool("compact")
         HStack(spacing: 9) {
             if compact { Spacer(minLength: 0) }
             Group {
@@ -1662,7 +1733,7 @@ private struct FolderRow: View {
 }
 
 private struct DraggableUnless: ViewModifier {
-    @ObservedObject var model: PageModel
+    let model: PageModel
     let fixed: Bool
     let id: String
     let title: String
@@ -1679,12 +1750,12 @@ private struct DraggableUnless: ViewModifier {
 @available(macOS 14, *)
 private struct NewTabRow: View {
     let look: SidebarLook
-    @ObservedObject var model: PageModel
+    let model: PageModel  // (not watched: see SidebarShared)
+    let compact: Bool
     @State private var hovering = false
     @Environment(\.sidebarTrack) private var track
 
     var body: some View {
-        let compact = model.bool("compact")
         HStack(spacing: 9) {
             if compact { Spacer() }
             Image(systemName: "plus").font(.system(size: 12, weight: .medium)).frame(width: 16, height: 16)

@@ -568,6 +568,10 @@ class Sidebar(QWidget):
         marked = {id(t) for t in self.marked}
         for tile in self.favorites.tiles:
             tile.set_selected(tile.tab is current)
+        # Only the tab you're on and the one you've left say anything new (a tooltip only where there's no preview):
+        # every row worked out again was 3 ms of each switch with a few dozen tabs. Everything else a row shows
+        # changes with its tab, which tells it (Tab.changed)
+        before, self._refreshed_for = getattr(self, "_refreshed_for", None), current
         for row in self.pinned.rows + self.today.rows:
             row.set_selected(row.tab is current)
             if (row.property("marked") is True) != (id(row.tab) in marked):
@@ -575,7 +579,8 @@ class Sidebar(QWidget):
             in_split = row.tab is not current and any(t is row.tab for t in split)
             if (row.property("insplit") is True) != in_split:
                 repolish(row, insplit=in_split)
-            row.refresh()
+            if row.tab is current or row.tab is before:
+                row.refresh()
         if self.native is not None:
             self.native.schedule()
         # A tab you switch to that's scrolled out of sight comes into view (only on switching: a refresh

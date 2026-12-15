@@ -612,13 +612,16 @@ class SettingsWindow(FadesIn, QWidget):
         tidy.toggled.connect(lambda on: (self._setting(tab_titles.SETTING, on), self.browser.sidebar.rebuild()))
         previews = QCheckBox()
         previews.setChecked(self.store.settings.get("tab_previews", True))
-        previews.toggled.connect(lambda on: self._setting("tab_previews", on))
+        previews.toggled.connect(lambda on: (self._setting("tab_previews", on), self.browser.sidebar.rebuild()))
         mini = QCheckBox()
         mini.setChecked(self.store.settings.get("mini_player_enabled", True))
         mini.toggled.connect(lambda on: self._setting("mini_player_enabled", on))
         ctrl_tab = _combo([("recent", "Recent tabs (like Arc)"), ("sidebar", "Sidebar order")],
                           self.store.settings.get("ctrl_tab", "recent"))
         ctrl_tab.currentIndexChanged.connect(lambda: self._setting("ctrl_tab", ctrl_tab.currentData()))
+        page_drag = QCheckBox()
+        page_drag.setChecked(self.store.settings.get("page_drag", True))
+        page_drag.toggled.connect(lambda on: self._setting("page_drag", on))
         swipes = QCheckBox()
         swipes.setChecked(self.store.settings.get("swipe_navigation", True))
         swipes.toggled.connect(lambda on: self._setting("swipe_navigation", on))
@@ -658,6 +661,9 @@ class SettingsWindow(FadesIn, QWidget):
                                                "used last, then let go.", ctrl_tab),
             *([self._row("Swipe to go back", "Swipe right with two fingers on a page to go back, left to go "
                                           "forward. Pages that scroll sideways keep the swipe.", swipes)] if self.browser.feature("gestures") else []),
+            *([self._row("Move the window by a page's top bar", "Drag an empty part of the top of a page, YouTube's bar "
+                                                              "say. Links, buttons and text there work as ever.",
+                         page_drag)] if self.browser.feature("page_drag") and sys.platform == "darwin" else []),
             self._row("Notification banners", "Sites you've allowed to notify you show a banner in the corner "
                                               "of the window. Off is Do Not Disturb: unread badges still update.",
                       banners),

@@ -11,20 +11,26 @@ from .shortcuts import for_here
 from .motion import FadesIn
 from .theme import quiet_scrollbars, stylesheet
 
-EDITION = 33
+EDITION = 34
 SETTING = "whats_new_seen"
 
 NOTES = """
 ## This week
+
+- **Move the window by a page's top bar**: drag an empty part of the top of a page (YouTube's bar, beside the search
+  field, say), not only the thin strip above it. Links, buttons and text there work as ever. Settings → Tabs turns it
+  off.
+- **Quicker with lots of tabs**: ⌘T opens and keeps up with your typing sooner, and a tab in the background changing
+  its title (an inbox counting messages) no longer redraws your whole sidebar. A fresh ad-block list is read without
+  pausing Eclipse for a tenth of a second.
+
+## Lately
 
 - **Eclipse opens faster**: its window is up about a third sooner, and it answers right away instead of pausing for a
   moment once or twice in the first few seconds.
 - **A proper welcome**: see how the sidebar, Spaces and the command bar work, pick your color, and let macOS know that
   websites you say yes to can use the camera, microphone, location or your screen. Any time: **Help → Welcome Tour**.
 - **Reader View is in ⌘T again**: typing its name there found nothing.
-
-## Lately
-
 - **Swiping between Spaces keeps up with you**: swipe quickly through several and each swipe follows your fingers,
   the Spaces you only pass no longer holding up the next. The buttons at the bottom of the sidebar follow along, and
   clicking one lights it right away.

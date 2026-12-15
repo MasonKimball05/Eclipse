@@ -41,7 +41,7 @@ from .favicons import Favicons
 from .floating_sidebar import EDGE as FLOAT_EDGE, SPREAD_SETTING, FloatingSidebar, SpreadSidebar
 from .traffic_lights import TrafficLights
 from .space_slide import slide_region
-from .tab_preview import TabPreview
+from .tab_preview import ASPECT, TabPreview
 from .tab_switcher import TabSwitcher
 from .zoom import remember_zoom, step_zoom, zoom_for, zoom_key
 from . import page_keys
@@ -756,6 +756,7 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         if view is not None:
             self.content.remove_view(view)
             view.deleteLater()
+            tab.changed.emit()  # (its row: unloaded, nothing playing, nothing to close)
 
     # --- Audio ---------------------------------------------------------------------------------
 
@@ -1118,7 +1119,12 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
                 and wanted):
             # A thumbnail of the page you're leaving, for the ⌃Tab switcher and tab previews
             left = getattr(self, "_left_picture", None)
-            whole = left[1] if left is not None and left[0] == previous.id else previous.view.grab()
+            if left is not None and left[0] == previous.id:
+                whole = left[1]
+            else:
+                # (only the top, 16:10, is ever shown, in previews and ⌃Tab: grabbing just that takes a quarter less)
+                width = previous.view.width()
+                whole = previous.view.grab(QRect(0, 0, width, min(previous.view.height(), round(width * ASPECT))))
             self.thumbnails[previous.id] = whole.scaledToWidth(
                 520, Qt.TransformationMode.SmoothTransformation)  # (260 points: sharp in a preview)
             self.thumbnails.move_to_end(previous.id)

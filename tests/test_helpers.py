@@ -125,7 +125,7 @@ def test_site_search_shortcuts():
 
 
 def test_inline_completion():
-    from browser.command_bar import inline_completion, matches_query, url_key
+    from browser.command_bar import haystack, inline_completion, matches_query, url_key
     c = [("https://github.com/pyqt/pyqt6", "PyQt6", 50), ("https://github.com/", "GitHub", 30),
          ("https://gitlab.com/", "GitLab", 10), ("https://www.google.com/", "Google", 500)]
     assert inline_completion("git", c) == ("github.com", "https://github.com/", "GitHub")  # the most-used site
@@ -135,8 +135,8 @@ def test_inline_completion():
     assert inline_completion("git hub", c) is None and inline_completion("zzz", c) is None
     assert inline_completion("github.com", c) is None  # already complete
     assert url_key("https://www.x.com/a") == "x.com/a"
-    assert matches_query("python docs", "Qt for Python docs", "https://doc.qt.io/qtforpython/")
-    assert not matches_query("pyqt rust", "Qt for Python docs", "https://doc.qt.io/")
+    assert matches_query(["python", "docs"], haystack("Qt for Python docs", "https://doc.qt.io/qtforpython/"))
+    assert not matches_query(["pyqt", "rust"], haystack("Qt for Python docs", "https://doc.qt.io/"))
 
 
 def test_frecency_and_visits(store):

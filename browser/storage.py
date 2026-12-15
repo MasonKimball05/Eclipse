@@ -5,10 +5,27 @@ import json
 import os
 import re
 import shutil
+from functools import lru_cache, wraps
 from pathlib import Path
 
 from PyQt6.QtCore import QStandardPaths, QUrl
 from PyQt6.QtGui import QIcon, QPixmap
+
+
+LONG_ADDRESS = 2000  # (a data: address can be a whole picture: worked out each time, never kept)
+
+
+def remembered(work):
+    """Remembers what `work` answers for an address: for something worked out from the address alone (its host, what
+    you'd type for it), never from a setting or a file, which change. The sidebar and ⌘T ask about the same few
+    thousand again at every change and every letter."""
+    kept = lru_cache(maxsize=8192)(work)  # (more than your tabs and the history ⌘T looks through, together)
+
+    @wraps(work)
+    def answer(url):
+        return kept(url) if len(url) <= LONG_ADDRESS else work(url)
+    answer.kept = kept  # (its cache_info, for the tests)
+    return answer
 
 
 def data_dir() -> Path:
@@ -111,8 +128,12 @@ def write_json(path: Path, data: dict, keep_previous=False, private=False) -> No
     # Write to a temp file and swap it in, so a crash mid-write can't corrupt the session.
     # keep_previous: the last good version stays next to it, in case this one turns out unreadable.
     # private: only your account can read it (passwords, passkeys: encrypted anyway, but nobody else's business)
+    write_encoded(path, json.dumps(data, indent=1), keep_previous, private)
+
+
+def write_encoded(path: Path, text: str, keep_previous=False, private=False) -> None:
+    """write_json's writing, for JSON already made (on a thread, say: making it holds every thread up anyway)."""
     tmp = path.with_suffix(".tmp")
-    text = json.dumps(data, indent=1)
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
         if private:
@@ -155,6 +176,7 @@ def write_text(path: Path, text: str) -> None:
 _icons: dict[str, QIcon | None] = {}
 
 
+@remembered
 def _host_key(url: str) -> str:
     host = QUrl(url).host().lower()
     # (as ASCII, its punycode: a name in another script was turned into underscores for its file, so bücher.de and
@@ -163,6 +185,7 @@ def _host_key(url: str) -> str:
     return (ace or host).removeprefix("www.")
 
 
+@remembered
 def _section_key(url: str) -> str:
     """"google.com/maps" for any page under google.com/maps/…, "reddit.com/r/python" for a subreddit; "" for a
     site's home page."""

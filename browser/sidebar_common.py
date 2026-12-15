@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QLabel, QSizePolicy, QToolButton
 
 from .icons import symbol
 from .models import display_host
+from .storage import remembered
 from .theme import legible, letter_icon
 
 
@@ -69,15 +70,18 @@ FAVORITE_COLUMNS = 4
 INDENT = 16  # per folder level
 
 
+@remembered
+def _place(url: str) -> tuple[str, str]:
+    """The site and path only: pages that add ?query or #fragment as they load haven't gone anywhere."""
+    q = QUrl(url)
+    return q.host().lower().removeprefix("www."), q.path().rstrip("/")
+
+
 def is_away(tab) -> bool:
     """A pinned tab or favorite showing something other than the page it was pinned at."""
     if not tab.home_url or not tab.url:
         return False
-    def place(u):
-        # The site and path only: pages that add ?query or #fragment as they load haven't gone anywhere
-        q = QUrl(u)
-        return q.host().lower().removeprefix("www."), q.path().rstrip("/")
-    return place(tab.url) != place(tab.home_url)
+    return _place(tab.url) != _place(tab.home_url)
 
 
 def is_answer_page(url: str) -> bool:
