@@ -10,14 +10,15 @@ from pathlib import Path
 import qtawesome as qta
 from PyQt6.QtCore import QRect, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QIcon, QPixmap
-from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
-                             QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-                             QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout,
-                             QWidget)
+from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                             QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                             QMessageBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QToolButton,
+                             QVBoxLayout, QWidget)
 
 from . import (brand, clean_links, dark_pages, macos, passwords, prompts, shortcuts, sidebar_native, spelling,
                storage, tab_titles, verified)
 from .command_bar import CUSTOM_SETTING, SEARCH_ENGINES, use_custom_sites
+from .download_library import BY_KIND_SETTING, REPEATS_SETTING, RULES_SETTING
 from .downloads import DownloadSettingsForm, find_tool, install_hint
 from .external_links import all_rules as external_rules, set_allowed as set_external
 from .motion import FadesIn
@@ -814,7 +815,7 @@ class SettingsWindow(FadesIn, QWidget):
         rows += [self._row("Cookies from", "Lets yt-dlp use that browser's logins for age-restricted or members-only "
                                            "videos. Safari needs Full Disk Access for this.", control(form.cookies)),
                  self._row("Speed limit", "Like 5M (blank for no limit).", control(form.rate))]
-        card = self._stack(where, self._card(rows))
+        card = self._stack(where, self._organize(), self._card(rows))
         tidy = QCheckBox()
         tidy.setChecked(self.store.settings.get("tidy_downloads", True))
         tidy.toggled.connect(lambda on: self._setting("tidy_downloads", on))
@@ -824,6 +825,114 @@ class SettingsWindow(FadesIn, QWidget):
         if self.browser.feature("claude") is None:
             return card  # (Tidy Downloads is Claude's)
         return self._stack(card, tidy_card)
+
+    # Downloads organized (download_library.py): rules for where a page's files go, sorting by kind, repeats
+    def _organize(self):
+        self.download_rows = QVBoxLayout()
+        self.download_rows.setContentsMargins(0, 0, 0, 0)
+        self.download_rows.setSpacing(8)
+        add = QPushButton("Add Rule")
+        add.clicked.connect(lambda: self._add_download_rule({"when": "site", "value": "", "folder": ""}, focus=True))
+        heading = self._row("Organize", "Where a page's files go, first match first: files from a site (and its "
+                                        "subdomains), of a type (pdf, docx…), or downloaded in a Space. Anything "
+                                        "else goes to the Save-to folder above. Videos (⇧⌘D) aren't sorted.", add)
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 8, 0, 8)
+        self.download_rules_empty = QLabel("No rules yet. Right-click a finished download for “Always Save "
+                                           "Files from This Site Here”.")
+        self.download_rules_empty.setObjectName("Hint")
+        self.download_rules_empty.setWordWrap(True)
+        v.addWidget(self.download_rules_empty)
+        v.addLayout(self.download_rows)
+        by_kind = QCheckBox()
+        by_kind.setChecked(bool(self.store.settings.get(BY_KIND_SETTING, False)))
+        by_kind.toggled.connect(lambda on: self._setting(BY_KIND_SETTING, on))
+        repeats = QCheckBox()
+        repeats.setChecked(self.store.settings.get(REPEATS_SETTING, True))
+        repeats.toggled.connect(lambda on: self._setting(REPEATS_SETTING, on))
+        return self._card([heading, box,
+                           self._row("Sort by kind", "Files no rule sorts go into Images, Documents, Installers, "
+                                                     "Archives, Video and Audio folders inside the Save-to folder.",
+                                     by_kind),
+                           self._row("Offer copies you have", "Before downloading a file again from the same "
+                                     "address, ask whether to show the copy you have. After a download, say if "
+                                     "it's the same as a file you already downloaded.", repeats)])
+
+    def _fill_download_rules(self):
+        # Rebuilt each time Settings opens, so new Spaces show up in the lists
+        while self.download_rows.count():
+            widget = self.download_rows.takeAt(0).widget()
+            if widget is not None:
+                widget.deleteLater()
+        for rule in self.store.settings.get(RULES_SETTING, []):
+            self._add_download_rule(rule)
+        self.download_rules_empty.setVisible(not self.store.settings.get(RULES_SETTING))
+
+    def _add_download_rule(self, rule, focus=False):
+        self.download_rules_empty.hide()
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        when = _combo([("site", "Files from"), ("type", "Files of type"), ("space", "Files from the Space")],
+                      rule.get("when", "site"))
+        h.addWidget(when)
+        text = QLineEdit(rule.get("value", "") if rule.get("when") != "space" else "")
+        options = [(s.id, s.name) for s in self.store.spaces]
+        if rule.get("when") == "space" and rule.get("value") and not any(v == rule["value"] for v, _ in options):
+            options.append((rule["value"], "A deleted Space"))  # (kept, as Air Traffic's are)
+        space = _combo(options, rule.get("value") if rule.get("when") == "space" else None)
+        h.addWidget(text, 1)
+        h.addWidget(space, 1)
+        h.addWidget(QLabel("go to"))
+        folder = QPushButton()
+        folder.setProperty("folder", rule.get("folder", ""))
+
+        def show_folder():
+            path = folder.property("folder") or ""
+            folder.setText(Path(path).name if path else "Choose Folder…")
+            folder.setToolTip(path)
+        show_folder()
+
+        def choose():
+            start = folder.property("folder") or str(Path.home() / "Downloads")
+            picked = QFileDialog.getExistingDirectory(self, "Save These Files In", start)
+            if picked:
+                folder.setProperty("folder", picked)
+                show_folder()
+                self._save_download_rules()
+        folder.clicked.connect(choose)
+        h.addWidget(folder)
+        remove = QPushButton("Remove")
+        h.addWidget(remove)
+
+        def kind_changed():
+            on_space = when.currentData() == "space"
+            text.setVisible(not on_space)
+            space.setVisible(on_space)
+            text.setPlaceholderText("pdf, docx" if when.currentData() == "type" else "github.com")
+        kind_changed()
+        row.download_rule = (when, text, space, folder)
+        self.download_rows.addWidget(row)
+        when.currentIndexChanged.connect(lambda _: (kind_changed(), self._save_download_rules()))
+        text.textChanged.connect(self._save_download_rules)
+        space.currentIndexChanged.connect(self._save_download_rules)
+        remove.clicked.connect(lambda: (row.setParent(None), row.deleteLater(), self._save_download_rules()))
+        if focus:
+            text.setFocus()
+            self._save_download_rules()
+
+    def _save_download_rules(self):
+        rules = []
+        for i in range(self.download_rows.count()):
+            row = self.download_rows.itemAt(i).widget()
+            if row is not None and row.parent() is not None and hasattr(row, "download_rule"):
+                when, text, space, folder = row.download_rule
+                kind = when.currentData()
+                value = space.currentData() if kind == "space" else text.text().strip()
+                rules.append({"when": kind, "value": value, "folder": folder.property("folder") or ""})
+        self._setting(RULES_SETTING, rules)
+        self.download_rules_empty.setVisible(not rules)
 
     def _profiles(self):
         self.profile_list = QListWidget()
@@ -974,6 +1083,7 @@ class SettingsWindow(FadesIn, QWidget):
         self._fit_profile_list()
         self._fill_search_shortcuts()  # (added from My Apps since)
         self._fill_air_rules()
+        self._fill_download_rules()
         self._fill_permissions()
         self._fill_shortcuts()
         self.sync_status.setText(self._sync_text())
@@ -1124,9 +1234,11 @@ class SettingsWindow(FadesIn, QWidget):
             self.store.history = []
             self.store.schedule_save()
             self.browser.page_index.clear()  # what you read goes with where you went
+            self.browser.download_history.clear()  # (and what you downloaded: the files stay)
             self.browser.emit("history_cleared")
-        prompts.confirm(self, "Clear History", f"Delete all {len(self.store.history):,} history entries? Tabs, "
-                        "Spaces and the archive are kept.", clear, action="Clear History", destructive=True)
+        prompts.confirm(self, "Clear History", f"Delete all {len(self.store.history):,} history entries and the "
+                        "list of what you've downloaded? Tabs, Spaces, the archive and the downloaded files are "
+                        "kept.", clear, action="Clear History", destructive=True)
 
     def _clear_profile(self):
         item = self.profile_list.currentItem()

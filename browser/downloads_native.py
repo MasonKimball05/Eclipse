@@ -14,10 +14,12 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QApplication
 
 from . import native
-from .downloads import DownloadRow, _file_mime, quick_look, reveal_in_finder
+from .downloads import (DownloadRow, PastDownload, _file_mime, again_url, always_host, quick_look,
+                        reveal_in_finder)
 
 POLL_MS = 250  # (while it's open: progress moves smoothly)
-SYMBOLS = {"ph.music-note": "music.note", "ph.film-strip": "film", "ph.download-simple": "arrow.down.circle"}
+SYMBOLS = {"ph.music-note": "music.note", "ph.film-strip": "film", "ph.download-simple": "arrow.down.circle",
+           "ph.image": "photo", "ph.file-text": "doc.text", "ph.package": "shippingbox", "ph.archive": "archivebox"}
 
 
 
@@ -39,6 +41,9 @@ class NativeDownloads(QObject):
         self._sent = ""
         self._looking = None
         self._poll = QTimer(self, interval=POLL_MS, timeout=self.refresh)
+        history = getattr(browser, "download_history", None)
+        if history is not None:  # (one remembered, forgotten or renamed: Earlier made again, while it's open)
+            history.changed.connect(lambda: self.qt.show_past() if self.isVisible() else None)
 
     @property
     def qt(self):
@@ -46,6 +51,8 @@ class NativeDownloads(QObject):
 
     def open(self, url=""):
         qt = self.qt
+        qt.drawn_natively = True
+        qt.show_past()  # (their files looked at again)
         if url and url.startswith(("http://", "https://")):
             qt.url.setText(url)
             qt.fetch()
@@ -94,15 +101,25 @@ class NativeDownloads(QObject):
                        "embed": qt.embed_subs.isChecked(), "folder": qt.folder.folder,
                        "folder_name": qt.folder.folder.replace(os.path.expanduser("~"), "~", 1),
                        "download": qt.download_btn.text()}
-        items = []
-        for item in qt.items:
-            path = item.path if item.state == "done" and item.path and os.path.exists(item.path) else ""
-            items.append({"id": _row_id(item), "title": item.title, "status": item.status, "state": item.state,
-                          "fraction": item.fraction, "can_pause": item.can_pause, "paused": bool(item.paused),
-                          "path": path, "symbol": SYMBOLS.get(item.icon, "arrow.down.circle")})
+        words = qt.search.text().lower().split()
+        items = [self._row(i) for i in qt.items if all(w in i.title.lower() for w in words)]
+        past = [self._row(i) for i in qt.past]  # (found by the search already: DownloadsWindow.past_entries)
+        more = getattr(qt, "more_count", 0)
         return {"url": qt.url.text(), "message": qt.message.text(), "can_fetch": qt.fetch_btn.isEnabled(),
-                "options": options, "items": items, "finder": "Show in Finder" if sys.platform == "darwin"
-                else "Show in Folder"}
+                "options": options, "items": items, "past": past, "query": qt.search.text(),
+                "more": f"{more:,} more: search to find them" if more else "",
+                "finder": "Show in Finder" if sys.platform == "darwin" else "Show in Folder"}
+
+    @staticmethod
+    def _row(item) -> dict:
+        there = getattr(item, "checked", False) or (item.path and os.path.exists(item.path))  # (Earlier's: looked at)
+        path = item.path if item.state == "done" and item.path and there else ""
+        page = getattr(item, "page_url", "") or getattr(item, "url", "")
+        return {"id": _row_id(item), "title": item.title, "status": item.status, "state": item.state,
+                "fraction": item.fraction, "can_pause": item.can_pause, "paused": bool(item.paused), "path": path,
+                "symbol": SYMBOLS.get(item.icon, "arrow.down.circle"),
+                "from_page": page.startswith(("http://", "https://")),
+                "can_again": bool(again_url(item)), "always": always_host(item)}
 
     def refresh(self):
         if self.page is None or sip.isdeleted(self.qt):
@@ -132,8 +149,11 @@ class NativeDownloads(QObject):
             self._option(name, value)
         elif name == "clear":
             qt.clear_finished()
-        elif name in ("open", "reveal", "look", "copy", "pause", "cancel", "remove"):
-            item = next((i for i in qt.items if _row_id(i) == event.get("id")), None)
+        elif name == "search" and isinstance(value, str):
+            qt.search.setText(value)
+            qt.show_past()  # (now, not after the Qt field's pause: this is the window you're typing in)
+        elif name in ("open", "reveal", "look", "copy", "pause", "cancel", "remove", "open_page", "again", "always"):
+            item = next((i for i in [*qt.items, *qt.past] if _row_id(i) == event.get("id")), None)
             if item is not None:
                 self._item(item, name)
         elif name != "focus":
@@ -170,10 +190,21 @@ class NativeDownloads(QObject):
             item.toggle_pause()
         elif name == "cancel":
             item.cancel()
+        elif name == "open_page":
+            page = getattr(item, "page_url", "") or getattr(item, "url", "")
+            if page.startswith(("http://", "https://")):
+                self.browser.open_url(page)
+        elif name == "again" and again_url(item):
+            self.qt.download_again(item)
+        elif name == "always" and always_host(item):
+            self.qt.always_here(item)
         elif name == "remove" and item.state != "running":
-            row = next((r for r in self.qt.findChildren(DownloadRow) if r.item is item), None)
-            if row is not None:
-                self.qt._remove(row)
+            if isinstance(item, PastDownload):
+                self.qt.forget_past(item)
+            else:
+                row = next((r for r in self.qt.findChildren(DownloadRow) if r.item is item), None)
+                if row is not None:
+                    self.qt._remove(row)
 
 
 def chooser(browser):

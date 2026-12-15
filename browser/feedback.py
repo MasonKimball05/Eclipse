@@ -37,7 +37,8 @@ def version() -> str:
             return f"{info.get('CFBundleShortVersionString', '?')} (build {info.get('CFBundleVersion', '?')})"
         except (OSError, plistlib.InvalidFileException):
             pass
-    return "from source"
+    from .self_update import installed_build
+    return installed_build() or "from source"
 
 
 def _tail(path: Path, lines=LOG_LINES) -> str:

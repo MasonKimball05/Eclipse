@@ -1,0 +1,134 @@
+# The page you're on: back and forward (and their menus), reloading, zoom, Find, copying its address, Reader View
+# and the developer tools.
+# (A part of MainWindow, kept in a file of its own: window.py's MainWindow takes it in. Its methods use the
+# window's own attributes as if they were written there.)
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtWebEngineCore import QWebEnginePage
+from PyQt6.QtWebEngineWidgets import QWebEngineView
+
+from . import clean_links
+from .devmode import is_dev_url
+from .models import display_host
+from .zoom import remember_zoom, step_zoom, zoom_for, zoom_key
+
+HISTORY_MENU = 15  # (pages in the back and forward buttons' menus)
+
+
+class CurrentPage:
+    def _current_view(self) -> QWebEngineView | None:
+        """The current tab's web page (None for notes and empty tabs)."""
+        view = self.current_tab.view if self.current_tab else None
+        return view if isinstance(view, QWebEngineView) else None
+
+    def focus_current(self):
+        if self.current_tab is not None and self.current_tab.view is not None:
+            self.current_tab.view.setFocus()
+
+    def go_back(self):
+        if view := self._current_view():
+            view.back()
+
+    def go_forward(self):
+        if view := self._current_view():
+            view.forward()
+
+    def fill_history_menu(self, menu, forward=False):
+        """The pages back (or forward) from this one, nearest first, for the back and forward buttons' menus (held
+        down, or right-clicked): pick one to jump straight there."""
+        menu.clear()
+        view = self._current_view()
+        history = view.history() if view is not None else None
+        items = (history.forwardItems(HISTORY_MENU) if forward else list(reversed(history.backItems(HISTORY_MENU)))) \
+            if history is not None else []
+        for item in items:
+            url = item.url().toString()
+            title = item.title() or display_host(url) or url
+            action = menu.addAction(title if len(title) <= 60 else title[:59] + "…")
+            action.setToolTip(url)
+            action.triggered.connect(lambda _=False, it=item: history.goToItem(it))
+        if not items:
+            menu.addAction("Nothing further " + ("forward" if forward else "back")).setEnabled(False)
+
+    def reload(self):
+        if view := self._current_view():
+            view.reload()
+
+    def hard_reload(self):
+        if view := self._current_view():
+            view.page().triggerAction(QWebEnginePage.WebAction.ReloadAndBypassCache)
+
+    def zoom(self, direction, view=None):
+        """⌘+ / ⌘- / ⌘0. The level is remembered for the site, so it opens that way from now on."""
+        view = view if isinstance(view, QWebEngineView) else self._current_view()
+        if not view:
+            return
+        factor = step_zoom(view.zoomFactor(), direction)
+        if factor is None:
+            return
+        view.setZoomFactor(factor)
+        remember_zoom(self.store.settings, view.url(), factor)
+        view.zoom_site = zoom_key(view.url())
+        self.store.schedule_save()
+        if view is not self._current_view():
+            return  # (a Little window's page: said in this window, it was said behind it, about a page not here)
+        self.sidebar.update_zoom()
+        site = zoom_key(view.url())
+        self.toast(f"Zoom {round(factor * 100)}%" + (f" for {site.split(':')[0]}" if site else ""))
+
+    def _apply_site_zoom(self, view):
+        """A page arrived at a (new) site: use that site's remembered zoom."""
+        if view.page().profile().isOffTheRecord():
+            return  # (a private window keeps its zoom as you set it, and remembers none: PrivateWindow.zoom)
+        site = zoom_key(view.url())
+        target = zoom_for(self.store.settings, view.url())
+        if abs(view.zoomFactor() - target) > 0.001:  # Qt keeps a view's zoom across sites; we don't
+            view.setZoomFactor(target)
+        view.zoom_site = site
+        if view is self._current_view():
+            self.sidebar.update_zoom()
+
+    def copy_url(self, tab=None):
+        tab = tab or self.current_tab
+        if tab and tab.url:
+            QGuiApplication.clipboard().setText(clean_links.for_copy(tab.url, self.store.settings))
+            self.toast("Copied URL to clipboard")
+
+    def open_find(self):
+        if self._current_view():
+            self.content.find_bar.open()
+
+    def find_in_page(self, text, backward=False):
+        if view := self._current_view():
+            flags = QWebEnginePage.FindFlag.FindBackward if backward else QWebEnginePage.FindFlag(0)
+            view.page().findText(text, flags)
+
+    def toggle_reader(self):
+        if self.reader.isVisible():
+            self.reader.close_reader()
+            return
+        view = self._current_view()
+        if view is None:
+            return
+        self.reader.open_for(self.current_tab, view)
+
+    def toggle_dev_console(self):
+        view = self._current_view()
+        if view is None or not is_dev_url(view.url().toString()):
+            self.toast("The console drawer is for pages you're building (localhost, .test, files). "
+                       "Use Developer Tools (⌥⌘I) here.")
+            return
+        self.devmode.toggle_drawer()
+
+    def open_devtools(self):
+        view = self._current_view()
+        if not view:
+            return
+        dev = QWebEngineView()
+        dev.setPage(QWebEnginePage(self.profile, dev))
+        dev.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dev.setWindowTitle(f"Developer Tools — {self.current_tab.label}")
+        dev.resize(1000, 650)
+        view.page().setDevToolsPage(dev.page())
+        self._track(dev).show()

@@ -1640,8 +1640,7 @@ def test_a_download_pauses_and_resumes(window, tmp_path, monkeypatch):
     import threading
     import time as clock
     from PyQt6.QtCore import QUrl
-    from browser import window as window_module
-    monkeypatch.setattr(window_module, "ytdlp_settings", lambda store: {"folder": str(tmp_path)})  # (not ~/Downloads)
+    window.store.settings["ytdlp"] = {"folder": str(tmp_path)}  # (not ~/Downloads)
     monkeypatch.setattr(window, "_download_finished", lambda item, download: None)  # (no Claude renaming it)
     size = 64 * 1024
 
@@ -2343,7 +2342,7 @@ def test_a_downloads_icon_flies_to_the_downloads_button(window, site, monkeypatc
 
 def test_the_back_and_forward_buttons_list_the_pages_to_jump_to(window, site):
     from PyQt6.QtWidgets import QToolButton
-    from browser.window import HISTORY_MENU
+    from browser.window_current_page import HISTORY_MENU
     tab = open_page(window, site + "/index.html")
     for page in ("article.html", "music.html", "index.html?third"):
         tab.view.load(QUrl(f"{site}/{page}"))
@@ -2801,6 +2800,8 @@ def test_settings_open_natively_and_drive_their_qt_pages(window, monkeypatch):
     if not native.available():
         pytest.skip("the native pages aren't built (python tools/build_native.py)")
     shots = os.environ.get("NATIVE_SHOTS")
+    window.store.settings["download_rules"] = [  # (a rule's row: its menu, text, folder button and Remove, natively)
+        {"when": "site", "value": "github.com", "folder": os.path.expanduser("~/Code")}]
     window.open_settings("tabs")
     settings = window._settings
     assert isinstance(settings, settings_native.NativeSettings) and settings.isVisible()
@@ -2837,6 +2838,9 @@ def test_settings_open_natively_and_drive_their_qt_pages(window, monkeypatch):
     assert rows("tabs")["Peek"]["control"]["checked"] == (not was)  # (read again, and sent over)
     settings._act("toggle", {"id": rows("tabs")["Peek"]["control"]["id"], "value": was})
 
+    rule = json.dumps(pages["downloads"])
+    assert all(f'"{text}"' in rule for text in ("Files from", "github.com", "Code", "Remove", "go to")), rule[:2000]
+    assert '"picture"' not in rule  # (every part of it a real control: none drawn as a picture)
     engine = rows("general")["Search engine"]["control"]  # a menu
     assert engine["type"] == "menu" and "DuckDuckGo" in engine["options"]
     settings._act("choose", {"id": engine["id"], "value": engine["options"].index("DuckDuckGo")})
@@ -2956,6 +2960,35 @@ def test_the_library_and_downloads_open_natively(window, site, monkeypatch):
     item.changed.emit()
     view._act("remove", {"id": shown[0]["id"]})  # finished, then taken off the list (by its row)
     assert view.page.state()["items"] == [] and item not in view.qt.items
+    # Downloads from before, under Earlier: searched, their page opened, downloaded again, forgotten
+    folder = window.download_history.path.parent
+    for name in ("Lease Agreement.pdf", "beach.jpg"):
+        (folder / name).write_bytes(b"x")
+        window.download_history.record(str(folder / name), f"{site}/{name}", f"{site}/index.html")
+    assert wait_until(lambda: [p["title"] for p in view.page.state()["past"]] == ["beach.jpg", "Lease Agreement.pdf"], 3)
+    view._act("search", {"value": "lease"})
+    past = view.page.state()["past"]
+    assert [p["title"] for p in past] == ["Lease Agreement.pdf"] and view.page.state()["query"] == "lease"
+    assert past[0]["from_page"] and past[0]["can_again"] and past[0]["symbol"] == "doc.text" and past[0]["path"]
+    assert past[0]["always"] == "127.0.0.1"  # (Always Save Files from 127.0.0.1 Here)
+    rules_before = list(window.store.settings.get("download_rules", []))
+    view._act("always", {"id": past[0]["id"]})
+    assert window.store.settings["download_rules"][0] == {"when": "site", "value": "127.0.0.1", "folder": str(folder)}
+    window.store.settings["download_rules"] = rules_before
+    opened, again = [], []
+    monkeypatch.setattr(window, "open_url", lambda url, *a, **k: opened.append(url))
+    monkeypatch.setattr(window, "download_again", lambda url, page="", video=False: again.append(url))
+    view._act("open_page", {"id": past[0]["id"]})
+    view._act("again", {"id": past[0]["id"]})
+    assert opened == [f"{site}/index.html"] and again == [f"{site}/Lease Agreement.pdf"]
+    view._act("remove", {"id": past[0]["id"]})  # (forgotten: the file stays)
+    assert view.page.state()["past"] == [] and (folder / "Lease Agreement.pdf").is_file()
+    view._act("search", {"value": ""})
+    assert [p["title"] for p in view.page.state()["past"]] == ["beach.jpg"]
+    if shots:
+        pause(0.5)
+        subprocess.run(["screencapture", "-x", "-o", "-l", str(view.page.window_number()),
+                        f"{shots}/downloads-earlier.png"])
     assert view.page.key("w") and wait_until(lambda: not view.isVisible(), 3)
 
 

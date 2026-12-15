@@ -134,8 +134,19 @@ def this_version() -> str:
         except (OSError, plistlib.InvalidFileException):
             info = {}
         return f"{brand.NAME} {info.get('CFBundleShortVersionString', '?')} (build {info.get('CFBundleVersion', '?')})"
+    if (installed := installed_build()) is not None:
+        return installed
     code, out = _git("log", "-1", "--format=%h (%cd)", "--date=format:%b %-d", timeout=5)
     return f"From source, commit {out}" if code == 0 and out else "From source"
+
+
+def installed_build() -> str | None:
+    """Which build a copy from the Windows installer is ("Eclipse for Windows, build 412 (1a2b3c4)"); None
+    otherwise. (tools/release_windows.py writes it.)"""
+    try:
+        return (REPO / "BUILD").read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
 
 
 def relaunch_command() -> list[str]:
@@ -144,6 +155,9 @@ def relaunch_command() -> list[str]:
     bundle = next((p for p in exe.parents if p.suffix == ".app"), None)
     if bundle is not None:
         return ["/usr/bin/open", "-n", str(bundle)]
+    from .windows_system import installed_exe
+    if (installed := installed_exe()) is not None:
+        return [str(installed)]  # (it runs main.py itself)
     return [sys.executable, str(REPO / "main.py")]
 
 

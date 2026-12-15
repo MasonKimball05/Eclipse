@@ -162,8 +162,24 @@ def test_questions_waiting_their_turn_are_all_asked_and_qts_box_is_one_at_a_time
     monkeypatch.setattr(prompts, "_where", lambda parent: None)
     inner = []
 
-    def box(*args):
+    def box(self):
         inner.append(prompts.confirm_now(None, "Download", "Another file?"))
+        labels.append([b.text() for b in self.buttons()])
         return QMessageBox.StandardButton.Save
-    monkeypatch.setattr(QMessageBox, "question", box)
-    assert prompts.confirm_now(None, "Download", "A file?") is True and inner == [False]
+    labels = []
+    monkeypatch.setattr(QMessageBox, "exec", box)
+    assert prompts.confirm_now(None, "Download", "A file?", action="Show My Copy", cancel="Download Again") is True
+    assert inner == [False] and sorted(labels[0]) == ["Download Again", "Show My Copy"]  # (its own words, not Save)
+
+
+def test_a_question_names_the_button_esc_presses(monkeypatch):
+    """Esc presses a sheet's button titled Cancel by itself: one with other words ("Download Again") is named."""
+    from browser import native, prompts
+    asked = []
+    monkeypatch.setattr(native, "available", lambda: True)
+    monkeypatch.setattr(prompts, "_where", lambda parent: {"sheet_view": 1})
+    monkeypatch.setattr(prompts, "_dark", lambda parent: {})
+    monkeypatch.setattr(native, "ask", lambda spec: asked.append(spec) or 1)
+    assert prompts.confirm_now(object(), "Already Downloaded", "?", action="Show My Copy",
+                               cancel="Download Again") is False
+    assert asked[0]["buttons"] == ["Show My Copy", "Download Again"] and asked[0]["escape"] == 1

@@ -379,6 +379,7 @@ class LibraryWindow(FadesIn, QWidget):
         def clear_history():
             self.store.history = []
             self.browser.page_index.clear()  # what you read goes with where you went
+            self.browser.download_history.clear()  # (and what you downloaded: the files stay)
             self.browser.emit("history_cleared")
             done()
 
@@ -386,7 +387,8 @@ class LibraryWindow(FadesIn, QWidget):
             self.store.archive = []
             done()
         if self.section == "history":
-            prompts.confirm(self, "Clear History", f"Delete all {len(self.store.history):,} history entries?",
+            prompts.confirm(self, "Clear History", f"Delete all {len(self.store.history):,} history entries, and "
+                            "the list of what you've downloaded? The files themselves are kept.",
                             clear_history, action="Clear History", destructive=True)
         elif self.section == "archive":
             prompts.confirm(self, "Empty Archive", f"Delete all {len(self.store.archive):,} archived tabs?",

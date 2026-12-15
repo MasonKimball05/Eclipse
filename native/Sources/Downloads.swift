@@ -1,6 +1,7 @@
 // Downloads, natively: a link to save with yt-dlp (what it found, and how to save it), then the downloads with
-// their progress. A finished one opens with a double-click, shows in Quick Look with the space bar, and drags out
-// into Finder or any app. What it shows comes from browser/downloads_native.py; what's done goes back there.
+// their progress, and under Earlier the ones from before (browser/download_library.py), found with the search
+// field. A finished one opens with a double-click, shows in Quick Look with the space bar, and drags out into Finder
+// or any app. What it shows comes from browser/downloads_native.py; what's done goes back there.
 
 import AppKit
 import SwiftUI
@@ -10,8 +11,10 @@ struct DownloadsView: View {
     @ObservedObject var model: PageModel
     @State private var link = ""
     @State private var selection: Int?
+    @State private var query = ""
 
     var items: [JSON] { model.state["items"] as? [JSON] ?? [] }
+    var past: [JSON] { model.state["past"] as? [JSON] ?? [] }
     var options: JSON? { model.state["options"] as? JSON }
 
     var body: some View {
@@ -33,11 +36,13 @@ struct DownloadsView: View {
             }
             .padding(16)
             Divider()
-            if items.isEmpty {
+            if items.isEmpty && past.isEmpty {
                 VStack(spacing: 8) {
-                    Image(systemName: "arrow.down.circle").font(.system(size: 40, weight: .light)).foregroundStyle(.tertiary)
-                    Text("No downloads yet").font(.headline)
-                    Text("Files you download appear here. Paste a video link above to save it with yt-dlp.")
+                    Image(systemName: query.isEmpty ? "arrow.down.circle" : "magnifyingglass")
+                        .font(.system(size: 40, weight: .light)).foregroundStyle(.tertiary)
+                    Text(query.isEmpty ? "No downloads yet" : "No downloads match").font(.headline)
+                    Text(query.isEmpty ? "Files you download appear here. Paste a video link above to save it with yt-dlp."
+                                       : "Searched by name, site and the page it came from.")
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 .padding(32)
@@ -47,6 +52,20 @@ struct DownloadsView: View {
                     ForEach(items, id: \.self.itemId) { item in
                         DownloadRowView(item: item).tag(item.itemId)
                             .contextMenu { menu(for: item) }
+                    }
+                    if !past.isEmpty {
+                        Section {
+                            ForEach(past, id: \.self.itemId) { item in
+                                DownloadRowView(item: item).tag(item.itemId)
+                                    .contextMenu { menu(for: item) }
+                            }
+                        } header: {
+                            if !items.isEmpty { Text("Earlier") }
+                        } footer: {
+                            if !model.string("more").isEmpty {
+                                Text(model.string("more")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: false))
@@ -64,7 +83,9 @@ struct DownloadsView: View {
                     .help("Download settings: folder, file names, default formats")
             }
         }
-        .onAppear { link = model.string("url") }
+        .searchable(text: $query, placement: .toolbar, prompt: "Search downloads")
+        .onChange(of: query) { model.act("search", ["value": $0]) }
+        .onAppear { link = model.string("url"); query = model.string("query") }
         .onChange(of: model.string("url")) { link = $0 }
     }
 
@@ -82,7 +103,14 @@ struct DownloadsView: View {
                 Button(item.flag("paused") ? "Resume" : "Pause") { model.act("pause", ["id": id]) }
             }
             Button("Cancel") { model.act("cancel", ["id": id]) }
-        } else {
+        }
+        if item.flag("from_page") { Button("Open the Page It Came From") { model.act("open_page", ["id": id]) } }
+        if item.flag("can_again") { Button("Download Again") { model.act("again", ["id": id]) } }
+        if !item.str("always").isEmpty {
+            Button("Always Save Files from \(item.str("always")) Here") { model.act("always", ["id": id]) }
+        }
+        if item.str("state") != "running" {
+            if item.flag("from_page") || item.flag("can_again") || !item.str("always").isEmpty { Divider() }
             Button("Remove from List") { model.act("remove", ["id": id]) }
         }
     }

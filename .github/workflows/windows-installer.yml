@@ -1,0 +1,54 @@
+# Eclipse's Windows installer (tools/release_windows.py), built on GitHub's Windows machine after every push to
+# main: Eclipse with its own Python and Qt, then Inno Setup's installer for it. It's installed as people would
+# (for everyone, in Program Files), the installed copy is opened and loads a page, and it's uninstalled again.
+# The installer is kept for two weeks: download it from the run's page (Artifacts → Eclipse-Setup).
+#
+# release-check: no  (not yet one of the checks a release waits for: tools/release.py's ci_workflows)
+name: Windows installer
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install Eclipse's requirements
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Visual Studio's C compiler (for Eclipse.exe)
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Build Eclipse and its installer
+        run: python tools/release_windows.py
+      - name: Install it, as people do
+        run: |
+          $done = Start-Process -Wait -PassThru -FilePath dist\Eclipse-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=dist\install.log'
+          if ($done.ExitCode -ne 0) { Get-Content dist\install.log -Tail 40; throw "The installer failed ($($done.ExitCode))" }
+      - name: The installed Eclipse opens and loads a page
+        run: python tools/release_windows.py --check-installed "$env:ProgramFiles\Eclipse"
+      - name: It uninstalls
+        run: |
+          $done = Start-Process -Wait -PassThru -FilePath "$env:ProgramFiles\Eclipse\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          Start-Sleep -Seconds 3
+          if (Test-Path "$env:ProgramFiles\Eclipse\Eclipse.exe") { throw "Eclipse.exe is still there after uninstalling" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Eclipse-Setup
+          path: |
+            dist/Eclipse-Setup.exe
+            dist/install.log
+          retention-days: 14
+          if-no-files-found: ignore

@@ -43,7 +43,7 @@ final class AlertSheet {
             if response == .abort || response == .cancel {
                 // (put away by ⌘W: its Cancel, not "couldn't be shown", which asked again in Qt's box)
                 let labels = sheet.alert.buttons.map(\.title)
-                answer = labels.firstIndex(of: "Cancel") ?? max(labels.count - 1, 0)
+                answer = (spec["escape"] as? NSNumber)?.intValue ?? labels.firstIndex(of: "Cancel") ?? max(labels.count - 1, 0)
             }
             alerts[-1] = nil
             NSApp.stopModal()
@@ -76,6 +76,10 @@ final class AlertSheet {
         for label in labels { alert.addButton(withTitle: label) }
         if let destructive = (spec["destructive"] as? NSNumber)?.intValue, alert.buttons.indices.contains(destructive) {
             alert.buttons[destructive].hasDestructiveAction = true
+        }
+        // (Esc presses a button titled Cancel by itself; one with other words, "Download Again", is named here)
+        if let escape = (spec["escape"] as? NSNumber)?.intValue, alert.buttons.indices.contains(escape) {
+            alert.buttons[escape].keyEquivalent = "\u{1b}"
         }
         if let wanted = spec["field"] as? [String: Any] {
             let field = wanted["secret"] as? Bool == true ? NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))

@@ -7,14 +7,13 @@ import time
 from collections import OrderedDict
 
 from PyQt6 import sip
-from PyQt6.QtCore import QByteArray, QEvent, QPoint, QRect, QSize, Qt, QTimer, QUrl
+from PyQt6.QtCore import QByteArray, QEvent, QRect, Qt, QTimer, QUrl
 from PyQt6.QtGui import QAction, QColor, QCursor, QDesktopServices, QGuiApplication, QIcon
 from PyQt6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEngineNewWindowRequest, QWebEnginePage,
                                    QWebEngineSettings)
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QInputDialog, QMainWindow, QSplitter, QWidget
 
-import qtawesome as qta
 
 from . import (brand, clean_links, dark_pages, macos, memory, motion, prompts, shortcuts, native, sidebar_native,
                spelling, storage)
@@ -22,7 +21,7 @@ from .adblock import AdBlocker
 from .command_bar import CUSTOM_SETTING, CommandBar, use_custom_sites
 from .content import ContentFrame
 from .downloads import (BrowserDownload, DownloadsWindow, edit_settings as edit_download_settings, mark_downloaded,
-                        risky as downloads_risky, ytdlp_settings)
+                        risky as downloads_risky)
 from .library import LibraryWindow
 from .air_traffic import route
 from .little import LittleWindow
@@ -43,12 +42,14 @@ from .traffic_lights import TrafficLights
 from .space_slide import slide_region
 from .tab_preview import ASPECT, TabPreview
 from .tab_switcher import TabSwitcher
-from .zoom import remember_zoom, step_zoom, zoom_for, zoom_key
-from . import page_keys
+from . import download_library, page_keys
 # (MainWindow, in parts: each a file of its own)
 from .window_backup import Backups
+from .window_current_page import CurrentPage
 from .window_fullscreen import FullScreen
+from .window_layout import COMPACT_SETTING, MIN_SIZE, Layout
 from .window_menus import Menus
+from .window_organize import TabOrganizing
 from .window_page_actions import PageActions
 from .window_site import SiteControls
 from .window_sleep import TabSleep
@@ -58,11 +59,10 @@ from .passwords import Passwords
 from .permissions import PermissionManager
 from .peek import PeekOverlay
 from .split import MAX_PANES
-from .models import FAVORITES, PINNED, TODAY, Folder, Tab, display_host, node_path, walk_folders, walk_tabs
+from .models import FAVORITES, PINNED, TODAY, Folder, Tab, display_host, node_path, walk_tabs
 from .settings import SettingsWindow
-from .sidebar import COMPACT_WIDTH, FOLDER_COLORS, FOLDER_ICONS, Sidebar
-from .icons import space_icon
-from .theme import PALETTE, PlainMenu, ThemedBackground, stylesheet, theme_for_space
+from .sidebar import COMPACT_WIDTH, Sidebar
+from .theme import PALETTE, PlainMenu, ThemedBackground, theme_for_space
 from .webview import DEFAULT_PROFILE, WebPage, WebView, build_profile, open_in
 
 MAC = sys.platform == "darwin"
@@ -85,15 +85,11 @@ PAGE_ITEMS = {"Print…", "Save as PDF…", "Save Page As…", "Share…", "Copy
 MINI_PLAYER_ITEMS = ("Play / Pause", f"Skip Back {SKIP} Seconds", f"Skip Ahead {SKIP} Seconds", "Next Video",
                      "Back to Video's Tab", "Close Mini Player")
 RECENT_PAGES = 12  # (at the bottom of the History menu)
-HISTORY_MENU = 15  # (pages in the back and forward buttons' menus)
 THUMBNAILS = memory.kept(40, 20)  # (small pictures of pages, for previews and ⌃Tab)
 DARK_PAGE_BLANK = "#1b1b1e"  # (theme.py's page-area color on a dark Space)
 KEEP_RUNNING = "keep_running"  # (closing the window leaves Eclipse open, on a Mac)
 AUTOPLAY_SETTING = "media_waits_for_click"  # (Settings → Privacy: videos don't play until you click)
-SIDEBAR_WIDTH = 250  # default; drag the sidebar's edge to change it
-MIN_SIZE = (640, 420)  # the window's smallest (wider while panels are open beside the page: _fit_minimum)
 PAGE_MIN = 320  # the page's narrowest
-COMPACT_SETTING = "sidebar_compact"  # (collapsed to its icons: Sidebar.set_compact)
 SIDEBAR_GAP = 12     # between the sidebar's contents and the page: all of it is the resize edge
 
 
@@ -133,7 +129,8 @@ def page_address(view) -> str:
         url = view.page().requestedUrl()
     return url.toString()
 
-class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, SpaceEditing, Menus, QMainWindow):
+class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, PageActions, TabSleep, Backups,
+                 SpaceEditing, Menus, QMainWindow):
     PAGE_MIN = PAGE_MIN  # (for features laying things out beside the page: the web panel)
 
     def __init__(self, store, profile):
@@ -172,6 +169,10 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         self.page_index = PageIndex(self)  # the text of pages you've read, searchable from ⌘T
         use_custom_sites(store.settings.get(CUSTOM_SETTING, []))  # your own search shortcuts
         self._downloads: DownloadsWindow | None = None
+        # What you've downloaded, remembered and searchable, and where it goes (download_library.py)
+        self.download_history = download_library.DownloadHistory(parent=self)
+        self.download_history.hashed.connect(lambda entry_id: download_library.offer_twin(self, entry_id))
+        self._downloading_again: dict[str, str] = {}  # (address → the page it first came from: Download Again)
         self._native_downloads = None  # (the same list, drawn natively: downloads_native.py)
         self._settings: SettingsWindow | None = None
         self._library: LibraryWindow | None = None
@@ -297,7 +298,6 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         # Watch for Shift anywhere (including inside web pages) for link previews
         QApplication.instance().installEventFilter(self)
 
-
     # --- Features (features.py) -------------------------------------------------------------
 
     def feature(self, name):
@@ -324,128 +324,7 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
                 return answer
         return None
 
-    # --- Theme & layout ----------------------------------------------------------------
-
-    def apply_theme(self):
-        self.theme = theme_for_space(self.store.active_space)
-        self.theme_space_id = self.store.active_space_id  # (which Space it was made for: sidebar_native.py)
-        self.setStyleSheet(stylesheet(self.theme))
-        body = getattr(getattr(self, "sidebar", None), "native", None)
-        if body is not None:
-            body.window_themed()  # (the colors the Spaces' scroll was showing over it: the window's own now)
-        if getattr(self, "features", None) is not None:
-            self.emit("theme_changed")
-        self.centralWidget().update()
-        self.sidebar.rebuild()
-        if self._downloads is not None:
-            self._downloads.apply_theme()
-        if self._native_downloads is not None:
-            self._native_downloads.apply_theme()
-        for panel in (self._settings, self._library):
-            if panel is not None:
-                panel.apply_theme()
-        native.retheme(self, self.theme)  # (the forms and pages open over it too)
-        for corner in self.content.corners:
-            corner.update()
-        if self.content.blank:
-            self.content.empty.refresh()  # (the start view, in the new Space's colors and name)
-
-    def _schedule_rebuild(self):
-        # Many store changes can land in one event loop pass; rebuild the sidebar once
-        if not self._rebuild_pending:
-            self._rebuild_pending = True
-            QTimer.singleShot(0, self._rebuild_now)
-
-    def _rebuild_now(self):
-        self._rebuild_pending = False
-        self.sidebar.rebuild()
-
-    # --- Which side the sidebar is on ----------------------------------------------------------------
-
-    @property
-    def sidebar_on_right(self) -> bool:
-        return self.store.settings.get("sidebar_side") == "right"
-
-    @property
-    def _sidebar_index(self) -> int:
-        return 1 if self.sidebar_on_right else 0
-
-    @property
-    def _content_index(self) -> int:
-        return 1 - self._sidebar_index
-
-    def _dress_handle(self):
-        # (a new handle object after the sidebar moves sides or docks again)
-        self.splitter.handle(1).setCursor(Qt.CursorShape.SplitHCursor)
-        self.splitter.handle(1).setToolTip("Drag to resize the sidebar · double-click to reset")
-
-    def _set_sidebar_size(self, width):
-        rest = max(self.splitter.width() - width, 1000)
-        self.splitter.setSizes([rest, width] if self.sidebar_on_right else [width, rest])
-
-    def set_sidebar_side(self, side):
-        """"left" or "right", like Arc's Sidebar Position."""
-        if side == ("right" if self.sidebar_on_right else "left"):
-            return
-        self.spread_sidebar.fold(animate=False)
-        if self.floating_sidebar.active:
-            self.sidebar.hide()
-            self._dock_sidebar()
-        self.store.settings["sidebar_side"] = side
-        self.store.schedule_save()
-        width = COMPACT_WIDTH if self.sidebar.compact else self.store.settings.get("sidebar_width", SIDEBAR_WIDTH)
-
-        def change():
-            self.splitter.insertWidget(self._sidebar_index, self.sidebar)
-            self.splitter.setStretchFactor(self._sidebar_index, 0)
-            self.splitter.setStretchFactor(self._content_index, 1)
-            self._set_sidebar_size(width)
-            self._dress_handle()
-            self._update_content_margins()
-            self.sidebar.align_with_traffic_lights()
-            self.emit("sidebar_side_changed")  # (the web panel goes to the far side of the page with it)
-        motion.crossfade(self.centralWidget(), self.splitter, change)
-
-    def _sidebar_margins(self):
-        """The sidebar's padding: none on the page's side when it's docked (the gap there is the resize
-        edge); floating over the page, a little on both sides inside its panel."""
-        floating = self.sidebar.property("floating") is True
-        inner, outer = (4, 10) if floating else (0, 10)
-        left, right = (inner, outer) if self.sidebar_on_right else (outer, inner)
-        top = self.sidebar.layout().contentsMargins().top()  # (set to line up with the traffic lights: kept)
-        self.sidebar.layout().setContentsMargins(left, top, right, 10)
-
-    def _update_content_margins(self):
-        self._sidebar_margins()
-        if self._fullscreen:
-            self.content_layout.setContentsMargins(0, 0, 0, 0)
-        elif not self.sidebar.isHidden() and self.sidebar_on_right:
-            self.content_layout.setContentsMargins(8, 8, 0, 8)
-        elif not self.sidebar.isHidden():  # (not isVisible(): before the window first shows, nothing is)
-            self.content_layout.setContentsMargins(0, 8, 8, 8)
-        else:  # (the traffic lights go with the sidebar: the page has all of the window)
-            self.content_layout.setContentsMargins(8, 8, 8, 8)
-        self.place_traffic_lights()
-        if getattr(self, "sidebar_edge", None) is not None:
-            QTimer.singleShot(0, self.sidebar_edge.place)
-
-    def place_traffic_lights(self):
-        """Arc's traffic lights: in the sidebar (moved over to it when it's on the right), hidden with it.
-        The hidden sidebar brings them out with it when it slides out (see floating_sidebar.py)."""
-        if not MAC or not self.isVisible():
-            return  # (before it's shown: asking for the native window then would make it too soon)
-        if self._fullscreen or self.isFullScreen():  # (full screen: where macOS puts them, in its menu bar)
-            self.traffic_lights.place(True, 0, 0)
-            return
-        if self.floating_sidebar.active:
-            return
-        if self.sidebar.isHidden():
-            self.traffic_lights.place(False)
-        elif self.sidebar_on_right:
-            self.traffic_lights.place(True, self.sidebar.mapTo(self, QPoint(0, 0)).x(), 0)
-            QTimer.singleShot(0, self.sidebar.align_with_traffic_lights)  # (its buttons sit after them now)
-        else:
-            self.traffic_lights.place(True)
+    # --- The window's own events (its theme and layout: window_layout.py) ------------------------------
 
     def _save_failed(self, error):
         now = time.monotonic()
@@ -455,48 +334,6 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
 
     def _update_shield(self):
         self.sidebar.update_shield()  # (a method, not a lambda holding the window: see permissions.PermissionPrompt)
-
-    def _fit_minimum(self):
-        """At least MIN_SIZE wide, or wider while panels are open beside the page (the web panel, Ask About This
-        Page): room for each at its narrowest and the page at PAGE_MIN, so opening one in a small window widens
-        the window rather than crushing the page (or pushing the panels off its edge)."""
-        if sip.isdeleted(self) or self._fullscreen or self.isFullScreen():
-            return
-        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)  # (laid out as it is now, not before)
-        width = max(MIN_SIZE[0], self.centralWidget().minimumSizeHint().width())
-        if (screen := self.screen()) is not None:  # (never wider than the screen: past its edge is worse than tight)
-            width = min(width, screen.availableGeometry().width())
-        if width != self.minimumWidth():
-            self.setMinimumWidth(width)
-
-    def reset_sidebar_width(self):
-        self._set_sidebar_size(SIDEBAR_WIDTH)
-        self._on_splitter_moved()
-
-    def toggle_compact_sidebar(self):
-        """Collapse the sidebar to a strip of its tabs' icons, or back (Zen's collapsed sidebar). ⌥⌘S."""
-        self.spread_sidebar.fold(animate=False)  # (spread out over the page: the strip it's from)
-        on = not self.sidebar.compact
-        self.store.settings[COMPACT_SETTING] = on
-        self.store.schedule_save()
-        if self.sidebar.isHidden() and not self.floating_sidebar.active:
-            self.toggle_sidebar()  # (hidden: it comes back, in the way asked for)
-
-        def change():
-            self.sidebar.set_compact(on)
-            self._set_sidebar_size(COMPACT_WIDTH if on else self.store.settings.get("sidebar_width", SIDEBAR_WIDTH))
-            self._update_content_margins()
-            if self.floating_sidebar.active:  # (the hidden one, out over the page: at its new width)
-                self.floating_sidebar.place()
-        motion.crossfade(self.centralWidget(), self.splitter, change)
-
-    def _on_splitter_moved(self, *_):
-        if self.sidebar.compact or self.spread_sidebar.active:
-            return  # (collapsed, it's fixed at its icons' width: the width you chose is kept for when it's back)
-        self.store.settings["sidebar_width"] = self.splitter.sizes()[self._sidebar_index]
-        self.store.schedule_save()
-        if self.sidebar_on_right:
-            self.place_traffic_lights()  # (they're on the sidebar's left edge, which just moved)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -527,10 +364,6 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
             for ms in (0, 800):  # (the top row back beside the lights, or up top in full screen)
                 QTimer.singleShot(ms, self._align_sidebar_row)
             QTimer.singleShot(800, lambda: not sip.isdeleted(self) and self._float_if_empty())  # (out of full screen)
-
-    def _align_sidebar_row(self):
-        if not sip.isdeleted(self) and not self.floating_sidebar.active:
-            self.sidebar.align_with_traffic_lights()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1013,15 +846,38 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         if not self._download_allowed(download):
             download.cancel()
             return
-        # Same "Save to" folder as yt-dlp downloads (Download Settings), ~/Downloads by default
-        download.setDownloadDirectory(ytdlp_settings(self.store)["folder"])
+        private = self.private.is_private_download(download)  # noted now: the session forgets it when done
+        # (Download Again: the page it first came from, not the tab that's downloading it now)
+        again_from = self._downloading_again.pop(download.url().toString(), None)
+        if not download_library.go_ahead(self, download, private, again=again_from is not None):
+            download.cancel()  # (a copy you already have: shown instead)
+            return
+        # The Save-to folder (Download Settings, ~/Downloads at first), or one your rules pick
+        folder = download_library.place(self, download, private, page_url=again_from)
         download.accept()
         item = BrowserDownload(download)
-        item.private = self.private.is_private_download(download)  # noted now: the session forgets it when done
+        item.private = private
+        if again_from is not None:
+            item.page_url, item.page_title = again_from, ""
         self.downloads_window.add(item)
         download.isFinishedChanged.connect(lambda: self._download_finished(item, download))
         self.emit("download_started", item, download)  # (its icon flies to the Downloads button: download_arc.py)
-        self.toast(f"Downloading {download.downloadFileName()}…  (⌥⌘L shows downloads)")
+        self.toast(f"Downloading {download.downloadFileName()}" + (f" into “{folder}”" if folder else "")
+                   + "…  (⌥⌘L shows downloads)")
+
+    def download_again(self, url, page_url="", video=False):
+        """A file downloaded before, downloaded again (from the Downloads window): by the page you're on, or in a
+        new tab if there isn't one. Not asked whether you meant to; still checked as any download is, and sorted by
+        the page it first came from. A video goes back to yt-dlp, in the Downloads window."""
+        if video:
+            self.show_downloads(url)
+            return
+        self._downloading_again[url] = page_url
+        view = self._current_view()
+        if view is not None:
+            view.page().download(QUrl(url))
+        else:
+            self.open_url(url)
 
     def _download_allowed(self, download) -> bool:
         """Whether a page's download goes ahead. Not from a page that isn't in a tab or window (Browse for Me's and
@@ -1383,185 +1239,7 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
                 self.move_tab(tab, kind, at, folder)
                 last = tab
 
-    # --- Folders -----------------------------------------------------------------------------
-
-    def toggle_folder(self, folder):
-        """Open or close a folder: only its own list is redone (the whole sidebar, Favorites and Space buttons and
-        all, took long enough to cost the animation its first frames)."""
-        found = self.store.locate(folder)
-        if not found or found[1] is not self.store.active_space or self._rebuild_pending \
-                or getattr(self.sidebar, "drag_active", False):
-            self.store.set_folder_expanded(folder, not folder.expanded)
-            return
-        kind, space = found
-        folder.expanded = not folder.expanded
-        self.store.schedule_save()
-        self.sidebar.qt_rows()  # (made now, if a Space switch left them for later)
-        section = self.sidebar.pinned if kind == PINNED else self.sidebar.today
-        section.animate_changes = True
-        section.set_tabs(space.pinned if kind == PINNED else space.today, refresh=False)
-        self.sidebar.update_selection()
-
-    def new_folder(self, tab=None, space=None):
-        """A new folder in Pinned: of `space` (the one whose menu it was asked from), or the one you're in."""
-        def named(name):
-            if not name.strip():
-                return
-            folder = self.store.add_folder(space or self.store.active_space, name.strip())
-            if tab is not None and self.store.locate(tab):
-                self.move_tab(tab, PINNED, None, folder)
-        prompts.ask_text(self, "New Folder", "Folder name:", named, action="Create")
-
-    def rename_folder(self, folder):
-        prompts.ask_text(self, "Rename Folder", "Folder name:", lambda name: self._renamed_folder(folder, name),
-                         text=folder.name, action="Rename")
-
-    def _renamed_folder(self, folder, name):
-        if name.strip():
-            folder.name = name.strip()
-            if folder.live:
-                folder.live["named"] = True  # (a feed's own title mustn't put the old name back)
-            self.store._changed()
-
-    def ungroup_folder(self, folder):
-        """Its tabs kept, the folder itself gone: a Live Folder's setup (a token in the Keychain) with it."""
-        self.store.ungroup_folder(folder)
-        if folder.live:
-            self.emit("folder_deleted", folder)
-
-    def delete_folder(self, folder, asked=False):
-        tabs = list(walk_tabs(folder.children))
-        if tabs and not asked:
-            prompts.confirm(self, "Delete Folder", f"Delete “{folder.name}” and the {len(tabs)} tabs in it?",
-                            lambda: self.delete_folder(folder, asked=True) if self.store.locate(folder) else None,
-                            action="Delete", destructive=True)
-            return
-        for gone in [folder, *walk_folders(folder.children)]:  # (a Live Folder inside it goes too: its token with it)
-            self.emit("folder_deleted", gone)
-        current_inside = self.current_tab in tabs
-        for tab in tabs:
-            self.store.remove_from_split(tab)  # (else a split kept them, unseen, counted against its four)
-            self._remove_view(tab)
-        self.store.remove_tab(folder)
-        if current_inside:
-            self._activate_fallback()
-        else:
-            self._relayout_split()
-
-    def show_folder_menu(self, folder, pos):
-        if self.first("own_folder_menu", folder, pos):
-            return  # (a feature's folder, with a menu of its own: a Live Folder's sub-folder)
-        menu = self._menu()
-        self._act(menu, "ph.pencil-simple", "Rename…", lambda: self.rename_folder(folder))
-        self._act(menu, "ph.folder" if folder.expanded else "ph.folder-open",
-                  "Collapse" if folder.expanded else "Expand", lambda: self.toggle_folder(folder))
-        self._act(menu, "ph.folder-plus", "New Folder…", self.new_folder)
-        self._act(menu, "ph.list-bullets", "Copy Links", lambda: self.copy_links(walk_tabs(folder.children)))
-        if not folder.live:
-            self._act(menu, "ph.arrows-clockwise", "Reload Tabs", lambda: self.reload_tabs(walk_tabs(folder.children)))
-            # Its own color and symbol, to tell it apart at a glance (Zen's tab groups)
-            colors = self._submenu(menu, "ph.palette", "Color")
-            for name, hex_ in FOLDER_COLORS:
-                act = colors.addAction(qta.icon("ph.circle-fill", color=hex_), name,
-                                        lambda h=hex_: self.style_folder(folder, color=h))
-                act.setCheckable(True)
-                act.setChecked(folder.color == hex_)
-            colors.addSeparator()
-            colors.addAction("No Color", lambda: self.style_folder(folder, color=None))
-            icons = self._submenu(menu, "ph.smiley", "Icon")
-            tint = QColor(folder.color) if folder.color else self.theme.panel_text
-            for name, icon in FOLDER_ICONS:
-                act = icons.addAction(qta.icon(icon, color=tint), name, lambda i=icon: self.style_folder(folder, icon=i))
-                act.setCheckable(True)
-                act.setChecked(folder.icon == icon)
-            icons.addSeparator()
-            icons.addAction(qta.icon("ph.folder", color=tint), "Folder", lambda: self.style_folder(folder, icon=None))
-        self.emit("folder_menu", menu, folder)  # (a Live Folder's Refresh Now, Mark All as Seen…)
-        menu.addSeparator()
-        self._act(menu, "ph.folder-minus", "Ungroup (Keep Tabs)", lambda: self.ungroup_folder(folder))
-        self._act(menu, "ph.trash", "Delete Folder…", lambda: self.delete_folder(folder))
-        menu.exec(pos)
-
-    _UNSET = object()
-
-    def style_folder(self, folder, color=_UNSET, icon=_UNSET):
-        """A folder's own color (its icon's) and symbol; None for the usual."""
-        if color is not self._UNSET:
-            folder.color = color
-        if icon is not self._UNSET:
-            folder.icon = icon
-        self.store.schedule_save()
-        self.sidebar.refresh_folder(folder)
-
-    def toggle_pin(self, tab=None):
-        tab = tab or self.current_tab
-        loc = tab and self.store.locate(tab)
-        if not loc:
-            return
-        space = self.store.active_space
-        if loc[0] == FAVORITES:
-            # (not a pinned tab: taken for one, ⌃D put it in Today, its name and home page gone, archived in a day)
-            self.toast("Favorites stay put: remove it from Favorites to move it")
-            return
-        if loc[0] == TODAY:
-            self.store.move_tab(tab, PINNED, loc[1], len(loc[1].pinned))
-            self.toast("Pinned")
-            self.emit("tab_pinned", tab)
-        else:
-            self.store.move_tab(tab, TODAY, loc[1] or space, 0)
-            self.toast("Unpinned")
-
-    def toggle_favorite(self, tab=None):
-        tab = tab or self.current_tab
-        loc = tab and self.store.locate(tab)
-        if not loc:
-            return
-        if loc[0] == FAVORITES:
-            self.store.move_tab(tab, PINNED, self.store.active_space)
-        else:
-            self.store.move_tab(tab, FAVORITES)
-        self._profile_follows(tab)
-
-    def _profile_follows(self, tab):
-        """A tab moved somewhere with another profile (into Favorites, which use the default one, or out of them
-        into a Space with its own): its page made again there. Kept, it went on with the other profile's logins,
-        a work account showing in every Space, until it happened to reload."""
-        view = tab.view
-        if not isinstance(view, QWebEngineView) or view.page().profile() is self.profile_for_tab(tab):
-            return
-        if view.page().profile().isOffTheRecord():
-            return  # (a private window's: never moved by these)
-        current = tab is self.current_tab
-        self._destroy_view(tab)
-        if current:
-            self.activate_tab(tab)
-        else:
-            self._relayout_split()  # (a pane of the Split View on screen: its page made again, not left blank)
-
-    def move_to_space(self, tab, space):
-        located = self.store.locate(tab)
-        if not located:
-            return  # (closed while its menu was open)
-        kind, _ = located
-        was_current = tab is self.current_tab
-        in_split = bool(self.store.split_of(tab))
-        self.store.remove_from_split(tab)  # (a Split View doesn't span two Spaces)
-        if isinstance(tab.view, QWebEngineView) and tab.view.page().profile() is not self.profile_named(space.profile):
-            self._destroy_view(tab)  # reopen it with the other Space's profile
-        self.store.move_tab(tab, PINNED if kind == PINNED else TODAY, space, 0 if kind == TODAY else None)
-        if was_current:
-            self.switch_space(space)
-            self.activate_tab(tab)
-        elif in_split:
-            self._relayout_split()  # (the panes left behind)
-
-    def rename_tab(self, tab):
-        def named(name):
-            tab.custom_title = name.strip() or None
-            tab.changed.emit()
-            self.store.schedule_save()
-        prompts.ask_text(self, "Rename Tab", "Name (leave blank to use the page title):", named,
-                         text=tab.custom_title or "", placeholder=tab.title, action="Rename")
+    # --- Tabs by position (folders, pins and the tab menus: window_organize.py) --------------------------
 
     def visible_tab_step(self, step):
         tabs = self.store.visible_tabs()
@@ -1575,313 +1253,13 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         if tabs:
             self.activate_tab(tabs[-1] if n == 9 else tabs[min(n, len(tabs)) - 1])
 
-    def clear_today(self):
-        space = self.store.active_space
-        tabs = list(walk_tabs(space.today))
-        count = len(tabs)
-        current_cleared = self.current_tab in tabs
-        shape = self.store.today_shape(space)  # (to put it all back, folders and all, if you Undo)
-        current = self.current_tab
-        archived = []
-        for tab in tabs:
-            self.store.remove_from_split(tab)  # (left in it, a gone tab took one of its four places)
-            self._remove_view(tab)
-            entry = self.store.archive_tab(tab, space)
-            if entry is not None:  # (exactly these: an empty tab adds none, so a count would take older ones)
-                archived.append(entry)
-        if current_cleared:
-            self._activate_fallback()
-        else:
-            self._relayout_split()
-        if count:
-            self.toast(f"Archived {count} tab{'s' if count != 1 else ''}",
-                       lambda: self._undo_clear(space, shape, archived, current if current_cleared else None))
-
-    def _undo_clear(self, space, shape, archived, current):
-        """Clear, taken back: Today as it was (anything opened since stays on top), out of the archive."""
-        if space not in self.store.spaces:  # (put back into a Space that's gone, they'd be nowhere you could see)
-            self.toast(f"“{space.name}” was deleted, so its tabs stay in the archive")
-            return
-        self.store.restore_today(space, shape, archived)
-        if current is not None and space is self.store.active_space:
-            self.activate_tab(current)
-        self.toast("Brought your tabs back")
-
-    def archive_stale_tabs(self):
-        on_screen = self.store.split_of(self.current_tab) or [self.current_tab] if self.current_tab else []
-        on_screen = [*on_screen, *getattr(self, "_kept_from_launch", [])]  # (what you were on before a launch)
-        # Nor anything playing sound, or kept awake (a dashboard, a chat): they're in use without being looked at
-        busy = [t for t in self.store.all_tabs() if t.awake or (isinstance(t.view, QWebEngineView)
-                                                                and t.view.page().recentlyAudible())]
-        stale = self.store.stale_today_tabs(exclude=[*on_screen, *busy])
-        for tab, space in stale:
-            self.store.remove_from_split(tab)  # (left in it, a gone tab took one of its four places)
-            self._remove_view(tab)
-            self.store.archive_tab(tab, space)
-        if stale:
-            self._relayout_split()
-            self.toast(f"Archived {len(stale)} inactive tab{'s' if len(stale) != 1 else ''}")
-
-    def show_tab_menu(self, tab, pos):
-        kind, space = self.store.locate(tab)
-        menu = self._menu()
-        self._act(menu, "ph.link", "Copy Link", lambda: self.copy_url(tab))
-        self._act(menu, "ph.link-simple", "Copy as Markdown Link", lambda: self.copy_markdown_link(tab))
-        if tab.url.startswith(("http://", "https://")):
-            self._act(menu, "ph.share", "Share…", lambda: self.share_page(tab))
-            self._act(menu, "ph.sliders-horizontal", "Site Settings…", lambda: self.show_site_settings(tab=tab))
-        if not tab.url.startswith(("note:", "easel:")):  # two editors on one file would fight over it
-            self._act(menu, "ph.copy", "Duplicate", lambda: self.open_url(tab.url))
-        self._act(menu, "ph.download-simple", "Download Video…", lambda: self.download_video(tab))
-        split = self.store.split_of(tab)
-        if split:
-            self._act(menu, "ph.square-half", "Remove from Split View", lambda: self.remove_from_split(tab))
-        elif self.current_tab is not None and tab is not self.current_tab:
-            self._act(menu, "ph.columns", "Open in Split View", lambda: self.add_to_split(tab))
-        audible, muted = self.tab_audio(tab)
-        if audible or muted:
-            self._act(menu, "ph.speaker-slash" if not muted else "ph.speaker-high",
-                      "Unmute Tab" if muted else "Mute Tab", lambda: self.toggle_mute(tab))
-        if self.others_audible(tab):
-            self._act(menu, "ph.speaker-x", "Mute Other Tabs", lambda: self.mute_other_tabs(tab))
-        self._act(menu, "ph.moon-stars" if tab.awake else "ph.sun", "Let Tab Sleep" if tab.awake else "Keep Tab Awake",
-                  lambda: self.toggle_awake(tab))
-        menu.addSeparator()
-        if kind == TODAY:
-            self._act(menu, "ph.push-pin", "Pin Tab", lambda: self.toggle_pin(tab))
-        if kind == PINNED:
-            self._act(menu, "ph.push-pin-slash", "Unpin Tab", lambda: self.toggle_pin(tab))
-        self._act(menu, "ph.star", "Remove from Favorites" if kind == FAVORITES else "Add to Favorites",
-                  lambda: self.toggle_favorite(tab))
-        self.emit("tab_menu", menu, tab, kind)
-        if kind != TODAY:
-            self._act(menu, "ph.pencil-simple", "Rename…", lambda: self.rename_tab(tab))
-            if tab.home_url and tab.url != tab.home_url:
-                self._act(menu, "ph.arrow-u-up-left", "Go Back to Pinned URL", lambda: self.go_home(tab))
-        if kind != FAVORITES:
-            folders = [f for f in walk_folders(self.store.active_space.pinned) if not f.live]  # feeds fill those
-            into = self._submenu(menu, "ph.folder", "Move to Folder")
-            for folder in folders:
-                if folder is not self.store.folder_of(tab):
-                    into.addAction(folder.name, lambda f=folder: self.move_tab(tab, PINNED, None, f))
-            if folders:
-                into.addSeparator()
-            self._act(into, "ph.folder-plus", "New Folder…", lambda: self.new_folder(tab))
-        others = [s for s in self.store.spaces if s is not space]
-        if kind != FAVORITES and others:
-            move = self._submenu(menu, "ph.arrows-left-right", "Move to Space")
-            for other in others:
-                move.addAction(space_icon(other, self.theme.panel_text, 16), other.name,
-                               lambda s=other: self.move_to_space(tab, s))
-        menu.addSeparator()
-        if kind == TODAY:
-            self._act(menu, "ph.x-circle", "Close Tab", lambda: self.close_tab(tab))
-            below = self._tabs_below(tab, space)
-            if below:
-                self._act(menu, "ph.arrow-line-down", "Close Tabs Below", lambda: self.close_tabs(below))
-        else:
-            if tab.view is not None:
-                self._act(menu, "ph.minus-circle", "Unload Tab", lambda: self.close_tab(tab))
-            self._act(menu, "ph.trash", "Delete", lambda: self.delete_tab(tab))
-        menu.exec(pos)
-
-    def _tabs_below(self, tab, space):
-        today = list(walk_tabs(space.today))
-        index = next((i for i, t in enumerate(today) if t is tab), None)
-        return today[index + 1:] if index is not None else []
-
-    def show_tabs_menu(self, tabs, pos):
-        """Right-click on several tabs picked with ⌘-click or ⇧-click."""
-        tabs = [t for t in tabs if self.store.locate(t)]
-        menu = self._menu()
-        header = menu.addAction(f"{len(tabs)} Tabs")
-        header.setEnabled(False)
-        if len(tabs) <= MAX_PANES:
-            self._act(menu, "ph.columns", "Open in Split View", lambda: self.split_tabs(tabs))
-        self._act(menu, "ph.list-bullets", "Copy Links", lambda: self.copy_links(tabs))
-        if self._located(tabs, TODAY):
-            self._act(menu, "ph.push-pin", "Pin Tabs", lambda: self._for_marked(
-                lambda: [self.move_tab(t, PINNED) for t in self._located(tabs, TODAY)]))
-        self._act(menu, "ph.folder-plus", "New Folder with These Tabs…", lambda: self.folder_from(tabs))
-        others = [s for s in self.store.spaces if s is not self.store.active_space]
-        if others:
-            move = self._submenu(menu, "ph.arrows-left-right", "Move to Space")
-            for other in others:
-                move.addAction(space_icon(other, self.theme.panel_text, 16), other.name,
-                               lambda s=other: self._for_marked(lambda: self.move_tabs_to_space(tabs, s)))
-        menu.addSeparator()
-        self._act(menu, "ph.x-circle", f"Close {len(tabs)} Tabs", lambda: self.close_tabs(tabs))
-        menu.exec(pos)
-
-    def _located(self, tabs, kind=None):
-        """The tabs that are still there (a menu runs its own event loop: one may close meanwhile)."""
-        return [t for t in tabs if (loc := self.store.locate(t)) and (kind is None or loc[0] == kind)]
-
-    def move_tabs_to_space(self, tabs, space):
-        # Today tabs each go on top, so the last first; pinned ones go on the end, so in order
-        for tab in [*reversed(self._located(tabs, TODAY)), *self._located(tabs, PINNED)]:
-            self.move_to_space(tab, space)
-
-    def _for_marked(self, action):
-        self.sidebar.clear_marks()
-        action()
-
-    def close_tabs(self, tabs):
-        """Close (or, for pinned tabs, unload) several tabs; Today's come back with Undo, in their folders."""
-        self.sidebar.clear_marks()
-        tabs = [t for t in tabs if self.store.locate(t)]
-        space = self.store.active_space
-        place = {id(t): i for i, t in enumerate(walk_tabs(space.today))}
-        paths = {id(t): node_path(space.today, t, leaving=tabs) for t in tabs}
-        closed = []
-        self._keep_closed = max(30, len(tabs))  # (Undo brings back all of them, however many)
-        for tab in sorted(tabs, key=lambda t: t is self.current_tab):  # yours last: one move to the next
-            today = self.store.locate(tab)[0] == TODAY
-            self.close_tab(tab)
-            if today and paths[id(tab)]:
-                closed.append((place.get(id(tab), 0), self._closed[-1], paths[id(tab)]))
-        closed = [(entry, path) for _, entry, path in sorted(closed, key=lambda c: c[0])]  # (in sidebar order)
-        if closed:
-            self.toast(f"Closed {len(closed)} tab{'s' if len(closed) != 1 else ''}",
-                       lambda: self._reopen_entries(space.id, closed))
-
-    def _reopen_entries(self, space_id, entries):
-        """Undo for close_tabs: each tab back where it was, folders and all."""
-        space = self.store.space(space_id)
-        for entry, path in entries:  # (top down, so each lands where it was)
-            if entry not in self._closed:
-                continue  # (brought back already, with ⇧⌘T)
-            if space is None:  # the Space has gone since: back like ⇧⌘T, on top of the one you're in
-                self.reopen_closed_tab(self._closed.index(entry), activate=False)
-                continue
-            self._closed.remove(entry)
-            self.store.put_back(space, path, Tab.from_dict(entry[0]))
-        self._keep_closed = 30
-        today = (space or self.store.active_space).today
-        if self.current_tab is None and entries:  # (you'd closed everything)
-            first = next(iter(walk_tabs(today)), None)
-            if first is not None:
-                self.activate_tab(first)
-
-    def split_tabs(self, tabs):
-        self.sidebar.clear_marks()
-        tabs = self._located(tabs)
-        if not tabs:
-            return
-        base, rest = tabs[0], tabs[1:]
-
-        def change():
-            if not all([self.store.add_to_split(base, tab, MAX_PANES) for tab in rest]):
-                self.toast(f"Split View holds up to {MAX_PANES} tabs")
-            self.activate_tab(base)
-        motion.crossfade(self.centralWidget(), self.content, change)
-
-    def folder_from(self, tabs):
-        self.sidebar.clear_marks()
-
-        def named(name):
-            if not name.strip():
-                return
-            folder = self.store.add_folder(self.store.active_space, name.strip())
-            for tab in tabs:
-                if self.store.locate(tab):
-                    self.move_tab(tab, PINNED, None, folder)
-        prompts.ask_text(self, "New Folder", f"Name for a folder of {len(tabs)} tabs:", named, action="Create")
-
     def go_home(self, tab):
         """Back to the page a pinned tab or favorite was pinned at."""
         self.activate_tab(tab)
         if tab.view is not None and hasattr(tab.view, "load"):
             tab.view.load(QUrl(tab.home_url))
 
-    # --- Current-page actions -----------------------------------------------------------------
-
-    def _current_view(self) -> QWebEngineView | None:
-        """The current tab's web page (None for notes and empty tabs)."""
-        view = self.current_tab.view if self.current_tab else None
-        return view if isinstance(view, QWebEngineView) else None
-
-    def focus_current(self):
-        if self.current_tab is not None and self.current_tab.view is not None:
-            self.current_tab.view.setFocus()
-
-    def go_back(self):
-        if view := self._current_view():
-            view.back()
-
-    def go_forward(self):
-        if view := self._current_view():
-            view.forward()
-
-    def fill_history_menu(self, menu, forward=False):
-        """The pages back (or forward) from this one, nearest first, for the back and forward buttons' menus (held
-        down, or right-clicked): pick one to jump straight there."""
-        menu.clear()
-        view = self._current_view()
-        history = view.history() if view is not None else None
-        items = (history.forwardItems(HISTORY_MENU) if forward else list(reversed(history.backItems(HISTORY_MENU)))) \
-            if history is not None else []
-        for item in items:
-            url = item.url().toString()
-            title = item.title() or display_host(url) or url
-            action = menu.addAction(title if len(title) <= 60 else title[:59] + "…")
-            action.setToolTip(url)
-            action.triggered.connect(lambda _=False, it=item: history.goToItem(it))
-        if not items:
-            menu.addAction("Nothing further " + ("forward" if forward else "back")).setEnabled(False)
-
-    def reload(self):
-        if view := self._current_view():
-            view.reload()
-
-    def hard_reload(self):
-        if view := self._current_view():
-            view.page().triggerAction(QWebEnginePage.WebAction.ReloadAndBypassCache)
-
-    def zoom(self, direction, view=None):
-        """⌘+ / ⌘- / ⌘0. The level is remembered for the site, so it opens that way from now on."""
-        view = view if isinstance(view, QWebEngineView) else self._current_view()
-        if not view:
-            return
-        factor = step_zoom(view.zoomFactor(), direction)
-        if factor is None:
-            return
-        view.setZoomFactor(factor)
-        remember_zoom(self.store.settings, view.url(), factor)
-        view.zoom_site = zoom_key(view.url())
-        self.store.schedule_save()
-        if view is not self._current_view():
-            return  # (a Little window's page: said in this window, it was said behind it, about a page not here)
-        self.sidebar.update_zoom()
-        site = zoom_key(view.url())
-        self.toast(f"Zoom {round(factor * 100)}%" + (f" for {site.split(':')[0]}" if site else ""))
-
-    def _apply_site_zoom(self, view):
-        """A page arrived at a (new) site: use that site's remembered zoom."""
-        if view.page().profile().isOffTheRecord():
-            return  # (a private window keeps its zoom as you set it, and remembers none: PrivateWindow.zoom)
-        site = zoom_key(view.url())
-        target = zoom_for(self.store.settings, view.url())
-        if abs(view.zoomFactor() - target) > 0.001:  # Qt keeps a view's zoom across sites; we don't
-            view.setZoomFactor(target)
-        view.zoom_site = site
-        if view is self._current_view():
-            self.sidebar.update_zoom()
-
-    def copy_url(self, tab=None):
-        tab = tab or self.current_tab
-        if tab and tab.url:
-            QGuiApplication.clipboard().setText(clean_links.for_copy(tab.url, self.store.settings))
-            self.toast("Copied URL to clipboard")
-
-    def open_find(self):
-        if self._current_view():
-            self.content.find_bar.open()
-
-    def find_in_page(self, text, backward=False):
-        if view := self._current_view():
-            flags = QWebEnginePage.FindFlag.FindBackward if backward else QWebEnginePage.FindFlag(0)
-            view.page().findText(text, flags)
+    # --- Windows and panels (the page you're on: window_current_page.py) -------------------------------
 
     def show_whats_new(self):
         from .whats_new import window_for
@@ -1901,35 +1279,6 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         from .feedback import FeedbackWindow
         self._feedback = FeedbackWindow(self, crashed)
         self._feedback.show()
-
-    def toggle_reader(self):
-        if self.reader.isVisible():
-            self.reader.close_reader()
-            return
-        view = self._current_view()
-        if view is None:
-            return
-        self.reader.open_for(self.current_tab, view)
-
-    def toggle_dev_console(self):
-        view = self._current_view()
-        if view is None or not is_dev_url(view.url().toString()):
-            self.toast("The console drawer is for pages you're building (localhost, .test, files). "
-                       "Use Developer Tools (⌥⌘I) here.")
-            return
-        self.devmode.toggle_drawer()
-
-    def open_devtools(self):
-        view = self._current_view()
-        if not view:
-            return
-        dev = QWebEngineView()
-        dev.setPage(QWebEnginePage(self.profile, dev))
-        dev.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dev.setWindowTitle(f"Developer Tools — {self.current_tab.label}")
-        dev.resize(1000, 650)
-        view.page().setDevToolsPage(dev.page())
-        self._track(dev).show()
 
     def open_command_bar(self, mode="new"):
         text = self.current_tab.url if mode == "current" and self.current_tab else ""
@@ -1987,43 +1336,6 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
             self.toast("macOS will ask you to confirm the change")
         else:
             self.toast("macOS didn't accept the change")
-
-    def toggle_sidebar(self):
-        if self._fullscreen:
-            return  # (a video filling the screen: no sidebar to show, nor the setting to change behind your back)
-        self.spread_sidebar.fold(animate=False)
-        if self.floating_sidebar.active:
-            self._dock_sidebar()
-            visible = True
-        else:
-            visible = not self.sidebar.isVisible()
-        root = self.centralWidget()
-        animate = self.isVisible() and visible != self.sidebar.isVisible() and not self._fullscreen
-        if animate:
-            # The strip the sidebar takes up, as it looks now…
-            width = COMPACT_WIDTH if self.sidebar.compact else self.store.settings.get("sidebar_width", SIDEBAR_WIDTH)
-            left = self.splitter.width() - width if self.sidebar_on_right else 0
-            rect = QRect(self.splitter.mapTo(root, QPoint(left, 0)), QSize(width, self.splitter.height()))
-            first = root.grab(rect)
-        self.sidebar.setVisible(visible)
-        self.store.settings["sidebar_visible"] = visible
-        self.store.schedule_save()
-        self._update_content_margins()
-        if animate:
-            # …and after: then the sidebar slides over (or out of) the page that's there now
-            if not visible:  # (over the page itself: see SidebarSlide)
-                motion.SidebarSlide(root, rect, first, None, showing=False, right=self.sidebar_on_right,
-                                    done=self._float_if_empty)  # (no tab open: it comes straight back, floating)
-                return
-            # Coming back it has to be laid out before it can be pictured: hold the old look a moment
-            hold = motion.SidebarSlide(root, rect, first, first, showing=False, hold=True, right=self.sidebar_on_right)
-
-            def slide_in():
-                hold.cover.hide()
-                arrived = root.grab(rect)
-                hold.cover.deleteLater()
-                motion.SidebarSlide(root, rect, arrived, first, showing=True, right=self.sidebar_on_right)
-            QTimer.singleShot(0, slide_in)
 
     # --- Claude features (Arc Max) -----------------------------------------------------------
 
@@ -2095,41 +1407,6 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
             if 0 <= from_edge <= FLOAT_EDGE and 0 <= pos.y() <= self.height() and self.isActiveWindow():
                 self._reveal_sidebar()
         return False
-
-    # --- Hover-to-reveal sidebar ---------------------------------------------------------------
-
-    def _reveal_sidebar(self):
-        self.floating_sidebar.edge_touched()  # (floating_sidebar.py: sliding out, staying, going back)
-
-    def _float_sidebar(self):
-        """Take the sidebar out of the layout to float over the page."""
-        self.sidebar.setParent(self.centralWidget())
-        self.sidebar.setProperty("floating", True)
-        self.sidebar.style().unpolish(self.sidebar)
-        self.sidebar.style().polish(self.sidebar)
-        self._sidebar_margins()
-
-    def _place_floating_sidebar(self):
-        self.floating_sidebar.place()
-
-    def sidebar_mouse_left(self):
-        pass  # (the floating sidebar watches the pointer itself)
-
-    def sidebar_mouse_entered(self):
-        self.spread_sidebar.entered()  # (collapsed to icons: resting there spreads it out)
-
-    def _dock_sidebar(self):
-        # Put it back in its normal place in the layout (hidden or shown by the caller)
-        self.floating_sidebar.finish()
-        self.sidebar.setProperty("floating", False)
-        self.sidebar.style().unpolish(self.sidebar)
-        self.sidebar.style().polish(self.sidebar)
-        self._sidebar_margins()
-        self.splitter.insertWidget(self._sidebar_index, self.sidebar)
-        self._set_sidebar_size(self.store.settings.get("sidebar_width", SIDEBAR_WIDTH))
-        self._dress_handle()
-        self.place_traffic_lights()
-        self.sidebar.align_with_traffic_lights()
 
     # --- Tidy Tabs (Arc Max) ----------------------------------------------------------------------
 
@@ -2214,7 +1491,6 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
                    else "The collapsed sidebar stays as icons")
 
     # --- Import ------------------------------------------------------------------------------
-
 
     # --- Spaces --------------------------------------------------------------------------------
 
@@ -2403,6 +1679,7 @@ class MainWindow(FullScreen, SiteControls, PageActions, TabSleep, Backups, Space
         self.bring_to_front()
 
     def shutdown(self):
+        self.download_history.flush()
         if self._native_downloads is not None:
             self._native_downloads.close()
         if self._downloads is not None:

@@ -73,7 +73,7 @@ class Menus:
         self.store.schedule_save()
 
     def commands(self):
-        from .window import COMPACT_SETTING  # (window imports this module)
+        from .window_layout import COMPACT_SETTING
         cmds = [
             ("New Space", "ph.plus", self.new_space),
             ("Toggle Sidebar", "ph.arrows-out-simple", self.toggle_sidebar),

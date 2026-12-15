@@ -13,17 +13,19 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import qtawesome as qta
 from PyQt6.QtCore import (QFileInfo, QMimeData, QObject, QProcess, QProcessEnvironment, QSize, QStandardPaths, Qt,
-                          QUrl, pyqtSignal)
+                          QTimer, QUrl, pyqtSignal)
 from PyQt6.QtGui import QColor, QDesktopServices, QDrag
 from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                              QFileIconProvider, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
                              QMenu, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from . import macos
+from .download_library import SYMBOLS, always_here, host_of, size_said, watch, when_said
 from .motion import FadesIn
 from .theme import FittedLabel, quiet_scrollbars, stylesheet
 
@@ -280,6 +282,7 @@ class DownloadItem(QObject):
         self.fraction: float | None = None  # None = indeterminate
         self.state = "running"              # running, done, failed, cancelled
         self.path: str | None = None
+        self.entry: dict | None = None      # (once it's remembered: its download_library entry)
 
     can_pause = False  # (a page's download can; yt-dlp's can't)
     paused = False
@@ -292,6 +295,7 @@ class DownloadItem(QObject):
 
 
 DESTINATION = "[download] Destination: "
+PAST_SHOWN = 200  # (downloads from before shown at once: the search finds the rest)
 _FORMAT_PART = re.compile(r"\.f[0-9A-Za-z-]+\.[0-9A-Za-z]+$")  # ("Title [id].f137.mp4": one stream, before merging)
 
 
@@ -311,6 +315,8 @@ def leftovers(destinations) -> list[Path]:
 class YtDlpDownload(DownloadItem):
     def __init__(self, exe, opts, url, title, playlist_count=0):
         super().__init__(title, "ph.music-note" if opts["kind"] == "audio" else "ph.film-strip")
+        self.url = self.page_url = url  # (kept with each file it makes: download_library.watch)
+        self.records_each_file = True  # (a playlist's files are each remembered as they're done)
         self.playlist_count = playlist_count
         self.files_done = 0
         self._stream = None
@@ -414,6 +420,10 @@ class BrowserDownload(DownloadItem):
     def __init__(self, request):
         super().__init__(request.downloadFileName(), "ph.download-simple")
         self.request = request
+        self.url = request.url().toString()
+        page = request.page()  # (where it came from, as it was then: the page may go on somewhere else)
+        self.page_url = page.url().toString() if page is not None else ""
+        self.page_title = page.title() if page is not None else ""
         self.path = str(Path(request.downloadDirectory()) / request.downloadFileName())
         request.receivedBytesChanged.connect(self._update)
         request.totalBytesChanged.connect(self._update)
@@ -451,6 +461,42 @@ class BrowserDownload(DownloadItem):
             self.status = ("Paused · " if r.isPaused() else "") + f"{mb:.1f} MB" + (
                 f" of {total / 1_000_000:.1f} MB" if total > 0 else "")
         self.changed.emit()
+
+
+def again_url(item) -> str:
+    """The address a finished download can be downloaded again from ("" if none: a data: one, or still coming)."""
+    url = getattr(item, "url", "") or ""
+    return url if url.startswith(("http://", "https://")) and item.state != "running" else ""
+
+
+def always_host(item) -> str:
+    """The site a rule "files from here go to this folder" would be for: a page's finished file, still there."""
+    if getattr(item, "records_each_file", False):
+        return ""  # (videos aren't sorted)
+    host = host_of(getattr(item, "page_url", "") or getattr(item, "url", ""))
+    there = item.path and (getattr(item, "checked", False) or os.path.isfile(item.path))  # (Earlier's: looked at)
+    return host if host and item.state == "done" and there else ""
+
+
+class PastDownload(DownloadItem):
+    """A download from before (download_library's history), shown in the list as a finished one."""
+
+    def __init__(self, entry: dict, now: float | None = None):
+        super().__init__(entry["name"], SYMBOLS.get(entry.get("kind"), "ph.download-simple"))
+        self.entry = entry
+        self.url, self.page_url = entry.get("url", ""), entry.get("page", "")
+        self.records_each_file = bool(entry.get("video"))  # (a video's: downloaded again by yt-dlp)
+        self.state, self.fraction = "done", 1.0
+        self.update_from(entry, now)
+
+    def update_from(self, entry: dict, now: float | None = None):
+        """Its words and whether its file's still there (looked at now, not each time it's drawn)."""
+        self.entry, self.title = entry, entry["name"]
+        there = os.path.isfile(entry["path"])
+        self.path = entry["path"] if there else None
+        self.checked = True  # (downloads_native.describe: already looked at)
+        said = [when_said(entry.get("time", 0), now), entry.get("host", ""), size_said(entry.get("size"))]
+        self.status = ("" if there else "Moved or deleted · ") + " · ".join(p for p in said if p)
 
 
 def _file_mime(path) -> QMimeData:
@@ -564,7 +610,11 @@ class DownloadRow(QFrame):
             if self.item.can_pause:
                 menu.addAction("Resume" if self.item.paused else "Pause", self.item.toggle_pause)
             menu.addAction("Cancel", self.item.cancel)
-        else:
+        if getattr(self, "more", None) is not None:
+            self.more(menu, self.item)  # (the Downloads window's: the page it came from, downloading it again)
+        if self.item.state != "running":
+            if menu.actions() and not menu.actions()[-1].isSeparator():
+                menu.addSeparator()
             menu.addAction("Remove from List", lambda: self.removed.emit(self))
         menu.exec(event.globalPos())
 
@@ -900,7 +950,14 @@ class DownloadsWindow(FadesIn, QWidget):
         self.clear_btn = QPushButton("Clear Finished")
         self.clear_btn.setObjectName("Link")
         self.clear_btn.clicked.connect(self.clear_finished)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search downloads")
+        self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName("Search downloads")
+        self.search.setFixedWidth(200)
+        self.search.textChanged.connect(lambda _: self._past_soon.start())
         list_header.addWidget(downloads_title, 1)
+        list_header.addWidget(self.search)
         list_header.addWidget(self.clear_btn)
         layout.addSpacing(6)
         layout.addLayout(list_header)
@@ -930,7 +987,27 @@ class DownloadsWindow(FadesIn, QWidget):
         for widget in (art, headline, hint):
             ev.addWidget(widget)
         self.list_layout.addWidget(self.empty)
+        # Downloads from before (download_library.py): searched with the field above, newest first
+        self.earlier = QLabel("Earlier")
+        self.earlier.setObjectName("PanelTitle")
+        self.earlier.hide()
+        self.list_layout.addWidget(self.earlier)
+        self.past_body = QWidget()
+        self.past_layout = QVBoxLayout(self.past_body)
+        self.past_layout.setContentsMargins(0, 0, 0, 0)
+        self.past_layout.setSpacing(6)
+        self.list_layout.addWidget(self.past_body)
+        self.more_past = QLabel()
+        self.more_past.setObjectName("Hint")
+        self.more_past.hide()
+        self.list_layout.addWidget(self.more_past)
         self.list_layout.addStretch(1)
+        self.past: list[PastDownload] = []
+        self.drawn_natively = False  # (downloads_native.py draws it: the list's kept, its rows never made)
+        self._past_soon = QTimer(self, singleShot=True, interval=120, timeout=self.show_past)
+        self.history = getattr(browser, "download_history", None)
+        if self.history is not None:
+            self.history.changed.connect(lambda: self._past_soon.start() if self.isVisible() else None)
         scroll = QScrollArea()
         scroll.setWidget(self.list_body)
         quiet_scrollbars(scroll)
@@ -1013,6 +1090,7 @@ class DownloadsWindow(FadesIn, QWidget):
     # --- Opening ---------------------------------------------------------------------------
 
     def open(self, url=""):
+        self.show_past()
         self.show()
         self.raise_()
         self.activateWindow()
@@ -1138,9 +1216,85 @@ class DownloadsWindow(FadesIn, QWidget):
         self.empty.hide()
         row = DownloadRow(item, self.browser.theme.panel_text)
         row.removed.connect(self._remove)
+        row.more = self._more
         self.list_layout.insertWidget(0, row)
         item.changed.connect(lambda: self._announce(item))
+        if self.history is not None:
+            watch(self.history, item)
         self._badge()
+        self._filter_rows()
+
+    # --- From before ---------------------------------------------------------------------------
+
+    def past_entries(self) -> tuple[list[dict], int]:
+        """What the "Earlier" part shows (and how many more there are): the search's, newest first, without this
+        session's own (they're above)."""
+        if self.history is None:
+            return [], 0
+        own = {id(i.entry) for i in self.items if i.entry is not None}
+        found = [e for e in self.history.search(self.search.text(), limit=PAST_SHOWN + len(own) + 1)
+                 if id(e) not in own]
+        return found[:PAST_SHOWN], max(0, len(found) - PAST_SHOWN)
+
+    def show_past(self):
+        """The "Earlier" rows made again (their files looked at again: moved or deleted since?)."""
+        entries, more = self.past_entries()
+        self.more_count = more
+        kept = {id(p.entry): p for p in self.past}
+        now = time.time()
+        while self.past_layout.count():
+            widget = self.past_layout.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        self.past = []
+        for entry in entries:
+            item = kept.get(id(entry))
+            if item is None:
+                item = PastDownload(entry, now)
+                item.setParent(self)
+            else:
+                item.update_from(entry, now)
+            self.past.append(item)
+            if self.drawn_natively:
+                continue
+            row = DownloadRow(item, self.browser.theme.panel_text)
+            row.removed.connect(self._remove)
+            row.more = self._more
+            self.past_layout.addWidget(row)
+        for item in kept.values():
+            if item not in self.past:
+                item.deleteLater()
+        self.earlier.setVisible(bool(self.past) and bool(self.items))
+        self.more_past.setText(f"{more:,} more: search to find them" if more else "")
+        self.more_past.setVisible(bool(more))
+        self._filter_rows()
+
+    def _filter_rows(self):
+        """This session's rows that match the search (the earlier ones are found by it)."""
+        words = self.search.text().lower().split()
+        for row in self.findChildren(DownloadRow):
+            if not isinstance(row.item, PastDownload):
+                row.setVisible(all(w in row.item.title.lower() for w in words))
+        nothing = not self.items and not self.past
+        self.empty.setVisible(nothing and not words)
+
+    def _more(self, menu, item):
+        """A row's menu, for one that came from somewhere: its page, the file again, and forgetting it."""
+        source = getattr(item, "page_url", "") or getattr(item, "url", "")
+        if source.startswith(("http://", "https://")):
+            menu.addAction("Open the Page It Came From", lambda: self.browser.open_url(source))
+        if again_url(item):
+            menu.addAction("Download Again", lambda: self.download_again(item))
+        if host := always_host(item):
+            menu.addAction(f"Always Save Files from {host} Here", lambda: self.always_here(item))
+
+    def download_again(self, item):
+        self.browser.download_again(item.url, getattr(item, "page_url", ""),
+                                    video=getattr(item, "records_each_file", False))
+
+    def always_here(self, item):
+        self.browser.toast(always_here(self.browser.store, always_host(item), os.path.dirname(item.path)))
 
     def _announce(self, item):
         self._badge()
@@ -1157,17 +1311,28 @@ class DownloadsWindow(FadesIn, QWidget):
             self._badged = count
             macos.set_dock_badge(f"↓{count}" if count else "", "downloads")
 
+    def forget_past(self, item):
+        """One from before off the list, and forgotten (its file left where it is)."""
+        if self.history is not None:
+            self.history.forget(item.entry["id"])
+        if item in self.past:
+            self.past.remove(item)
+
     def _remove(self, row):
+        if isinstance(row.item, PastDownload):
+            self.forget_past(row.item)
         if row.item in self.items:
             self.items.remove(row.item)
         row.hide()
         row.deleteLater()
-        self.empty.setVisible(not self.items)
+        self._filter_rows()
 
     def clear_finished(self):
+        """This session's finished ones off the list (still under Earlier, and in ⌘T: they're remembered)."""
         for row in self.findChildren(DownloadRow):
-            if row.item.state != "running":
+            if row.item.state != "running" and not isinstance(row.item, PastDownload):
                 self._remove(row)
+        self.show_past()
 
     @property
     def active_count(self) -> int:

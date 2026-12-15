@@ -10,7 +10,7 @@ from typing import Callable
 
 import qtawesome as qta
 from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, QUrl
-from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
@@ -830,6 +830,9 @@ class CommandBar(QWidget):
                                       " · ".join(p for p in (when, hit["snippet"] or hit["host"]) if p), "Read",
                                       icon, self._open(hit["url"])))
 
+        if len(q) >= 2 and self.site is None and self.mode != "split":
+            results += self._downloaded(query, limit - len(results))
+
         if q:
             for entry in store.archive:
                 if len(results) >= limit:
@@ -843,6 +846,30 @@ class CommandBar(QWidget):
             results.insert(0, Result(instant.text, instant.detail, "Copy", self._answer_icon(instant),
                                      lambda a=instant: self._copy_answer(a)))
         self._show(results[:limit])
+
+    def _downloaded(self, query, room) -> list:
+        """Files you've downloaded whose name (or site, or page) matches, still where they were: Return opens one,
+        or shows it in Finder if it's one that can run things (download_library.py)."""
+        history = getattr(self.browser, "download_history", None)
+        if history is None or room <= 0:
+            return []
+        from .download_library import SYMBOLS, when_said
+        from .downloads import reveal_in_finder, risky
+        found = []
+        for entry in history.search(query, limit=12):
+            if len(found) >= min(3, room) or not os.path.isfile(entry["path"]):
+                continue
+            path = entry["path"]
+            if risky(entry["name"]):
+                badge, run = "Show File", (lambda p=path: reveal_in_finder(p))
+            else:
+                badge, run = "Open File", (lambda p=path: QDesktopServices.openUrl(QUrl.fromLocalFile(p)))
+            when = when_said(entry.get("time", 0))
+            when = when.lower() if when in ("Today", "Yesterday") else f"on {when}"
+            said = " · ".join(p for p in (f"Downloaded {when}", entry.get("host", "")) if p)
+            found.append(Result(entry["name"], said, badge,
+                                self._icon(SYMBOLS.get(entry.get("kind"), "ph.download-simple")), run))
+        return found
 
     def _answer_icon(self, instant):
         if instant.kind == "color":  # the color, ringed so it shows on a selected row of the same color

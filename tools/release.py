@@ -305,7 +305,9 @@ for name in sys.argv[3].split(","):  # (each PyQt6 module Eclipse names, whereve
 qtawesome.icon("ph.key")
 assert sys.modules["PyQt6.QtCore"].__file__.startswith(sys.argv[1]), "not the app's own Qt"
 from browser import net  # (its Python trusts no certificate on its own: updates would fail to connect)
-assert net.context().cert_store_stats()["x509_ca"] > 50, "no trusted certificates for HTTPS"
+# (Windows keeps a short list and fetches the rest as sites need them: GitHub's Windows servers start with a few dozen)
+fewest = 10 if sys.platform == "win32" else 50
+assert net.context().cert_store_stats()["x509_ca"] > fewest, "no trusted certificates for HTTPS"
 from browser import storage  # (and the window itself opens: 26.1.3.0 imported a module it left out only then)
 from browser.models import Store
 from browser.webview import build_profile
@@ -353,29 +355,35 @@ def check_launches(app: Path, seconds: int = LAUNCH_SECONDS):
     with tempfile.TemporaryDirectory() as data:
         env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "QT_QPA_PLATFORM": "offscreen",
                "ECLIPSE_DATA_DIR": data, "PYTHONDONTWRITEBYTECODE": "1"}  # (nothing new in the bundle to sign)
-        # (what it says goes to a file: into a pipe nothing reads, a chatty app stopped once the pipe was full, and
-        # a stopped app looks like one still open at the end)
-        said_file = Path(data) / "said.txt"
-        with said_file.open("w") as said_to:
-            opened = subprocess.Popen([app / "Contents" / "MacOS" / NAME], env=env, stdout=said_to,
-                                      stderr=subprocess.STDOUT, text=True)
+        check_opens([app / "Contents" / "MacOS" / NAME], env, data, seconds)
+
+
+def check_opens(command: list, env: dict, data: str, seconds: int = LAUNCH_SECONDS):
+    """`command` (with `env`, its data folder `data`) still running after `seconds`, with nothing in its error log.
+    (The Windows installer's check uses it too: tools/release_windows.py)"""
+    # (what it says goes to a file: into a pipe nothing reads, a chatty app stopped once the pipe was full, and
+    # a stopped app looks like one still open at the end)
+    said_file = Path(data) / "said.txt"
+    with said_file.open("w") as said_to:
+        opened = subprocess.Popen([str(part) for part in command], env=env, stdout=said_to,
+                                  stderr=subprocess.STDOUT, text=True)
+    try:
+        opened.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        opened.terminate()
         try:
-            opened.wait(timeout=seconds)
+            opened.wait(timeout=15)
         except subprocess.TimeoutExpired:
-            opened.terminate()
-            try:
-                opened.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                opened.kill()
-            quit_by_itself = False
-        else:
-            quit_by_itself = True
-        errors = Path(data) / "logs" / "errors.log"
-        logged = errors.read_text().strip() if errors.exists() else ""
-        if quit_by_itself or logged:
-            said = said_file.read_text(errors="replace")[-1500:]
-            why = f"it quit by itself (exit {opened.returncode})" if quit_by_itself else "it logged errors"
-            raise SystemExit(f"The app doesn't open as built: {why}\n{logged[-2500:] or said}")
+            opened.kill()
+        quit_by_itself = False
+    else:
+        quit_by_itself = True
+    errors = Path(data) / "logs" / "errors.log"
+    logged = errors.read_text().strip() if errors.exists() else ""
+    if quit_by_itself or logged:
+        said = said_file.read_text(errors="replace")[-1500:]
+        why = f"it quit by itself (exit {opened.returncode})" if quit_by_itself else "it logged errors"
+        raise SystemExit(f"The app doesn't open as built: {why}\n{logged[-2500:] or said}")
 
 
 def minimum_macos(contents: Path) -> str:
@@ -564,11 +572,13 @@ CI_POLL_S = 30
 
 
 def ci_workflows() -> list[str]:
-    """The names of the checks that run on every push (each workflow file's `name:`)."""
+    """The names of the checks that run on every push (each workflow file's `name:`), but one marked
+    "# release-check: no" (the Windows installer, until it's been tried)."""
     names = []
     for path in sorted(WORKFLOWS.glob("*.yml")):
-        found = re.search(r"^name:\s*(.+?)\s*$", path.read_text(), re.M)
-        if found:
+        text = path.read_text()
+        found = re.search(r"^name:\s*(.+?)\s*$", text, re.M)
+        if found and not re.search(r"^#\s*release-check:\s*no\b", text, re.M):  # (one still being tried out)
             names.append(found.group(1).strip("\"'"))
     return names
 

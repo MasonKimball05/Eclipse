@@ -9,11 +9,22 @@
 import sys
 from pathlib import Path
 
+INSTALLED_EXE = "Eclipse.exe"  # (the installer's launcher: tools/release_windows.py)
+
 SYSTEM_STATUS_BATTERY_SAVER = 1  # SYSTEM_POWER_STATUS.SystemStatusFlag: Battery saver (Energy saver) is on
 
 
+def installed_exe(executable: str | None = None) -> Path | None:
+    """Eclipse.exe, when this is a copy the Windows installer put there (it runs main.py itself); None from source."""
+    exe = Path(executable or sys.executable)
+    return exe if exe.name.lower() == INSTALLED_EXE.lower() else None
+
+
 def launch_command(main_py: Path | None = None) -> str:
-    """How Windows should start this copy of Eclipse with a link: pythonw (no console window) if it's there."""
+    """How Windows should start this copy of Eclipse with a link: Eclipse.exe, installed; from source, pythonw (no
+    console window) if it's there."""
+    if (exe := installed_exe()) is not None:
+        return f'"{exe}" "%1"'
     python = Path(sys.executable)
     quiet = python.with_name("pythonw.exe")
     python = quiet if python.name.lower() == "python.exe" and quiet.exists() else python

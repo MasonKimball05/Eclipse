@@ -41,7 +41,7 @@ def _dark(parent) -> dict:
     return {"dark": bool(theme.dark)} if theme is not None else {}
 
 
-def confirm_now(parent, title: str, text: str, *, action: str = "OK") -> bool:
+def confirm_now(parent, title: str, text: str, *, action: str = "OK", cancel: str = "Cancel") -> bool:
     """A question answered before this returns, for a caller that can't wait (a download Qt needs a yes or no to
     within its signal): still a sheet where it can be, else Qt's. One asked while another's waiting (a page starting
     downloads one after another) is a no, not a second box inside the first's wait."""
@@ -52,12 +52,15 @@ def confirm_now(parent, title: str, text: str, *, action: str = "OK") -> bool:
     try:
         if parent is not None and native.available() and (where := _where(parent)) is not None:
             answer = native.ask({**where, **_dark(parent), "title": title, "text": text,
-                                 "buttons": [action, "Cancel"], "style": "warning"})
+                                 "buttons": [action, cancel], "style": "warning", "escape": 1})
             if answer >= 0:
                 return answer == 0
-        return QMessageBox.question(parent, title, _plain(text), QMessageBox.StandardButton.Cancel |
-                                    QMessageBox.StandardButton.Save, QMessageBox.StandardButton.Cancel) \
-            == QMessageBox.StandardButton.Save
+        box = QMessageBox(QMessageBox.Icon.Question, title, _plain(text),
+                          QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel, parent)
+        box.button(QMessageBox.StandardButton.Save).setText(action)  # (the words asked for, not "Save")
+        box.button(QMessageBox.StandardButton.Cancel).setText(cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        return box.exec() == QMessageBox.StandardButton.Save
     finally:
         _asking = False
 

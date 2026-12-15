@@ -23,6 +23,11 @@ NOTES = """
 - **Quicker with lots of tabs**: ⌘T opens and keeps up with your typing sooner, and a tab in the background changing
   its title (an inbox counting messages) no longer redraws your whole sidebar. A fresh ad-block list is read without
   pausing Eclipse for a tenth of a second.
+- **Downloads, organized**: what you download is remembered. Search it in the Downloads window or ⌘T, open the page
+  a file came from, or download it again. Settings → Downloads → Organize puts files where you want them: from a
+  site, of a type, or from a Space into their own folders, and the rest into Images, Documents and so on if you like
+  (or right-click a download: *Always Save Files from This Site Here*). Downloading a file you already have offers
+  the copy you have instead of making "invoice (1).pdf".
 
 ## Lately
 
