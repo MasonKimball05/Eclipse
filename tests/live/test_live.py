@@ -81,6 +81,13 @@ def test_command_bar_completes_answers_and_finds_what_you_read(window, site):
     bar._prev_typed = ""
     bar.update_results()
     assert bar.input.text().startswith("git") and _rows(window)[0].title.startswith("github.com")
+    # The box says what Tab would do, and stops once it's done (or the words aren't a site)
+    bar.input.setText("yout")
+    assert bar.tab_hint.isVisible() and bar.tab_hint.text() == "Tab to search YouTube"
+    from PyQt6.QtGui import QKeyEvent
+    QApplication.sendEvent(bar.input, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
+    assert bar.site == "youtube" and not bar.tab_hint.isVisible()
+    bar._set_site(None)
     bar.input.setText("23*4+7")
     assert _rows(window)[0].title == "99"
     bar.close_bar()
@@ -156,7 +163,13 @@ def test_a_tab_rows_drawn_buttons_work(window, site):
     tab = open_page(window, f"{site}/links.html")
     row = wait_until(lambda: next((r for r in window.sidebar.findChildren(TabRow) if r.tab is tab), None), 3)
     assert not row.findChildren(QWidget)
-    assert "close" in row.parts  # (the tab you're on shows its ×)
+    # The tab you're on shows its × while the pointer's in the sidebar; away from it, its title has the room
+    from PyQt6.QtGui import QEnterEvent
+    QApplication.sendEvent(window.sidebar, QEvent(QEvent.Type.Leave))
+    room = row.parts["title"].width()
+    assert "close" not in row.parts
+    QApplication.sendEvent(window.sidebar, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+    assert "close" in row.parts and row.parts["title"].width() < room
     # VoiceOver can't reach a drawn ×: the row says its menu can close it, and VoiceOver's "show menu" opens it
     assert row.accessibleDescription() == "Its menu can close it"
     from PyQt6.QtGui import QContextMenuEvent

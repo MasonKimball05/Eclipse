@@ -11,11 +11,22 @@ from .shortcuts import for_here
 from .motion import FadesIn
 from .theme import quiet_scrollbars, stylesheet
 
-EDITION = 34
+EDITION = 35
 SETTING = "whats_new_seen"
 
 NOTES = """
 ## This week
+
+- **A nicer command bar**: ⌘T is rounder and softer, with a touch of your Space's color. The letters you typed stand
+  out in each result, the chosen one shows ↩, and when Tab would search a site the box says so ("Tab to search
+  YouTube").
+- **Everything that floats matches it**: Find in Page, tab and link previews, permission questions, notifications and
+  the messages at the bottom of a page.
+- **More of each tab's title**: long titles fade out at the edge instead of ending in dots, and the tab you're on shows
+  its × only while the pointer's in the sidebar. Highlighted tabs no longer touch, and a closed tab fades away as the
+  others come up.
+
+## Lately
 
 - **Move the window by a page's top bar**: drag an empty part of the top of a page (YouTube's bar, beside the search
   field, say), not only the thin strip above it. Links, buttons and text there work as ever. Settings → Tabs turns it
@@ -28,9 +39,6 @@ NOTES = """
   site, of a type, or from a Space into their own folders, and the rest into Images, Documents and so on if you like
   (or right-click a download: *Always Save Files from This Site Here*). Downloading a file you already have offers
   the copy you have instead of making "invoice (1).pdf".
-
-## Lately
-
 - **Eclipse opens faster**: its window is up about a third sooner, and it answers right away instead of pausing for a
   moment once or twice in the first few seconds.
 - **A proper welcome**: see how the sidebar, Spaces and the command bar work, pick your color, and let macOS know that

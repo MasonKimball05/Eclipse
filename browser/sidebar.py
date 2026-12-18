@@ -409,6 +409,10 @@ class Sidebar(QWidget):
         elif not on and self.native is not None:
             body, self.native = self.native, None
             body.close()
+            # (out of the layout now, not when it's deleted: till then it kept its share of the room, and the next
+            # one, switched back on, had half of it, its tabs low in the sidebar)
+            self.layout().removeWidget(body.container)
+            body.container.hide()
             body.container.deleteLater()
             body.deleteLater()
         self._show_native()
@@ -831,11 +835,21 @@ class Sidebar(QWidget):
         self.shield_btn.show()
         self._fit_pill_text()
 
+    pointer_inside = False  # (the pointer's in the sidebar: the tab you're on shows its ×)
+
     def enterEvent(self, event):
+        self._point(True)
         self.browser.sidebar_mouse_entered()
 
     def leaveEvent(self, event):
+        self._point(False)
         self.browser.sidebar_mouse_left()
+
+    def _point(self, inside):
+        self.pointer_inside = inside
+        for row in self.findChildren(TabRow):
+            if row.selected:
+                row._update_close()
 
     # --- Two-finger horizontal swipe switches Spaces, like Arc ------------------
 

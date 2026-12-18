@@ -3277,6 +3277,40 @@ def test_the_native_sidebar_shows_and_drives_the_spaces_tabs(window, site, monke
     body._act("activate", {"id": b.id, "mark": "add"})
     assert {t.id for t in window.sidebar.marked} == {a.id, b.id}
     assert wait_until(lambda: set(body.page.state()["marked"]) == {a.id, b.id}, 3)  # (a drag of one takes both)
+    # Both highlighted, one under the other: a gap between the two, not one block (read down a column clear of text)
+    pause(0.4)
+
+    def highlights():
+        image = body.page.snapshot().toImage()
+        scale = image.width() / body.container.width()
+        column = [image.pixelColor(int(30 * scale), y).rgba() for y in range(image.height())]
+        runs = [[column[0], 0]]
+        for color in column:
+            if color != runs[-1][0]:
+                runs.append([color, 0])
+            runs[-1][1] += 1
+        return [(color >> 24 > 0, n / scale) for color, n in runs]
+    runs = highlights()
+    assert any(runs[i][0] and runs[i + 2][0] and not runs[i + 1][0] and 2 <= runs[i + 1][1] <= 4
+               and min(runs[i][1], runs[i + 2][1]) > 28 for i in range(len(runs) - 2)), runs
+    if shots:
+        window.raise_()
+        subprocess.run(["screencapture", "-x", "-o", "-l", str(int(_window_number(window))), f"{shots}/sidebar_marked.png"])
+    # ⌘T in a smaller window keeps clear of it (macOS draws it over Qt's panel: the tabs' names showed through)
+    size = window.size()
+    window.resize(1000, 700)
+    window.open_command_bar()
+    bar = window.command_bar
+    edge = body.container.mapTo(window, QPoint(body.container.width(), 0)).x()
+    assert wait_until(lambda: bar.panel.mapTo(window, QPoint(0, 0)).x() >= edge, 2)
+    assert bar.panel.mapTo(window, QPoint(bar.panel.width(), 0)).x() <= window.width()
+    if shots:
+        bar.input.setText("yout")
+        pause(0.5)
+        window.raise_()
+        subprocess.run(["screencapture", "-x", "-o", "-l", str(int(_window_number(window))), f"{shots}/sidebar_bar.png"])
+    bar.close_bar()
+    window.resize(size)
     # Several dropped together (picked here, or dragged from Qt): all of them go, in order
     body._act("move", {"id": f"{a.id},{b.id}", "space": space.id, "section": "pinned", "index": 0})
     assert space.pinned[:2] == [a, b]
@@ -3347,6 +3381,14 @@ def test_the_native_sidebar_shows_and_drives_the_spaces_tabs(window, site, monke
     assert wait_until(lambda: body.page.state()["current"] == other.id and body.page.state().get("go", 0) > went, 3)
     window.switch_space(space)
     assert wait_until(lambda: window.store.active_space is space, 3)
+    # Switched to Qt's and back: as tall as it was (the old one kept its share of the room till it was deleted)
+    pause(0.2)
+    tall = body.container.height()
+    for _ in range(2):
+        window.sidebar.use_native(False)
+        window.sidebar.use_native(True)
+        pause(0.2)
+        assert window.sidebar.native.container.height() == tall
     window.sidebar.use_native(False)
     assert window.sidebar.native is None and window.sidebar.scroll.isVisible()
     space.pinned.remove(b) if b in space.pinned else None

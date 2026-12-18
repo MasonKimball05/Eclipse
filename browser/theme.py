@@ -31,6 +31,40 @@ def mix(a: QColor, b: QColor, t: float) -> QColor:
                            a.blueF() * (1 - t) + b.blueF() * t)
 
 
+def right_to_left(text: str) -> bool:
+    """Whether a title reads from the right (its first letter with a direction: Arabic, Hebrew)."""
+    import unicodedata
+    kind = next((k for k in map(unicodedata.bidirectional, text) if k in ("L", "R", "AL")), "L")
+    return kind != "L"
+
+
+FADE = 18  # (the end of a title too long for its row, fading out over this many points)
+
+
+def faded_title(text: str, font, color: QColor, width: int, height: int, ratio: float) -> QPixmap:
+    """A title too long for its row, as a picture that fades out at its end: no dots, so more of it is there. One
+    that reads from the right keeps the dots (cut at the right, it would lose its beginning)."""
+    from PyQt6.QtGui import QFontMetrics
+    picture = QPixmap(round(width * ratio), round(height * ratio))
+    picture.setDevicePixelRatio(ratio)
+    picture.fill(Qt.GlobalColor.transparent)
+    p = QPainter(picture)
+    p.setFont(font)
+    p.setPen(color)
+    area = QRectF(0, 0, width, height)
+    if right_to_left(text):
+        text = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, width)
+    p.drawText(area, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextSingleLine), text)
+    if not right_to_left(text):
+        fade = QLinearGradient(max(width - FADE, 0), 0, width, 0)
+        fade.setColorAt(0, QColor(0, 0, 0, 255))
+        fade.setColorAt(1, QColor(0, 0, 0, 0))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        p.fillRect(area, fade)
+    p.end()
+    return picture
+
+
 def rgba(c: QColor, alpha: float | None = None) -> str:
     a = c.alphaF() if alpha is None else alpha
     return f"rgba({c.red()}, {c.green()}, {c.blue()}, {round(a * 255)})"
@@ -627,6 +661,11 @@ def stylesheet(t: Theme) -> str:
     panel_text = rgba(t.panel_text)
     panel_dim = rgba(t.panel_text, 0.5)
     panel_line = rgba(t.panel_text, 0.10)
+    # Everything that floats over a page (the command bar, find, toasts, previews, questions) is made of the same
+    # thing: a breath of the Space's color at the top, and an edge that leans toward it
+    floating = (f"background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+                f"stop:0 {rgba(mix(t.panel, t.accent, 0.10 if t.dark else 0.06))}, stop:1 {panel}); "
+                f"border: 1px solid {rgba(mix(t.panel_text, t.accent, 0.5), 0.20)};")
     return f"""
     QCheckBox {{ spacing: 8px; }}
     QCheckBox::indicator {{ width: 30px; height: 18px; image: url({switch_off}); }}
@@ -717,26 +756,27 @@ def stylesheet(t: Theme) -> str:
                         stop: 0.5 rgba(255, 255, 255, 0.85), stop: 1 rgba(255, 255, 255, 0)); }}
 
     #LinkLabel, #Toast {{
-        background: {panel}; color: {panel_text}; border: 1px solid {panel_line};
-        border-radius: 7px; padding: 4px 9px; font-size: 12px;
+        {floating} color: {panel_text};
+        border-radius: 9px; padding: 4px 10px; font-size: 12px;
     }}
-    #Toast {{ padding: 0; border-radius: 10px; }}
+    #Toast {{ padding: 0; border-radius: 14px; }}
+    QLabel#Toast {{ padding: 8px 14px; }}  /* (a small window's: just its words) */
     #ToastText {{ color: {panel_text}; font-size: 13px; background: transparent; border: none; padding: 1px 0; }}
     QPushButton#ToastAction {{
-        background: {rgba(t.accent, 0.18)}; color: {panel_text}; border: none; border-radius: 6px;
+        background: {rgba(t.accent, 0.18)}; color: {panel_text}; border: none; border-radius: 8px;
         padding: 3px 10px; font-size: 12px; font-weight: 600;
     }}
     QPushButton#ToastAction:hover {{ background: {rgba(t.accent, 0.32)}; }}
     /* (in a light Space a white toast vanished against a white page: there it's a dark heads-up instead) */
     {"" if t.dark else """
-    #Toast { background: rgba(28, 28, 32, 0.94); border: 1px solid rgba(255, 255, 255, 0.08); }
+    #Toast { background: rgba(28, 28, 32, 0.94); color: #f2f2f4; border: 1px solid rgba(255, 255, 255, 0.08); }
     #ToastText { color: #f2f2f4; }
     QPushButton#ToastAction { background: rgba(255, 255, 255, 0.14); color: #f2f2f4; }
     QPushButton#ToastAction:hover { background: rgba(255, 255, 255, 0.24); }
     """}
 
-    #FindBar {{ background: {panel}; border: 1px solid {panel_line}; border-radius: 10px; }}
-    #NotificationBanner {{ background: {panel}; border: 1px solid {panel_line}; border-radius: 12px; }}
+    #FindBar {{ {floating} border-radius: 14px; }}
+    #NotificationBanner {{ {floating} border-radius: 16px; }}
     #BannerTitle {{ color: {panel_text}; font-weight: 600; font-size: 13px; }}
     #BannerBody {{ color: {panel_text}; font-size: 12px; }}
     #BannerSite {{ color: {rgba(t.accent_text)}; font-size: 11px; }}
@@ -745,16 +785,16 @@ def stylesheet(t: Theme) -> str:
         background: {rgba(t.accent)}; color: {rgba(t.on_accent)}; border-radius: 8px; padding: 0 5px;
         font-size: 10px; font-weight: 700; min-width: 6px;
     }}
-    #PermissionPrompt {{ background: {panel}; border: 1px solid {panel_line}; border-radius: 12px; }}
+    #PermissionPrompt {{ {floating} border-radius: 16px; }}
     #PermissionPrompt QLabel {{ color: {panel_text}; font-size: 13px; }}
     #PermissionPrompt QLabel#PromptDetail {{ color: {panel_dim}; font-size: 11px; }}
     #PermissionPrompt QPushButton {{
-        padding: 5px 12px; border-radius: 7px; border: 1px solid {panel_line}; background: transparent;
+        padding: 5px 12px; border-radius: 9px; border: 1px solid {panel_line}; background: transparent;
         color: {panel_text};
     }}
     #PermissionPrompt QPushButton:hover {{ background: {rgba(t.accent, 0.12)}; }}
     /* (a pale Space color would look like a disabled button: those get the system blue, as switches do) */
-    QPushButton#PermissionAllow {{ background: {rgba(control)}; color: {rgba(on_control)}; border: none; border-radius: 7px; }}
+    QPushButton#PermissionAllow {{ background: {rgba(control)}; color: {rgba(on_control)}; border: none; border-radius: 9px; }}
     QPushButton#PermissionAllow:disabled {{ background: {rgba(control, 0.45)}; }}
 
     /* Every button answers the pointer: a little brighter, or a soft backdrop behind an icon */
@@ -793,7 +833,7 @@ def stylesheet(t: Theme) -> str:
     }}
     #CommandPanel QTextBrowser#Answer {{ font-size: 14px; }}
 
-    #PreviewCard {{ background: {panel}; border: 1px solid {panel_line}; border-radius: 12px; }}
+    #PreviewCard {{ {floating} border-radius: 16px; }}
     /* Ask About This Page: a second sidebar on the window's own colors, made like the first */
     #PageChat {{ background: transparent; }}
     #WebPanel {{ background: transparent; }}
@@ -818,7 +858,7 @@ def stylesheet(t: Theme) -> str:
         padding: 8px 10px; font-size: 13px; selection-background-color: {rgba(t.accent, 0.45)};
     }}
     QLineEdit#PageChatInput:focus {{ border: 1px solid {rgba(t.accent_text, 0.7)}; }}
-    #TabPreview {{ background: {panel}; border: 1px solid {panel_line}; border-radius: 12px; }}
+    #TabPreview {{ {floating} border-radius: 16px; }}
     #TabPreviewTitle {{ color: {panel_text}; font-size: 13px; font-weight: 600; }}
     #TabPreviewHost {{ color: {rgba(t.panel_text, 0.6)}; font-size: 11px; }}
     #TabPreviewLive {{ color: {panel_text}; font-size: 12px; background: {rgba(t.panel_text, 0.05)}; border-radius: 7px; }}
@@ -826,17 +866,21 @@ def stylesheet(t: Theme) -> str:
     #PreviewTitle {{ color: {panel_text}; font-size: 14px; font-weight: 600; }}
     #PreviewSummary {{ color: {panel_dim}; font-size: 13px; }}
 
-    #CommandPanel {{ background: {panel}; border: 1px solid {panel_line}; border-radius: 14px; }}
+    #CommandPanel {{ {floating} border-radius: 20px; }}  /* (as command_bar.PANEL_RADIUS) */
     #CommandInput {{
-        background: transparent; border: none; color: {panel_text}; font-size: 18px;
-        padding: 14px 16px; selection-background-color: {rgba(t.accent, 0.45)}; selection-color: {panel_text};
+        background: transparent; border: none; color: {panel_text}; font-size: 19px;
+        padding: 18px 20px 18px 54px; selection-background-color: {rgba(t.accent, 0.45)}; selection-color: {panel_text};
     }}
     #SitePill {{
         background: {rgba(t.accent, 0.9)}; color: {rgba(t.on_accent)}; font-size: 14px; font-weight: 600;
         border-radius: 8px; padding: 3px 9px;
     }}
-    #CommandDivider {{ background: {panel_line}; }}
-    #CommandList {{ background: transparent; border: none; outline: 0; padding: 6px; }}
+    #TabHint {{
+        background: {rgba(t.panel_text, 0.08)}; color: {rgba(t.panel_text, 0.65)}; font-size: 11px; font-weight: 600;
+        border-radius: 8px; padding: 4px 9px;
+    }}
+    #CommandDivider {{ background: {panel_line}; margin: 0 20px; }}
+    #CommandList {{ background: transparent; border: none; outline: 0; padding: 8px; }}
 
     QToolButton#ShieldButton, QToolButton#ExtButton {{
         background: transparent; border: none; border-radius: 6px; padding: 1px 5px;

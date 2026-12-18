@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 import qtawesome as qta
-from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, QUrl
+from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
@@ -31,7 +31,7 @@ from .shortcuts import for_here
 from .storage import remembered
 from .storage import favicon
 from .sidebar import tab_icon
-from .theme import legible, letter_icon, mix, quiet_scrollbars
+from .theme import legible, letter_icon, quiet_scrollbars, right_to_left
 
 SEARCH_ENGINES = {
     "google": ("Google", "https://www.google.com/search?q={}"),
@@ -170,7 +170,10 @@ def matches_query(words: list[str], within: str) -> bool:
     return all(word in within for word in words)
 
 
-ROW_HEIGHT = 42
+ROW_HEIGHT = 44
+PANEL_RADIUS, LIST_PAD = 20, 8  # (as theme.py's #CommandPanel and #CommandList)
+ROW_RADIUS = PANEL_RADIUS - LIST_PAD  # (the rows' corners follow the panel's)
+GLYPH, GLYPH_LEFT, TEXT_LEFT = 20, 21, 54  # the box's magnifying glass, and where its text starts (#CommandInput)
 MAX_ROWS = 8
 MIN_ROWS = 3  # (however short the window)
 BOTTOM_ROOM = 16  # (kept clear below the panel)
@@ -242,6 +245,20 @@ SAY_MS = 250  # (the highlighted row, said once the typing or arrowing settles)
 GLIDE_MS = 150  # the highlight moving to the next row (shorter, most of it went by in a frame or two: a jump)
 
 
+def runs(title: str, words: list[str]) -> list[tuple[str, bool]]:
+    """`title` in pieces, each with whether it's what you typed (drawn bolder): "Counties of France", ["cou"] →
+    [("Cou", True), ("nties of France", False)]. A single letter is in everything, so it marks nothing."""
+    words = [w for w in words if len(w) > 1]
+    if not words:
+        return [(title, False)]
+    found = re.split("(" + "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)) + ")", title,
+                     flags=re.IGNORECASE)
+    return [(part, i % 2 == 1) for i, part in enumerate(found) if part]
+
+
+HINT = 22  # (the Return key at the end of the chosen row: every row keeps its room, so labels don't shift)
+
+
 class ResultDelegate(QStyledItemDelegate):
     def __init__(self, bar):
         super().__init__(bar)
@@ -258,45 +275,50 @@ class ResultDelegate(QStyledItemDelegate):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        highlight = QColor(theme.accent)
-        highlight.setAlphaF(0.85 if not theme.dark else 0.65)
         glide = self.bar.highlight_y
-        under = 0.0  # how much of the highlight is behind this row's text (0 to 1)
         if glide is not None:
             # The highlight on its way from one row to the next: each row paints its own slice of it
             moving = QRectF(rect.left(), glide + 1, rect.width(), rect.height())
             if moving.intersects(QRectF(option.rect)):
-                path = QPainterPath()
-                path.addRoundedRect(moving, 9, 9)
                 painter.setClipRect(option.rect)
-                painter.fillPath(path, highlight)
+                self._highlight(painter, moving, theme)
                 painter.setClipping(False)
-                under = moving.intersected(rect).height() / max(rect.height(), 1)
         elif option.state & QStyle.StateFlag.State_Selected:
-            path = QPainterPath()
-            path.addRoundedRect(rect, 9, 9)
-            painter.fillPath(path, highlight)
-            under = 1.0
-        if under > 0:
-            # (white, or dark on a pale Space color) as the highlight comes under it: the text turned at once,
-            # before the highlight got there, and flickered against it on the way
-            text = mix(text, QColor(theme.on_accent), under)
+            self._highlight(painter, rect, theme)
 
-        icon_rect = QRectF(rect.left() + 12, rect.center().y() - 9, 18, 18)
+        # The icon on a soft tile, the text after it
+        tile = QRectF(rect.left() + 8, rect.center().y() - 14, 28, 28)
+        self._soft(painter, tile, 8, text, 0.07)
+        icon_rect = QRectF(tile.center().x() - 9, tile.center().y() - 9, 18, 18)
         result.icon.paint(painter, icon_rect.toRect())
 
-        left = icon_rect.right() + 12
-        right = rect.right() - 12
+        left = tile.right() + 12
+        right = rect.right() - 10
+        if option.state & QStyle.StateFlag.State_Selected:  # what Return does: this
+            hint = QColor(text)
+            hint.setAlphaF(0.6)
+            qta.icon("ph.arrow-elbow-down-left", color=hint).paint(
+                painter, QRectF(right - 16, rect.center().y() - 8, 16, 16).toRect())
+        right -= HINT
         font = QFont(painter.font())
-        font.setPixelSize(12)
+        font.setPixelSize(11)
         painter.setFont(font)
-        badge_w = painter.fontMetrics().horizontalAdvance(result.badge) if result.badge else 0
+        badge_w = painter.fontMetrics().horizontalAdvance(result.badge) + 16 if result.badge else 0
         if result.badge:
             dim = QColor(text)
-            dim.setAlphaF(0.6)
+            dim.setAlphaF(0.65)
+            pill = QRectF(right - badge_w, rect.center().y() - 10, badge_w, 20)
+            if result.badge == "Tab":  # (a key to press, not a label: drawn as one)
+                self._soft(painter, pill, 5, text, 0.10)
+                edge = QColor(text)
+                edge.setAlphaF(0.30)
+                painter.setPen(QPen(edge, 1))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
+            else:
+                self._soft(painter, pill, 10, text, 0.07)
             painter.setPen(dim)
-            painter.drawText(QRectF(right - badge_w, rect.top(), badge_w, rect.height()),
-                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, result.badge)
+            painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, result.badge)
             right -= badge_w + 14
 
         font.setPixelSize(14)
@@ -305,22 +327,47 @@ class ResultDelegate(QStyledItemDelegate):
         fm = painter.fontMetrics()
         title = fm.elidedText(result.title, Qt.TextElideMode.ElideRight, int((right - left) * 0.7))
         painter.setPen(text)
-        painter.drawText(QRectF(left, rect.top(), right - left, rect.height()),
-                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+        x = left
+        whole = result.title.lower() == " ".join(self.bar.words)  # (a search for what you typed: all of it is)
+        # (a right-to-left title is drawn whole: in pieces, they'd come out in the wrong order)
+        pieces = [(title, False)] if right_to_left(title) or whole else runs(title, self.bar.words)
+        for piece, typed in pieces:
+            font.setWeight(QFont.Weight.Bold if typed else QFont.Weight.Medium)
+            painter.setFont(font)
+            painter.drawText(QRectF(x, rect.top(), max(right - x, 0), rect.height()),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, piece)
+            x += painter.fontMetrics().horizontalAdvance(piece)
 
         if result.subtitle:
-            sub_left = left + fm.horizontalAdvance(title) + 10
+            sub_left = x + 10
             font.setPixelSize(12)
             font.setWeight(QFont.Weight.Normal)
             painter.setFont(font)
             dim = QColor(text)
             dim.setAlphaF(0.5)
             painter.setPen(dim)
-            sub = painter.fontMetrics().elidedText("— " + result.subtitle, Qt.TextElideMode.ElideRight,
+            sub = painter.fontMetrics().elidedText(result.subtitle, Qt.TextElideMode.ElideRight,
                                                    int(max(right - sub_left, 0)))
             painter.drawText(QRectF(sub_left, rect.top(), right - sub_left, rect.height()),
                              Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, sub)
         painter.restore()
+
+    @staticmethod
+    def _soft(painter, rect, radius, color, alpha):
+        painter.setPen(Qt.PenStyle.NoPen)
+        fill = QColor(color)
+        fill.setAlphaF(alpha)
+        painter.setBrush(fill)
+        painter.drawRoundedRect(rect, radius, radius)
+
+    def _highlight(self, painter, rect, theme):
+        """The chosen row: the Space's color, see-through (so the text on it stays as it is), with a fine edge."""
+        self._soft(painter, rect, ROW_RADIUS, theme.accent, 0.30 if theme.dark else 0.16)
+        edge = QColor(theme.accent)
+        edge.setAlphaF(0.55 if theme.dark else 0.40)
+        painter.setPen(QPen(edge, 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), ROW_RADIUS - 0.5, ROW_RADIUS - 0.5)
 
 
 SHADOW_BLUR, SHADOW_DROP, SHADOW_ALPHA = 48, 12, 90  # the panel's shadow: how soft, how far down, how dark
@@ -338,6 +385,8 @@ class CommandBar(QWidget):
         self.browser = browser
         self.mode = "new"
         self.request = None
+        self.words: list[str] = []  # (what's typed, to mark in the results)
+        self._completion = None  # (the address finished for you as you type: _autocomplete)
         self._ranked_from, self._ranked_at = None, 0.0  # (the history _ranked was made from, and when)
         self._ranked, self._from_history, self._haystacks = [], [], []
         self._copied_at = 0.0  # when the clipboard last changed (macOS tells us as the app comes forward)
@@ -361,11 +410,18 @@ class CommandBar(QWidget):
         self.input.setPlaceholderText("Search or Enter URL…")
         self.input.textChanged.connect(self.update_results)
         self.input.installEventFilter(self)
+        self.glyph = QLabel(self.input)  # (a magnifying glass, in the theme's color: _draw_glyph)
+        self.glyph.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.glyph.setFixedSize(GLYPH, GLYPH)
         # Tab-to-search: a pill naming the site sits at the start of the box
         self.site = None
         self.site_pill = QLabel(self.input)
         self.site_pill.setObjectName("SitePill")
         self.site_pill.hide()
+        self.tab_hint = QLabel(self.input)  # ("Tab to search YouTube", at the end of the box, when Tab would)
+        self.tab_hint.setObjectName("TabHint")
+        self.tab_hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.tab_hint.hide()
         self.divider = QFrame()
         self.divider.setObjectName("CommandDivider")
         self.divider.setFixedHeight(1)
@@ -403,6 +459,7 @@ class CommandBar(QWidget):
         self.browser.emit("command_bar_opened")  # (your GitHub repos, say, refreshed for next time)
         self._set_site(None)
         self.input.setPlaceholderText("Open a page next to this one…" if mode == "split" else "Search or Enter URL…")
+        self._draw_glyph()
         self.setGeometry(self.parentWidget().rect())
         self._intro = 0.0
         self.show()
@@ -414,6 +471,11 @@ class CommandBar(QWidget):
         self.update_results()
         self._quiet = False
         self._prev_typed = ""  # the starting text is selected, so the first key typed replaces it
+
+    def _draw_glyph(self):
+        color = QColor(self.browser.theme.accent_text)
+        self.glyph.setPixmap(qta.icon("ph.magnifying-glass", color=color).pixmap(QSize(GLYPH, GLYPH),
+                                                                              self.devicePixelRatioF()))
 
     def _rank_history(self):
         """History, most used first, and each entry's words to look through: kept from one opening to the next while
@@ -444,22 +506,51 @@ class CommandBar(QWidget):
         if not self.panel.geometry().contains(event.position().toPoint()):
             self.close_bar()
 
+    def _clear_of_sidebar(self) -> tuple[int, int]:
+        """From where to where the panel can go. macOS draws the native sidebar over everything Qt draws, so in a
+        smaller window, where the panel reached it, the tabs' names showed through: there it keeps to the page."""
+        body = getattr(getattr(self.browser, "sidebar", None), "native", None)
+        if body is None or not body.container.isVisible():
+            return 0, self.width()
+        left = self.mapFromGlobal(body.container.mapToGlobal(QPoint(0, 0))).x()
+        right = left + body.container.width()
+        start, end = (right + 16, self.width() - 16) if left + right < self.width() else (16, left - 16)
+        return (start, end) if end - start >= 300 else (0, self.width())  # (no room at all: over it, then)
+
     def _place_panel(self):
-        width = min(660, self.width() - 80)
+        start, end = self._clear_of_sidebar()
+        width = min(680, self.width() - 80, end - start)
         answering = self.answer.isVisible()
         top = int(self.height() * 0.17)
         # As many rows as fit above the window's bottom edge (a short window: fewer, the rest scrolled to)
-        room = (self.height() - top - BOTTOM_ROOM - self.input.sizeHint().height() - 13) // ROW_HEIGHT
+        room = (self.height() - top - BOTTOM_ROOM - self.input.sizeHint().height() - 2 * LIST_PAD - 1) // ROW_HEIGHT
         rows = 0 if answering else min(self.list.count(), MAX_ROWS, max(MIN_ROWS, room))
-        list_h = rows * ROW_HEIGHT + 12 if rows else 0
+        list_h = rows * ROW_HEIGHT + 2 * LIST_PAD if rows else 0
         self.list.setFixedHeight(list_h)
         self.list.setVisible(bool(rows))
         self.divider.setVisible(bool(rows) or answering)
         body_h = self.answer.height() if answering else list_h
         height = self.input.sizeHint().height() + (body_h + 1 if body_h else 0)
         drop = round((1 - self._intro) * 12)  # arriving, it drifts down the last few points
-        self.panel.setGeometry((self.width() - width) // 2, top - drop, width, height)
+        left = min(max((self.width() - width) // 2, start), end - width)  # (centered, where that's clear)
+        self.panel.setGeometry(left, top - drop, width, height)
+        self.glyph.move(GLYPH_LEFT, (self.input.sizeHint().height() - GLYPH) // 2)
+        self._show_tab_hint(width)
         self.update()  # (its shadow, drawn here, goes where it goes)
+
+    def _show_tab_hint(self, width):
+        """At the end of the box, what Tab would do, if what's typed is a site it can search (and there's room)."""
+        typed = self._typed().strip()
+        site = site_for_tab(typed) if self.site is None and " " not in typed else None
+        if site is not None:
+            self.tab_hint.setText(f"Tab to search {SITE_SEARCHES[site][0]}")
+            self.tab_hint.adjustSize()
+            used = TEXT_LEFT + self.input.fontMetrics().horizontalAdvance(self.input.text())
+            left = width - self.tab_hint.width() - 18
+            self.tab_hint.move(left, (self.input.sizeHint().height() - self.tab_hint.height()) // 2)
+            if used + 16 > left:
+                site = None
+        self.tab_hint.setVisible(site is not None)
 
     def paintEvent(self, event):
         # The dimmed page behind the bar, fading in with it, and the panel's shadow
@@ -484,7 +575,8 @@ class CommandBar(QWidget):
         picture.fill(Qt.GlobalColor.transparent)
         scene = QGraphicsScene(0, 0, picture.width() / ratio, picture.height() / ratio)
         shape = QPainterPath()
-        shape.addRoundedRect(QRectF(SHADOW_BLUR, SHADOW_BLUR, size.width(), size.height()), 14, 14)
+        shape.addRoundedRect(QRectF(SHADOW_BLUR, SHADOW_BLUR, size.width(), size.height()),
+                             PANEL_RADIUS, PANEL_RADIUS)
         item = QGraphicsPathItem(shape)
         item.setPen(QPen(Qt.PenStyle.NoPen))
         item.setBrush(QColor(0, 0, 0, SHADOW_ALPHA))
@@ -591,7 +683,7 @@ class CommandBar(QWidget):
             name = SITE_SEARCHES[site][0]
             self.site_pill.setText(name)
             self.site_pill.adjustSize()
-            self.site_pill.move(14, (self.input.height() - self.site_pill.height()) // 2)
+            self.site_pill.move(TEXT_LEFT - 4, (self.input.height() - self.site_pill.height()) // 2)
             self.site_pill.show()
             self.input.setTextMargins(self.site_pill.width() + 8, 0, 0, 0)
             self.input.clear()
@@ -739,6 +831,7 @@ class CommandBar(QWidget):
         completed = self._autocomplete(typed) if self.input.hasFocus() or not self._quiet else None
         query = typed.strip()
         q = query.lower()
+        self.words = q.split()
         results: list[Result] = []
         store = self.browser.store
         theme = self.browser.theme

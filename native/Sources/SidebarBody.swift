@@ -24,6 +24,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private let rowHeight: CGFloat = 34
+/// A row's highlight, short of its row above and below: two side by side (the tab you're on, the one under the pointer)
+/// have a gap between them. The row itself is still rowHeight, with no dead strip between rows to click or drop on.
+private let rowInset: CGFloat = 1.5
 private let indent: CGFloat = 16
 
 private func rgba(_ value: Any?) -> Color {
@@ -86,6 +89,7 @@ struct SidebarBodyView: View {
     // row (their dictionaries can't be compared to tell nothing had changed): a stall as a swipe began and stopped,
     // and work on every frame between
     @State private var track = ScrollTrack()
+    @State private var pointer = ListPointer()  // (not watched here: only the × of the tab you're on is drawn for it)
     @State private var headingFor: String?  // (the Space a swipe's been said to be on its way to)
     @StateObject private var meter = FrameMeter()  // (the benchmark's: frames counted while a switch is measured)
 
@@ -113,6 +117,8 @@ struct SidebarBodyView: View {
         .scrollClipDisabled(false)
         .coordinateSpace(.named("sidebarBody"))
         .background(MeterView(meter: meter).frame(width: 1, height: 1))
+        .environmentObject(pointer)
+        .onHover { pointer.inside = $0 }
         .onAppear {
             current = model.string("current")
             settling.onTouch = { [track] in track.landing = false }  // (fingers on it again: not done with after all)
@@ -909,8 +915,9 @@ private struct SpaceList: View, Equatable {
                         NodeView(node: node, depth: 0, section: "today", index: index, parent: nil, locked: false,
                                  look: look, model: model, shared: shared, space: space.str("id"))
                             .equatable()
+                            // (closed, it fades where it is as the rows under it come up: going down, it crossed them)
                             .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)),
-                                                    removal: .opacity.combined(with: .move(edge: .bottom))))
+                                                    removal: .opacity.combined(with: .scale(scale: 0.96))))
                     }
                     Color.clear.frame(height: 40)  // (room to drop a tab at the end of Today)
                         .contentShape(Rectangle())
@@ -1126,7 +1133,7 @@ private struct RowDrop: ViewModifier {
             .overlay {
                 if self.into {
                     RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(look.text.opacity(0.7), lineWidth: 1.5)
-                        .padding(1)
+                        .padding(.horizontal, 1).padding(.vertical, rowInset)
                 }
             }
             .modifier(DropSpotPlace(key: "row \(space) \(id)", look: look, spot: DropSpot(
@@ -1539,7 +1546,7 @@ private struct TabRow: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: rowHeight)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(rowFill))
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(rowFill).padding(.vertical, rowInset))
             .contentShape(Rectangle())
             .onHover(perform: hovered)
             .onChange(of: dragging) { now in if now { hovered(false) } }
@@ -1581,11 +1588,9 @@ private struct TabRow: View {
             if tab.flag("away") {
                 Text("/").font(.system(size: 11)).foregroundStyle(look.text.opacity(0.4))
             }
-            Text(tab.str("title"))
+            FadingTitle(text: tab.str("title"), fills: true)
                 .font(.system(size: 13, weight: tab.flag("fresh") ? .bold : .medium))
                 .foregroundStyle(look.text.opacity(tab.flag("dim") ? 0.72 : 1))
-                .lineLimit(1)
-            Spacer(minLength: 0)
             if !tab.str("badge").isEmpty {
                 Text(tab.str("badge"))
                     .font(.system(size: 10, weight: .bold))
@@ -1599,17 +1604,19 @@ private struct TabRow: View {
                           look: look) { model.act("audio", ["id": id]) }
                     .help(tab.str("audio") == "muted" ? "Unmute Tab" : "Mute Tab")
             }
-            if (hovering || tab.flag("selected")) && !tab.str("close").isEmpty {
-                RowButton(symbol: tab.str("close") == "unload" ? "minus" : "xmark", look: look) {
-                    model.act("close", ["id": id])
+            if !tab.str("close").isEmpty && (hovering || tab.flag("selected")) {
+                WhilePointed(always: hovering) {
+                    RowButton(symbol: tab.str("close") == "unload" ? "minus" : "xmark", look: look) {
+                        model.act("close", ["id": id])
+                    }
+                    .help(tab.str("close") == "unload" ? "Unload Tab" : tab.flag("selected") ? "Close Tab (⌘W)" : "Close Tab")
                 }
-                .help(tab.str("close") == "unload" ? "Unload Tab" : tab.flag("selected") ? "Close Tab (⌘W)" : "Close Tab")
             }
         }
         .padding(.leading, 10 + CGFloat(depth) * indent)
         .padding(.trailing, 5)
         .frame(height: rowHeight)
-        .background { RoundedRectangle(cornerRadius: 9, style: .continuous).fill(rowFill) }
+        .background { RoundedRectangle(cornerRadius: 9, style: .continuous).fill(rowFill).padding(.vertical, rowInset) }
         .contentShape(Rectangle())
         .background(GeometryReader { geometry in
             // (where the row is, kept without redrawing it: its tab preview opens beside it)
@@ -1649,6 +1656,62 @@ private struct TabRow: View {
         }
         .frame(width: 16, height: 16)
         .modifier(HomeButton(away: tab.flag("away"), part: $part) { model.act("home", ["id": id]) })
+    }
+}
+
+/// Whether the pointer's in the sidebar's list. Only the tab you're on watches it, so coming and going draws one row.
+final class ListPointer: ObservableObject {
+    @Published var inside = false
+}
+
+@available(macOS 14, *)
+/// The × of the tab you're on: there while the pointer's anywhere in the list (closing several in a row, each next
+/// one's is already under it), gone while you read, so the title has its room.
+private struct WhilePointed<Content: View>: View {
+    @EnvironmentObject private var pointer: ListPointer
+    let always: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if always || pointer.inside { content() }
+    }
+}
+
+@available(macOS 14, *)
+/// A title that fades out at its end when it's too long: no dots, so more of it is there.
+private struct FadingTitle: View {
+    let text: String
+    var fills = false  // (takes all the room there is, to the row's end: no spacer after it)
+
+    /// Reads from the right (Arabic, Hebrew): keeps the dots, as cut at the right it would lose its beginning.
+    private var rightToLeft: Bool {
+        let first = text.unicodeScalars.first { $0.properties.isAlphabetic }
+        return first.map { (0x0590...0x08FF).contains($0.value) || (0xFB1D...0xFEFC).contains($0.value) } ?? false
+    }
+
+    var body: some View {
+        if rightToLeft {
+            Text(text).lineLimit(1).frame(maxWidth: fills ? .infinity : nil, alignment: .leading)
+        } else {
+            // (a plain title gives it its size, so the row's laid out as ever; what's seen is drawn over it)
+            Text(text).lineLimit(1).hidden()
+                .frame(maxWidth: fills ? .infinity : nil, alignment: .leading)
+                .overlay(alignment: .leading) {
+                    ViewThatFits(in: .horizontal) {
+                        Text(text).lineLimit(1).fixedSize()
+                        Text(text).lineLimit(1).fixedSize()
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                            .clipped()
+                            .mask {
+                                HStack(spacing: 0) {
+                                    Color.black
+                                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                        .frame(width: 18)
+                                }
+                            }
+                    }
+                }
+        }
     }
 }
 
@@ -1698,7 +1761,8 @@ private struct FolderRow: View {
                 }
             }
             if !compact {
-                Text(folder.str("name")).font(.system(size: 13, weight: .medium)).foregroundStyle(look.text).lineLimit(1)
+                FadingTitle(text: folder.str("name"))
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(look.text)
                 if folder.flag("live") {  // (a Live Folder: fills itself from its feed)
                     Image(systemName: "dot.radiowaves.left.and.right")
                         .font(.system(size: 9, weight: .semibold))
@@ -1716,7 +1780,8 @@ private struct FolderRow: View {
         .help(compact ? "\(folder.str("name"))\n\(folder.str("tip"))".trimmingCharacters(in: .whitespacesAndNewlines)
                       : folder.str("tip"))
         .frame(height: rowHeight)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? look.hover : .clear))
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? look.hover : .clear)
+            .padding(.vertical, rowInset))
         .contentShape(Rectangle())
         .onHover { now in
             hovering = now && !track.moving && model.string("dragging").isEmpty
@@ -1766,7 +1831,8 @@ private struct NewTabRow: View {
         .padding(.leading, compact ? 0 : 10)
         .help(compact ? "New Tab" : "")
         .frame(height: rowHeight)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? look.hover : .clear))
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? look.hover : .clear)
+            .padding(.vertical, rowInset))
         .contentShape(Rectangle())
         .onHover { now in
             hovering = now && !track.moving && model.string("dragging").isEmpty

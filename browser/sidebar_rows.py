@@ -12,7 +12,7 @@ from .sidebar_common import (GITHUB_SECTION_ICONS, HoverFade, INDENT, ROW_BUTTON
                              ROW_SPACING, TABS_MIME, TAB_MIME, WAKE_AHEAD_MS, _row_icon, _with_alpha, compact,
                              home_icon, is_away, left_its_site, repolish, tab_icon)
 from .tab_titles import shown_title
-from .theme import plain_tip
+from .theme import faded_title, plain_tip
 
 
 def dragged_together(widget) -> list:
@@ -96,6 +96,22 @@ def start_drag(widget, node_id, press_pos):
         if isinstance(section, TabSection):
             # After the drop has had its chance to rebuild the list (it moves the tab a pass later)
             QTimer.singleShot(120, lambda s=section, r=row: not sip.isdeleted(s) and s.drag_ended(r))
+
+
+def _draw_title(p, area, text, font, color, ratio, kept):
+    """A row's title, fading out at its end if it's too long. Returns what it made, to hand back next time (`kept`):
+    the picture's only made again when something about it changes."""
+    key = (text, area.width(), area.height(), font.key(), color.rgba(), ratio)
+    if kept is None or kept[0] != key:
+        fits = QFontMetrics(font).horizontalAdvance(text) <= area.width()
+        kept = (key, None if fits else faded_title(text, font, color, area.width(), area.height(), ratio))
+    if kept[1] is None:
+        p.setFont(font)
+        p.setPen(color)
+        p.drawText(area, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+    else:
+        p.drawPixmap(area.topLeft(), kept[1])
+    return kept
 
 
 class DraggableTab:
@@ -306,13 +322,8 @@ class TabRow(HoverFade, DraggableTab, QFrame):
             p.setPen(_with_alpha(QColor(theme.text), 0.55))
             p.drawText(parts["slash"], Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "/")
         title = parts["title"]
-        key = (self._title, title.width(), self._fresh)
-        if self._elided is None or self._elided[0] != key:
-            text = QFontMetrics(title_font).elidedText(self._title, Qt.TextElideMode.ElideRight, title.width())
-            self._elided = (key, text)
-        p.setFont(title_font)
-        p.setPen(_with_alpha(QColor(theme.text), 0.72) if self._unloaded else QColor(theme.text))
-        p.drawText(title, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._elided[1])
+        color = _with_alpha(QColor(theme.text), 0.72) if self._unloaded else QColor(theme.text)
+        self._elided = _draw_title(p, title, self._title, title_font, color, self.devicePixelRatioF(), self._elided)
         if "badge" in parts:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(theme.accent))
@@ -396,7 +407,10 @@ class TabRow(HoverFade, DraggableTab, QFrame):
         self._update_close()
 
     def _update_close(self):
-        visible = self.selected or self.underMouse()
+        # (the tab you're on shows it while the pointer's anywhere in the sidebar: closing several in a row, each next
+        # one's is already there. Away from it, its title has the room)
+        visible = self.underMouse() or (self.selected and getattr(getattr(self.browser, "sidebar", None),
+                                                                    "pointer_inside", False))
         if self.kind == PINNED:
             visible = visible and self.tab.view is not None
         self._show_close = visible
@@ -493,13 +507,8 @@ class FolderRow(HoverFade, QFrame):
             p.drawText(QRect(right - width, 0, width, ROW_HEIGHT), Qt.AlignmentFlag.AlignVCenter, self.count_text)
             right -= width + ROW_SPACING
         width = max(10, right - x)
-        key = (self.folder.name, width)
-        if self._elided is None or self._elided[0] != key:
-            self._elided = (key, QFontMetrics(name_font).elidedText(self.folder.name, Qt.TextElideMode.ElideRight, width))
-        p.setFont(name_font)
-        p.setPen(text)
-        p.drawText(QRect(x, 0, width, ROW_HEIGHT), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                   self._elided[1])
+        self._elided = _draw_title(p, QRect(x, 0, width, ROW_HEIGHT), self.folder.name, name_font, QColor(text),
+                                   self.devicePixelRatioF(), self._elided)
         p.end()
 
     def _github_section(self) -> bool:
