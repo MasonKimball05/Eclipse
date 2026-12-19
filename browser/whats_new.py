@@ -11,11 +11,25 @@ from .shortcuts import for_here
 from .motion import FadesIn
 from .theme import quiet_scrollbars, stylesheet
 
-EDITION = 35
+EDITION = 36
 SETTING = "whats_new_seen"
 
 NOTES = """
 ## This week
+
+- **Read Later**: ⇧⌘E keeps the page you're on, with its text, so you can read it without the internet. Or right-click
+  a link or a tab. Your list is in the Library (⌘Y), and ⌘T finds what's in it.
+- **Listen to This Page**: an article read aloud in one of your Mac's own voices (⌥⇧⌘L, or *Listen* in Reader View),
+  the sentence it's on highlighted. It goes on while you use other tabs, with a card at the bottom of the sidebar to
+  pause it, skip a paragraph or stop it; right-click that for the speed and voice.
+- **Mark up PDFs**: highlight, write notes and text, draw, fill in a form and sign, then save a copy; the original is
+  never changed. *File → Mark Up PDF…*, or right-click one in Downloads. (On a Mac.)
+- **Tabs from your other computers**: see what's open in Today on your other Macs and PCs, in ⌘T and the Library, and
+  open it here. It goes through Sync and is off until you turn it on on each one, in Settings → General.
+- **Opened from the installer?** Eclipse offers to move itself to Applications, where it can update itself, and ejects
+  the installer. (On a Mac.)
+
+## Lately
 
 - **A nicer command bar**: ⌘T is rounder and softer, with a touch of your Space's color. The letters you typed stand
   out in each result, the chosen one shows ↩, and when Tab would search a site the box says so ("Tab to search
@@ -25,9 +39,6 @@ NOTES = """
 - **More of each tab's title**: long titles fade out at the edge instead of ending in dots, and the tab you're on shows
   its × only while the pointer's in the sidebar. Highlighted tabs no longer touch, and a closed tab fades away as the
   others come up.
-
-## Lately
-
 - **Move the window by a page's top bar**: drag an empty part of the top of a page (YouTube's bar, beside the search
   field, say), not only the thin strip above it. Links, buttons and text there work as ever. Settings → Tabs turns it
   off.

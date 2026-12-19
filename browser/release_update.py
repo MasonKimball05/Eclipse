@@ -38,6 +38,17 @@ def work_dir() -> Path:
     return base / "update"
 
 
+def on_installer(bundle: Path) -> bool:
+    """Whether this copy runs from its installer's disk (or where macOS runs one from that was never moved): a disk
+    nothing can be written to, so it can't be updated there."""
+    if TRANSLOCATED in bundle.as_posix():
+        return True
+    try:
+        return bundle.as_posix().startswith("/Volumes/") and bool(os.statvfs(bundle).f_flag & os.ST_RDONLY)
+    except OSError:
+        return False
+
+
 def build_of(bundle: Path) -> int:
     """A copy's build number (CFBundleVersion: the time it was built, like 202610271452); 0 if unknown."""
     try:
@@ -77,6 +88,8 @@ def inspect(bundle: Path, fetch=_fetch_json) -> dict:
     found = {"behind": 1, "build": build, "url": asset["browser_download_url"], "size": asset.get("size", 0),
              "version": release.get("name") or tag, "subjects": notes(release.get("body", "")),
              "notes": (release.get("body") or "")[:6000]}  # (the whole of them, for the update window)
+    if on_installer(bundle):
+        return {**found, "state": "blocked", "reason": f"Move {brand.NAME} to the Applications folder to get updates."}
     if not (os.access(bundle, os.W_OK) and os.access(bundle.parent, os.W_OK)):
         return {**found, "state": "blocked", "reason": f"This account can't change {bundle}."}
     return {**found, "state": "available"}

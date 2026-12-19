@@ -59,14 +59,16 @@ PACKAGE_FILES = ["_cffi_backend.*.so"]
 # Qt's own libraries, only the ones these link to are kept (worked out from the links themselves, so a new
 # need is picked up). The rest (Qt Quick 3D, Designer, multimedia and its FFmpeg, QML…) is about a third of
 # Qt, and never loaded by a browser built on widgets.
-QT_MODULES = ["QtCore", "QtGui", "QtWidgets", "QtNetwork", "QtPdf", "QtPrintSupport", "QtSvg", "QtWebChannel",
+QT_MODULES = ["QtCore", "QtGui", "QtWidgets", "QtNetwork", "QtPdf", "QtPrintSupport", "QtSvg", "QtTextToSpeech",
+              "QtWebChannel",
               "QtWebEngineCore", "QtWebEngineWidgets",
               "QtQuickWidgets", "QtQuick", "QtQml"]  # (the window's GPU surface, made before it's shown: window.py;
                                                       # its binding imports the other two)
 # (every PyQt6 module Eclipse imports must be here: tests/test_release_tool.py checks, and the build's own check
 # imports each one and opens a window, since some are only imported when a window's made)
 QT_PLUGINS = ["platforms", "imageformats", "iconengines", "styles", "tls", "networkinformation", "permissions",
-              "position"]  # (permissions: camera and microphone; position: a site's location)
+              "position", "texttospeech"]  # (permissions: camera and microphone; position: a site's location;
+                                             # texttospeech: Listen to This Page's voices)
 LEAVE_OUT_PYQT = ["bindings", "uic", "lupdate", "qsci"]  # (for building with PyQt, not running it)
 LEAVE_OUT_STDLIB = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "site-packages", "__pycache__",
                     "lib2to3", "pydoc_data", f"config-{sys.version_info.major}.{sys.version_info.minor}-darwin"}
@@ -469,6 +471,11 @@ def _team(identity: str) -> str:
 
 DMG_SIZE = (660, 420)  # (the window, in points)
 DMG_ICONS = {"app": (180, 200), "Applications": (480, 200)}
+# Finder writes the names under the icons in black over a picture, in dark mode too, and a DMG can't choose
+# otherwise: so the picture has a pale label where each name goes (its middle this far below the icon's).
+DMG_LABEL = (112, 24)
+DMG_LABEL_DOWN = 84
+DMG_LABEL_COLOR = "#f3e3bf"
 
 
 def dmg_background(folder: Path) -> Path:
@@ -501,6 +508,12 @@ def dmg_background(folder: Path) -> Path:
         head.moveTo(end)
         head.lineTo(end + QPointF(-14, 9))
         p.drawPath(head)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(DMG_LABEL_COLOR))
+        label_w, label_h = DMG_LABEL
+        for x, y in DMG_ICONS.values():
+            label = QRectF(x - label_w / 2, y + DMG_LABEL_DOWN - label_h / 2, label_w, label_h)
+            p.drawRoundedRect(label, label_h / 2, label_h / 2)
         p.setPen(QColor(242, 242, 244, 210))
         font = QFont("Helvetica Neue", 15)
         font.setWeight(QFont.Weight.DemiBold)

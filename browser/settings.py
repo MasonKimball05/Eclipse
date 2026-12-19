@@ -546,9 +546,12 @@ class SettingsWindow(FadesIn, QWidget):
         self.sync_status.setObjectName("Hint")
         self.sync_status.setWordWrap(True)
         sync_row = self._row("Sync with your other Macs and PCs", "Spaces, their pinned tabs and folders, and "
-                             "Favorites, through iCloud Drive. Today's tabs stay on each computer.", self.sync_box)
+                             "Favorites, through iCloud Drive. Today's tabs aren't synced.", self.sync_box)
         sync_row.layout().itemAt(0).layout().addWidget(self.sync_status)
-        sync_card = self._card([sync_row])
+        tabs_row = self._feature_box("other_tabs", "List your tabs on your other computers", "Each computer's Today "
+                                     "tabs, in ⌘T and the Library on the others, to open there. Goes through Sync; "
+                                     "turn it on on each one.", platforms=("darwin", "win32"), default=False)
+        sync_card = self._card([sync_row, tabs_row])
         if self.browser.feature("sync") is None:
             sync_card.hide()
 
@@ -1358,7 +1361,10 @@ class SettingsWindow(FadesIn, QWidget):
                             "you've changed?", lambda: self._save_shortcuts({}), action="Restore Defaults")
             return
         else:
-            mine = {k: v for k, v in mine.items() if k not in keys}
+            # (an item that has taken one of theirs goes back to its own too, or they'd get nothing back)
+            theirs = {shortcuts.default_of(action) for key, _g, _n, action
+                      in shortcuts.menu_items(self.browser.menuBar()) if key in keys} - {""}
+            mine = {k: v for k, v in mine.items() if k not in keys and v not in theirs}
         self._save_shortcuts(mine)
 
     def _sync_text(self):
@@ -1411,17 +1417,20 @@ class SettingsWindow(FadesIn, QWidget):
     def _sync_on(self, feature, on):
         self._setting("sync", on)
         feature.sync.refresh_setting()
+        others = self.browser.feature("other_tabs")
+        if others is not None:
+            others.setting_changed()  # (it goes through Sync: on and off with it)
         if on:
             feature.sync.run()
         self.sync_status.setText(self._sync_text())
 
-    def _feature_box(self, name, title, hint, platforms=("darwin",)):
-        """A row with a switch for a feature that has a setting by its own name (on unless turned off), on the
-        systems it works on."""
+    def _feature_box(self, name, title, hint, platforms=("darwin",), default=True):
+        """A row with a switch for a feature that has a setting by its own name (on unless turned off, or `default`),
+        on the systems it works on."""
         box = QCheckBox()
-        box.setChecked(self.store.settings.get(name, True))
+        box.setChecked(self.store.settings.get(name, default))
         box.toggled.connect(lambda on: self._toggle_feature(name, on))
-        self._mirror(box, lambda: self.store.settings.get(name, True))
+        self._mirror(box, lambda: self.store.settings.get(name, default))
         row = self._row(title, hint, box)
         if sys.platform not in platforms or self.browser.feature(name) is None:
             row.hide()

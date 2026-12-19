@@ -138,14 +138,19 @@ def default_of(action) -> str:
 
 def apply(bar, overrides: dict) -> int:
     """Give every menu item its shortcut: yours if you changed it, else the one it was built with. How many
-    are yours."""
+    are yours. One you gave an item stays with it alone: a new version's item built with the same one goes
+    without (both having it, the keys would do nothing)."""
     changed = 0
-    for key, _group, _name, action in menu_items(bar):
+    items = menu_items(bar)
+    yours = {overrides[key] for key, *_ in items if overrides.get(key)}
+    for key, _group, _name, action in items:
         if action.property(DEFAULT) is None:
             action.setProperty(DEFAULT, portable(action.shortcut()))
         keys = overrides.get(key, action.property(DEFAULT))
         if key in overrides:
             changed += 1
+        elif keys in yours:
+            keys = ""
         if portable(action.shortcut()) != keys:
             action.setShortcut(QKeySequence(keys))
     return changed

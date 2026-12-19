@@ -663,7 +663,14 @@ class WelcomeFeature(Feature):
 
     def ready(self):
         if self.window.store.is_new and not storage.throwaway():  # (not tests, not --fresh)
-            QTimer.singleShot(800, lambda: self.show(tour=True))
+            QTimer.singleShot(800, self._first)
+
+    def _first(self):
+        """The tour, once Eclipse has been told whether to move out of its installer (moving, the copy in
+        Applications shows it)."""
+        mover = self.window.feature("move_to_applications")
+        show = lambda: self.show(tour=True)
+        mover.after(show) if mover is not None else show()
 
     def show(self, tour=False):
         if self.welcome is not None:

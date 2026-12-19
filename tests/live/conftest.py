@@ -118,6 +118,8 @@ def in_the_background(qapp):
             return False
     _keep_out_of_the_way()
     from browser import native
+    from browser import listen
+    listen.ENGINE = "mock"  # (nothing's ever read out loud: Qt's silent engine)
     native.KEEP_BEHIND = True  # (native pages open behind everything too)
     behind = Behind()
     qapp.installEventFilter(behind)

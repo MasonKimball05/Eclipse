@@ -108,8 +108,10 @@ struct LibraryView: View {
         if entry.flag("web") {
             Button("Copy Link") { model.act("copy", ["id": id]) }
         }
-        Divider()
-        Button(entry.flag("file") ? "Delete…" : "Remove", role: .destructive) { model.act("remove", ["id": id]) }
+        if !entry.flag("fixed") {
+            Divider()
+            Button(entry.flag("file") ? "Delete…" : "Remove", role: .destructive) { model.act("remove", ["id": id]) }
+        }
     }
 }
 

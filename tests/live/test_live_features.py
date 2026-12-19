@@ -706,9 +706,9 @@ def test_a_shortcut_can_be_changed_in_settings(window, monkeypatch):
         QTest.keyClick(cap, key, mods)
         pause(0.05)
     cmd, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
-    type_into("Reader View", Qt.Key.Key_E, cmd | shift)
-    assert shortcuts.portable(item["View › Reader View"].shortcut()) == "Ctrl+Shift+E"
-    assert window.store.settings["shortcuts"] == {"View › Reader View": "Ctrl+Shift+E"}
+    type_into("Reader View", Qt.Key.Key_Y, cmd | shift)
+    assert shortcuts.portable(item["View › Reader View"].shortcut()) == "Ctrl+Shift+Y"
+    assert window.store.settings["shortcuts"] == {"View › Reader View": "Ctrl+Shift+Y"}
     # Taking another item's shortcut asks first, and that item is left without one
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.No)
     type_into("Reader View", Qt.Key.Key_R, cmd)
@@ -725,6 +725,7 @@ def test_a_shortcut_can_be_changed_in_settings(window, monkeypatch):
     settings.shortcut_filter.setText("")
     settings._reset_shortcuts(["View › Reload"])
     assert shortcuts.portable(item["View › Reload"].shortcut()) == "Ctrl+R"
+    assert shortcuts.portable(item["View › Reader View"].shortcut()) == "Ctrl+Alt+R"  # (never both with it)
     settings._reset_shortcuts()  # (Restore Defaults: asked, and said Yes above)
     assert window.store.settings["shortcuts"] == {}
     assert shortcuts.portable(item["View › Reader View"].shortcut()) == "Ctrl+Alt+R"

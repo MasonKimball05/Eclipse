@@ -96,6 +96,9 @@ struct DownloadsView: View {
             Button("Quick Look") { model.act("look", ["id": id]) }
             Button(model.string("finder")) { model.act("reveal", ["id": id]) }
             Button("Copy") { model.act("copy", ["id": id]) }
+            ForEach(Array((item["actions"] as? [String] ?? []).enumerated()), id: \.offset) { index, label in
+                Button(label) { model.act("file_action", ["id": id, "index": index]) }
+            }
             Divider()
         }
         if item.str("state") == "running" {

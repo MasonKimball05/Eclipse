@@ -772,8 +772,8 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
     def handle_new_window(self, source_tab, request, profile=None):
         Dest = QWebEngineNewWindowRequest.DestinationType
         dest = request.destination()
-        if request.requestedUrl().scheme() in ("note", "easel"):
-            return  # (a web page doesn't get to open your notes or easels)
+        if request.requestedUrl().scheme() in ("note", "easel", "article"):
+            return  # (a web page doesn't get to open your notes, easels or kept articles)
         opener = source_tab.view.url().scheme() if source_tab is not None and isinstance(source_tab.view, QWebEngineView) else ""
         if request.requestedUrl().scheme() in ("pbext", "file") and opener not in ("pbext", "file"):
             return  # (nor an extension's own pages or your files: kept as a tab, it'd load later as if you'd opened it)
@@ -1296,6 +1296,8 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
     def open_external(self, url):
         """A link clicked in another app (or passed on the command line). Like Arc, it opens in a
         Little window by default; promote it with ⌘O if you want to keep it."""
+        if url and QUrl(url).isLocalFile() and self.first("open_file", QUrl(url).toLocalFile()):
+            return  # (a PDF: its own window)
         space = self.store.space(route(self.store.settings.get("air_traffic", []), url,
                                        {s.id for s in self.store.spaces})) if url else None
         if not url:

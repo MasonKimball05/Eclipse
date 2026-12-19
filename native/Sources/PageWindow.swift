@@ -12,6 +12,11 @@ final class PageModel: ObservableObject {
     /// Pictures sent once and kept ("icons_add": {key: base64 PNG}), for pages that show many (the sidebar's icons).
     @Published var images: [String: NSImage] = [:]
     weak var window: NSWindow?
+    /// For a page that does more than show its state (PdfMarkup): what Python asks of it ("command"), whether its
+    /// window can close, and its own ⌘ keys.
+    var onCommand: ((JSON) -> Void)?
+    var shouldClose: (() -> Bool)?
+    var onKey: ((String, Bool) -> Bool)?
 
     init(id: Int32, state: [String: Any]) {
         self.id = id
@@ -28,6 +33,7 @@ final class PageModel: ObservableObject {
                 if let data = Data(base64Encoded: text), let image = NSImage(data: data) { images[key] = image }
             }
         }
+        if let command = more.removeValue(forKey: "command") as? JSON { onCommand?(command) }
         if !more.isEmpty { state.merge(more) { _, new in new } }
     }
 
@@ -128,6 +134,12 @@ final class PageWindow: NSObject, NSWindowDelegate {
         case "library": body = AnyView(LibraryView(model: model))
         case "downloads": body = AnyView(DownloadsView(model: model))
         case "form": body = AnyView(FormView(model: model))
+        case "pdf":  // (none if it can't be read: Python says so)
+            guard let markup = PdfMarkup(path: model.string("path"), model: model) else { return nil }
+            model.onCommand = { markup.command($0) }
+            model.shouldClose = { markup.shouldClose() }
+            model.onKey = { markup.key($0, shift: $1) }
+            body = AnyView(PdfMarkupView(model: model, markup: markup))
         case "spaces_lab":  // (a trial, macOS 14 and up: SpacesLab.swift)
             guard #available(macOS 14, *) else { return nil }
             body = AnyView(SpacesLabView(model: model))
@@ -208,6 +220,8 @@ final class PageWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    func windowShouldClose(_ sender: NSWindow) -> Bool { model.shouldClose?() ?? true }
+
     func windowDidBecomeKey(_ notification: Notification) {
         model.act("focus")  // (back to it: what changed meanwhile, elsewhere, is read again)
     }
@@ -254,6 +268,8 @@ final class PageNSWindow: NSWindow {
             }
             if let action, NSApp.sendAction(action, to: nil, from: self) { return true }
         }
+        if flags.subtracting(.shift) == .command, attachedSheet == nil,
+           let page = delegate as? PageWindow, page.model.onKey?(key, flags.contains(.shift)) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 }

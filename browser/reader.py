@@ -154,6 +154,7 @@ def reader_document(article: dict, size: int, theme: str) -> str:
   pre {{ padding: 12px 14px; overflow-x: auto; }} code {{ padding: 1px 4px; }} pre code {{ background: none; padding: 0; }}
   blockquote {{ margin: 1.2em 0; padding-left: 18px; border-left: 3px solid {dim}; color: {dim}; }}
   table {{ border-collapse: collapse; font-size: .9em; }} td, th {{ border: 1px solid rgba(127,127,127,.3); padding: 4px 8px; }}
+  ::highlight(eclipse-listen) {{ background: rgba(255, 204, 0, .38); }}
 </style></head><body><main>
 <div class="site">{html.escape(article.get("site") or "")}</div>
 <h1 class="title">{title}</h1>
@@ -189,7 +190,7 @@ class ReaderView(QFrame):
         layout.setSpacing(0)
         bar = QFrame()
         bar.setObjectName("ReaderBar")
-        row = QHBoxLayout(bar)
+        row = self.bar_row = QHBoxLayout(bar)
         row.setContentsMargins(12, 6, 8, 6)
         row.setSpacing(4)
         self.label = QLabel("Reader")
@@ -211,8 +212,15 @@ class ReaderView(QFrame):
             self.translate_btn.clicked.connect(lambda: claude.translator.toggle(self.view, self.tab, reader=True))
         else:
             self.translate_btn.hide()
-        close = self._button("ph.x", "Close Reader (Esc)", self.close_reader)
-        for widget in (self.smaller, self.bigger, self.theme_btn, self.translate_btn, close):
+        self.listen_btn = QPushButton("Listen")
+        self.listen_btn.setObjectName("ReaderButton")
+        listen = browser.feature("listen")
+        if listen is not None:
+            self.listen_btn.clicked.connect(lambda: listen.toggle(self))
+        else:
+            self.listen_btn.hide()
+        close = self.close_btn = self._button("ph.x", "Close Reader (Esc)", self.close_reader)
+        for widget in (self.smaller, self.bigger, self.theme_btn, self.listen_btn, self.translate_btn, close):
             row.addWidget(widget)
         layout.addWidget(bar)
         self.view = QWebEngineView()
@@ -256,9 +264,17 @@ class ReaderView(QFrame):
         if not isinstance(article, dict) or (article.get("text") or 0) < MIN_TEXT:
             self.browser.toast("Reader isn't available: there's no article on this page")
             return
-        self.tab, self.article = tab, article
-        self.page_url = view.url().adjusted(QUrl.UrlFormattingOption.RemoveFragment)  # (where it was read from)
-        profile = view.page().profile()
+        self.tab = tab
+        self.show_article(article, view.url().toString(), view.page().profile())
+        self.setGeometry(self.parentWidget().stack.geometry())
+        self.show()
+        self.raise_()
+        self.view.setFocus()
+
+    def show_article(self, article, url, profile):
+        """`article` (what EXTRACT found) in the column, read from `url`."""
+        self.article = article
+        self.page_url = QUrl(url).adjusted(QUrl.UrlFormattingOption.RemoveFragment)  # (where it was read from)
         if self.view.page().profile() is not profile:
             old = self.view.page()
             page = ReaderPage(self, profile, self.view)
@@ -273,10 +289,9 @@ class ReaderView(QFrame):
         self.label.setText(article.get("site") or "Reader")
         self.translate_btn.setText("Translate")
         self.render()
-        self.setGeometry(self.parentWidget().stack.geometry())
-        self.show()
-        self.raise_()
-        self.view.setFocus()
+
+    def file_path(self) -> Path:
+        return Path(tempfile.gettempdir()) / "eclipse-ui" / f"reader-{os.getpid()}-{id(self)}.html"
 
     def render(self):
         if self.article is None:
@@ -284,7 +299,7 @@ class ReaderView(QFrame):
         size = SIZES[self.settings.get("reader_size", 2) % len(SIZES)]
         theme = self.settings.get("reader_theme", "light")
         self.theme_btn.setText({"light": "Light", "sepia": "Sepia", "dark": "Dark"}.get(theme, "Light"))
-        base = QUrl(self.tab.url) if self.tab else QUrl()
+        base = self.page_url
         document = reader_document(self.article, size, theme)
         if len(document.encode("utf-8")) < SETHTML_LIMIT:
             self.view.setHtml(document, base)
@@ -292,7 +307,7 @@ class ReaderView(QFrame):
             # setHtml can't take more than 2 MB (it becomes a data: address): a long article goes
             # through a file instead (its links are already absolute; JavaScript is still off)
             # (this window's own, and gone when Reader closes: a private window's article left on the disk after)
-            path = self._file = Path(tempfile.gettempdir()) / "eclipse-ui" / f"reader-{os.getpid()}-{id(self)}.html"
+            path = self._file = self.file_path()
             path.parent.mkdir(exist_ok=True)
             path.write_text(document, encoding="utf-8")
             self.view.load(QUrl.fromLocalFile(str(path)))

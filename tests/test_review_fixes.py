@@ -174,7 +174,8 @@ def test_the_librarys_row_numbers_forget_what_isnt_listed():
     from browser import library_native
     entries = [{"url": f"https://e.com/{i}", "title": str(i), "ts": 0} for i in range(3)]
     shown = {"rows": entries}
-    qt = SimpleNamespace(section="history", matching=lambda q: shown["rows"], _icon=None, empty_text=lambda q: "")
+    qt = SimpleNamespace(section="history", matching=lambda q: shown["rows"], _icon=None, empty_text=lambda q: "",
+                         grouped=lambda: True, removable=lambda: True)
     lib = SimpleNamespace(qt=qt, query="", _icons={}, _icon_key=lambda url: "k")
     lib._icons["k"] = "png"
     describe = library_native.NativeLibrary.describe

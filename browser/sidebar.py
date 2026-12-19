@@ -612,6 +612,10 @@ class Sidebar(QWidget):
                                            color=_with_alpha(theme.text, 0.55)))
             self._set_pill_text("Easel" if easel else "Note")
             self.url_pill.setToolTip("")
+        elif tab and tab.url.startswith("article:"):
+            self.url_pill.setIcon(pill_icon("ph.bookmark-simple", color=_with_alpha(theme.text, 0.55)))
+            self._set_pill_text("Read Later")
+            self.url_pill.setToolTip("")
         elif tab and is_answer_page(tab.url):
             self.url_pill.setIcon(pill_icon("ph.compass", color=_with_alpha(theme.text, 0.55)))
             self._set_pill_text("Browse for Me")

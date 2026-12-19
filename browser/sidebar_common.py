@@ -94,6 +94,8 @@ def tab_icon(tab, theme):
         return symbol("ph.note-pencil", theme.accent_text)
     if tab.url.startswith("easel:"):
         return symbol("ph.chalkboard-simple", theme.accent_text)
+    if tab.url.startswith("article:"):
+        return symbol("ph.bookmark-simple", theme.accent_text)
     if is_answer_page(tab.url):
         return symbol("ph.compass", theme.accent_text)
     if tab.icon:

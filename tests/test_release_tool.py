@@ -4,6 +4,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 TOOLS = Path(__file__).parent.parent / "tools"
 
 
@@ -246,3 +248,18 @@ def test_publishing_looks_at_the_checks_before_building_and_again_before_publish
     publishing = flow[flow.index("if publishing:\n        #"):]
     assert publishing.index("ci_problem(head, wait=True)") < publishing.index("publish(archive")
     assert "ci_problem(" in inspect.getsource(release.publish_built)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the DMG is made on a Mac")
+def test_the_names_in_the_dmg_window_can_be_read(tmp_path):
+    """Finder writes them in black, whatever the picture: on the night sky, they couldn't be seen."""
+    from PyQt6.QtGui import QImage
+    release = _release()
+    release.dmg_background(tmp_path)
+    for scale, name in ((1, "background.png"), (2, "background@2x.png")):
+        picture = QImage(str(tmp_path / name))
+        for x, y in release.DMG_ICONS.values():
+            for dx in (-42, 0, 42):  # (as wide as "Applications" is written)
+                for dy in (-7, 0, 7):
+                    color = picture.pixelColor((x + dx) * scale, (y + release.DMG_LABEL_DOWN + dy) * scale)
+                    assert color.lightnessF() > 0.75, (name, x + dx, y + dy)

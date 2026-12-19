@@ -1279,8 +1279,20 @@ class DownloadsWindow(FadesIn, QWidget):
         nothing = not self.items and not self.past
         self.empty.setVisible(nothing and not words)
 
+    def file_actions(self, item) -> list:
+        """What the features can do with a finished one's file: [(label, action)]."""
+        return self.browser.gather("file_actions", item.path) if item.state == "done" and item.path else []
+
+    def do_file_action(self, item, index):
+        actions = self.file_actions(item) if os.path.exists(item.path or "") else []
+        if 0 <= index < len(actions):
+            actions[index][1]()
+
     def _more(self, menu, item):
         """A row's menu, for one that came from somewhere: its page, the file again, and forgetting it."""
+        if os.path.exists(item.path or ""):
+            for i, (label, _) in enumerate(self.file_actions(item)):
+                menu.addAction(label, lambda i=i: self.do_file_action(item, i))
         source = getattr(item, "page_url", "") or getattr(item, "url", "")
         if source.startswith(("http://", "https://")):
             menu.addAction("Open the Page It Came From", lambda: self.browser.open_url(source))
@@ -1300,7 +1312,11 @@ class DownloadsWindow(FadesIn, QWidget):
         self._badge()
         if item.state == "done" and not getattr(item, "_announced", False):
             item._announced = True
-            self.browser.toast(f"Downloaded {item.title}")
+            actions = self.file_actions(item)
+            if actions:  # (by its name when it's clicked: Tidy Downloads may have renamed it since)
+                self.browser.toast(f"Downloaded {item.title}", lambda: self.do_file_action(item, 0), actions[0][0])
+            else:
+                self.browser.toast(f"Downloaded {item.title}")
             if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
                 QApplication.alert(self.browser, 0)  # (one bounce of the Dock icon: it's ready, while you're elsewhere)
 

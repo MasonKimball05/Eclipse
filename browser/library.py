@@ -1,5 +1,5 @@
 # The Library (⌘Y): everything you've been to or saved, searchable in one window:
-# history, archived tabs, notes and Browse for Me answers.
+# history, archived tabs, notes and Browse for Me answers, and any sections the features add (Read Later).
 
 import re
 import time
@@ -130,6 +130,8 @@ class LibraryWindow(FadesIn, QWidget):
         self.browser = browser
         self.store = browser.store
         self.section = "history"
+        self.added = {s.key: s for s in browser.gather("library_sections")}  # (the features': Read Later)
+        self.sections = [SECTIONS[0], *((s.key, s.icon, s.title) for s in self.added.values()), *SECTIONS[1:]]
         self.setObjectName("LibraryWindow")
         self.setProperty("panel", True)
         self.setWindowTitle("Library")
@@ -147,9 +149,9 @@ class LibraryWindow(FadesIn, QWidget):
         self.nav = QListWidget()
         self.nav.setObjectName("SettingsNav")
         self.nav.setIconSize(QSize(16, 16))
-        for _, _, title in SECTIONS:
+        for _, _, title in self.sections:
             self.nav.addItem(title)
-        self.nav.currentRowChanged.connect(lambda row: self.show_section(SECTIONS[row][0]))
+        self.nav.currentRowChanged.connect(lambda row: self.show_section(self.sections[row][0]))
         sv.addWidget(self.nav, 1)
         layout.addWidget(side)
 
@@ -195,7 +197,7 @@ class LibraryWindow(FadesIn, QWidget):
     def apply_theme(self):
         theme = self.browser.theme
         self.setStyleSheet(stylesheet(theme))
-        for i, (_, icon, _) in enumerate(SECTIONS):
+        for i, (_, icon, _) in enumerate(self.sections):
             self.nav.item(i).setIcon(qta.icon(icon, color=theme.panel_text, color_active=theme.on_accent))
         self.list.viewport().update()
 
@@ -209,10 +211,10 @@ class LibraryWindow(FadesIn, QWidget):
 
     def show_section(self, section):
         self.section = section
-        row = [s for s, _, _ in SECTIONS].index(section)
+        row = [s for s, _, _ in self.sections].index(section)
         if self.nav.currentRow() != row:
             self.nav.setCurrentRow(row)
-        self.title.setText(SECTIONS[row][2])
+        self.title.setText(self.sections[row][2])
         self.clear_btn.setText({"history": "Clear History…", "archive": "Empty Archive…"}.get(section, ""))
         self.clear_btn.setVisible(section in ("history", "archive"))
         self.refresh()
@@ -228,6 +230,8 @@ class LibraryWindow(FadesIn, QWidget):
 
     def _entries(self) -> list[dict]:
         store = self.store
+        if self.section in self.added:
+            return self.added[self.section].entries()
         if self.section == "history":
             return [{"url": h["url"], "title": h.get("title") or h["url"], "ts": h["ts"],
                      "subtitle": display_host(h["url"]), "source": h} for h in store.history]
@@ -259,12 +263,21 @@ class LibraryWindow(FadesIn, QWidget):
             entries.append({"url": url, "title": title, "ts": modified(path), "subtitle": sub, "path": path})
         return entries
 
+    def grouped(self) -> bool:
+        """Whether the section's entries are under headers: the days, or a feature's own."""
+        return self.added[self.section].grouped if self.section in self.added else self.section in ("history", "archive")
+
+    def removable(self) -> bool:
+        return self.section not in self.added or self.added[self.section].removable
+
     def matching(self, query: str) -> list[dict]:
         """The section's entries with `query` in their title or address (all of them for none)."""
         query = query.strip().lower()
         return [e for e in self._entries() if not query or query in e["title"].lower() or query in e["url"].lower()]
 
     def empty_text(self, query: str) -> str:
+        if self.section in self.added:
+            return "Nothing matches." if query.strip() else for_here(self.added[self.section].empty())
         empty = {"history": "No history yet.", "archive": "Nothing archived yet. Today tabs you stop using end up here.",
                  "notes": "No notes yet. ⇧⌘N starts one.", "answers": "No Browse for Me answers yet. Ask a question "
                                                                     "in ⌘T and press ⌘↩."}[self.section]
@@ -277,8 +290,8 @@ class LibraryWindow(FadesIn, QWidget):
         self.list.clear()
         last_day = None
         for entry in entries[:SHOW_AT_MOST]:
-            day = day_label(entry["ts"]) if entry["ts"] else "Earlier"
-            if self.section in ("history", "archive") and day != last_day:
+            day = entry.get("group") or (day_label(entry["ts"]) if entry["ts"] else "Earlier")
+            if self.grouped() and day != last_day:
                 header = QListWidgetItem()
                 header.setData(HEADER, day)
                 header.setFlags(Qt.ItemFlag.NoItemFlags)
@@ -315,6 +328,11 @@ class LibraryWindow(FadesIn, QWidget):
         if little and not url.startswith("note:"):
             self.browser.new_little_window(url)
             return
+        if self.section in self.added:
+            self.added[self.section].open(entry)
+            self.refresh()
+            self.browser.bring_to_front()
+            return
         existing = next((t for t in self.store.all_tabs() if t.url == url), None)
         if existing is not None and (url.startswith("note:") or url.startswith("file:")):
             self.browser.activate_tab(existing)  # notes and answers already open: just go there
@@ -342,14 +360,19 @@ class LibraryWindow(FadesIn, QWidget):
             b._act(menu, "ph.app-window", "Open in Little Window", lambda: self._open_item(item, little=True))
         if entry["url"].startswith("http"):
             b._act(menu, "ph.link", "Copy Link", lambda: self.copy_link(entry))
-        menu.addSeparator()
-        b._act(menu, "ph.trash", "Delete" if "path" in entry else "Remove", lambda: self._remove(entry))
+        if self.removable():
+            menu.addSeparator()
+            b._act(menu, "ph.trash", "Delete" if "path" in entry else "Remove", lambda: self._remove(entry))
         menu.exec(self.list.viewport().mapToGlobal(pos))
 
     def copy_link(self, entry):
         QGuiApplication.clipboard().setText(clean_links.for_copy(entry["url"], self.browser.store.settings))
 
     def _remove(self, entry):
+        if self.section in self.added:
+            self.added[self.section].remove(entry)
+            self.refresh()
+            return
         if self.section == "history":
             # By URL: the entry may have been replaced since this list was drawn (you revisited it)
             self.store.history = [h for h in self.store.history if h["url"] != entry["url"]]

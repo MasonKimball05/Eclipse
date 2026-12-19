@@ -1,6 +1,6 @@
 # Sync: your Spaces (name, icon, colors, look), their pinned tabs and folders, and your Favorites, the same on
 # each Mac (and PC) you turn it on on, through iCloud Drive: no account of Eclipse's, no server. Today's tabs
-# stay on each Mac, as in Arc. Settings → General → Sync.
+# stay on each Mac, as in Arc (the others can list them, if you turn that on: other_tabs.py). Settings → General → Sync.
 #
 # Each device writes its own file in iCloud Drive's "Eclipse Sync" folder (so two never write the same file), and
 # reads the others'. What's compared is a Space at a time (and Favorites, and the Spaces' order, each as one):

@@ -92,7 +92,7 @@ class CurrentPage:
     def copy_url(self, tab=None):
         tab = tab or self.current_tab
         if tab and tab.url:
-            QGuiApplication.clipboard().setText(clean_links.for_copy(tab.url, self.store.settings))
+            QGuiApplication.clipboard().setText(clean_links.for_copy(getattr(tab.view, "original_url", "") or tab.url, self.store.settings))
             self.toast("Copied URL to clipboard")
 
     def open_find(self):

@@ -17,10 +17,10 @@ import traceback
 
 # The feature modules, in the order they're loaded (later ones can find earlier ones)
 FEATURE_MODULES = [
-    "self_update", "arc_import", "welcome", "addresses", "cards", "member_card", "notes", "highlights", "easel", "gestures", "page_drag", "now_playing", "upnext",
+    "self_update", "move_to_applications", "arc_import", "welcome", "addresses", "cards", "member_card", "notes", "highlights", "read_later", "listen", "other_tabs", "easel", "gestures", "page_drag", "now_playing", "upnext",
     "integrations_ui", "github_status", "live_folder_dialog", "boosts", "claude_feature", "page_chat",
     "handoff", "sync", "scripting", "spotlight", "power_saver", "memory_saver", "privacy_report", "space_rules", "focus", "recipes",
-    "page_watch", "download_arc", "web_panel", "ext.ui",
+    "page_watch", "download_arc", "web_panel", "pdf_markup", "ext.ui",
 ]
 CORE_ONLY = "ECLIPSE_CORE_ONLY"
 
@@ -46,6 +46,29 @@ def after_app():
     except ImportError:
         return
     precompile()
+
+
+class LibrarySection:
+    """A section of the Library that a feature adds: a key, an icon (ph.… in Qt's, an SF Symbol in the native one)
+    and a title, and what's in it."""
+
+    key = icon = symbol = title = ""
+    grouped = False    # its entries come in groups, each under its "group"
+    removable = True   # Remove is offered for an entry
+
+    def entries(self) -> list[dict]:
+        """[{"url", "title", "ts", "subtitle", …}], in order."""
+        return []
+
+    def empty(self) -> str:
+        """What it says with nothing in it."""
+        return ""
+
+    def open(self, entry):
+        """An entry was chosen."""
+
+    def remove(self, entry):
+        """Remove was chosen for an entry."""
 
 
 class Feature:
@@ -144,6 +167,15 @@ class Feature:
     def download_done(self, item, download):
         """A download finished."""
 
+    def file_actions(self, path) -> list:
+        """What can be done with a downloaded file, beside opening it: [(label, action)]. The first is offered as it
+        finishes downloading, too."""
+        return []
+
+    def open_file(self, path):
+        """A file of yours opened with Eclipse (from the Finder). True: this feature opened it, not a page."""
+        return None
+
     # --- What it offers ---------------------------------------------------------------------------------
 
     def commands(self) -> list:
@@ -200,6 +232,13 @@ class Feature:
     def sidebar_cards(self) -> list:
         """Widgets for the bottom of the sidebar, above its buttons (Up Next, Now Playing)."""
         return []
+
+    def library_sections(self) -> list:
+        """The Library's sections of this feature's (LibrarySection), after History."""
+        return []
+
+    def reader_made(self, reader):
+        """A Reader of its own was made (a kept article's tab: read_later.py), beside the window's."""
 
     def settings_pages(self) -> list:
         """Settings pages: (key, icon, title, build(settings_window) -> QWidget, the core page it goes before or

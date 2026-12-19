@@ -55,6 +55,17 @@ def test_yours_replace_its_own_and_reset_puts_them_back(qapp):
                           "Tabs › Next Tab": "Meta+Tab", "Tabs › Next Tab 2": "Ctrl+Alt+Down"}
 
 
+def test_a_shortcut_you_gave_away_isnt_shared_with_an_item_built_with_it(qapp):
+    """A new version can bring an item with the shortcut you'd given another: yours keeps it, alone."""
+    bar = _window(qapp).menuBar()
+    assert shortcuts.apply(bar, {"File › Share…": "Ctrl+T", "Gone › Old Item": "Ctrl+W"}) == 1
+    keys = _keys(bar)
+    assert keys["File › Share…"] == "Ctrl+T" and keys["File › New Tab"] == ""
+    assert keys["File › Close Tab"] == "Ctrl+W"  # (an item that's gone holds nothing)
+    shortcuts.apply(bar, {})
+    assert _keys(bar)["File › New Tab"] == "Ctrl+T"
+
+
 def test_who_has_a_shortcut_and_what_cant_be_one(qapp):
     bar = _window(qapp).menuBar()
     shortcuts.apply(bar, {})

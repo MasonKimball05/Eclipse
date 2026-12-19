@@ -46,11 +46,12 @@ LEAVE_OUT_STDLIB = release.LEAVE_OUT_STDLIB | {"venv"}
 LEAVE_OUT_DLLS = ("_tkinter", "tcl", "tk", "_test", "xxlimited", "_ctypes_test")
 # Qt's libraries for what Eclipse never loads (its Python modules for them are left out: release.QT_MODULES).
 # Only big, separate parts: the build's own check opens the window and loads a page, so one left out that's
-# needed fails the build, not your copy.
-LEAVE_OUT_QT = ("Qt6Quick3D", "Qt63D", "Qt6Multimedia", "Qt6SpatialAudio", "Qt6Designer", "Qt6Help", "Qt6UiTools",
+# needed fails the build, not your copy. (Qt6Multimedia stays: Qt6TextToSpeech, Listen's voices, loads it. FFmpeg's
+# av… are only for playing media with it.)
+LEAVE_OUT_QT = ("Qt6Quick3D", "Qt63D", "Qt6MultimediaQuick", "Qt6MultimediaWidgets", "Qt6SpatialAudio", "Qt6Designer", "Qt6Help", "Qt6UiTools",
                 "Qt6Bluetooth", "Qt6Nfc", "Qt6Sensors", "Qt6SerialPort", "Qt6SerialBus", "Qt6Test", "Qt6Charts",
                 "Qt6DataVisualization", "Qt6Graphs", "Qt6RemoteObjects", "Qt6Scxml", "Qt6StateMachine",
-                "Qt6TextToSpeech", "Qt6VirtualKeyboard", "Qt6Lottie", "Qt6QuickTest", "Qt6Location",
+                "Qt6VirtualKeyboard", "Qt6Lottie", "Qt6QuickTest", "Qt6Location",
                 "avcodec", "avformat", "avutil", "swresample", "swscale")
 
 LAUNCHER = r"""

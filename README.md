@@ -31,6 +31,8 @@ download is signed by Eclipse's maker and notarized.
 - **Command bar (⌘T):** sites, searches, tabs, history, sums and conversions, and every command.
 - **Little windows:** links from other apps open in a small window you can glance at, or keep with ⌘O.
 - **Split View, Peek, Reader view, Notes and Easels** (a whiteboard you can drop pages onto).
+- **Read Later, and listen**: keep articles to read offline, or have them read aloud.
+- **Mark up PDFs**: highlight, fill in, sign, and save a copy (on a Mac).
 - **Built-in ad and tracker blocking**, cookie banners answered "Reject", and tracking tags taken off links.
 - **Passwords and passkeys**, kept by Eclipse (more below), with two-factor codes and a breached-password check.
 - **Address AutoFill:** your name, email, phone and address, filled into checkouts from a card.

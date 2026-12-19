@@ -8,7 +8,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer
 
 from . import native
-from .library import SECTIONS, SHOW_AT_MOST, LibraryWindow, day_label, when
+from .library import SHOW_AT_MOST, LibraryWindow, day_label, when
 
 POLL_MS = 2000  # (while it's open: a page you visit meanwhile shows up)
 SYMBOLS = {"history": "clock.arrow.circlepath", "archive": "archivebox", "notes": "note.text", "answers": "safari"}
@@ -36,13 +36,16 @@ class NativeLibrary(QObject):
         self._sent = json.dumps(state)
         self.page = native.NativePage({
             "page": "library", "title": "Library", "section": section, "show_title": True, "width": 940, "height": 680,
-            "min_width": 640, "min_height": 400, "sections": [{"key": k, "title": t, "symbol": SYMBOLS[k]}
-                                                              for k, _, t in SECTIONS],
+            "min_width": 640, "min_height": 400, "sections": [{"key": k, "title": t, "symbol": self._symbol(k)}
+                                                              for k, _, t in self.qt.sections],
             **state, **native.theme_state(self.browser.theme)}, self)
         self.qt.native_page = self.page  # (its questions: sheets on the native window, prompts.py)
         self.page.action.connect(self._act)
         self.page.closed.connect(self._closed)
         self._poll.start()
+
+    def _symbol(self, key) -> str:
+        return self.qt.added[key].symbol if key in self.qt.added else SYMBOLS[key]
 
     def _closed(self):
         self._poll.stop()
@@ -85,14 +88,14 @@ class NativeLibrary(QObject):
             icons[key] = self._icons[key]
             entries.append({"id": i, "title": entry["title"], "subtitle": entry.get("subtitle", ""),
                             "url": entry["url"], "icon": key, "when": when(entry["ts"]) if entry["ts"] else "",
-                            "day": day_label(entry["ts"]) if entry["ts"] else "Earlier",
+                            "day": entry.get("group") or (day_label(entry["ts"]) if entry["ts"] else "Earlier"),
                             "web": entry["url"].startswith("http"), "note": entry["url"].startswith("note:"),
-                            "file": "path" in entry})
+                            "file": "path" in entry, "fixed": not qt.removable()})
         self._ids = kept
         total = len(found) if not self.query else len(qt.matching(""))  # (not read twice when there's no search)
         return {"entries": entries, "icons": icons, "empty": qt.empty_text(self.query), "query": self.query,
                 "clear": {"history": "Clear History…", "archive": "Empty Archive…"}.get(qt.section, ""),
-                "can_clear": total > 0, "count": total, "grouped": qt.section in ("history", "archive")}
+                "can_clear": total > 0, "count": total, "grouped": qt.grouped()}
 
     def _icon_key(self, url: str) -> str:
         """What a row's picture is: a site's own section's icon where it has one (google.com/maps, a subreddit), and
@@ -127,7 +130,7 @@ class NativeLibrary(QObject):
             self.page.update(state)
 
     def _act(self, name, event):
-        if name == "section" and event.get("key") in [k for k, _, _ in SECTIONS]:
+        if name == "section" and event.get("key") in [k for k, _, _ in self.qt.sections]:
             self.qt.section = event["key"]
             self.query = ""
         elif name == "search":

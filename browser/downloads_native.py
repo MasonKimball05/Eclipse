@@ -110,8 +110,7 @@ class NativeDownloads(QObject):
                 "more": f"{more:,} more: search to find them" if more else "",
                 "finder": "Show in Finder" if sys.platform == "darwin" else "Show in Folder"}
 
-    @staticmethod
-    def _row(item) -> dict:
+    def _row(self, item) -> dict:
         there = getattr(item, "checked", False) or (item.path and os.path.exists(item.path))  # (Earlier's: looked at)
         path = item.path if item.state == "done" and item.path and there else ""
         page = getattr(item, "page_url", "") or getattr(item, "url", "")
@@ -119,6 +118,7 @@ class NativeDownloads(QObject):
                 "fraction": item.fraction, "can_pause": item.can_pause, "paused": bool(item.paused), "path": path,
                 "symbol": SYMBOLS.get(item.icon, "arrow.down.circle"),
                 "from_page": page.startswith(("http://", "https://")),
+                "actions": [label for label, _ in self.qt.file_actions(item)] if path else [],
                 "can_again": bool(again_url(item)), "always": always_host(item)}
 
     def refresh(self):
@@ -152,10 +152,14 @@ class NativeDownloads(QObject):
         elif name == "search" and isinstance(value, str):
             qt.search.setText(value)
             qt.show_past()  # (now, not after the Qt field's pause: this is the window you're typing in)
-        elif name in ("open", "reveal", "look", "copy", "pause", "cancel", "remove", "open_page", "again", "always"):
+        elif name in ("open", "reveal", "look", "copy", "pause", "cancel", "remove", "open_page", "again", "always",
+                      "file_action"):
             item = next((i for i in [*qt.items, *qt.past] if _row_id(i) == event.get("id")), None)
             if item is not None:
-                self._item(item, name)
+                if name == "file_action":
+                    self.qt.do_file_action(item, event.get("index", 0))
+                else:
+                    self._item(item, name)
         elif name != "focus":
             return
         self.refresh()
