@@ -18,6 +18,9 @@
 #         end focus
 #     end tell
 #
+#         now playing                       -- {{id:"…", title:"…", artist:"…", state:"playing", position:"83.2", …}, …}
+#         play or pause media "<id>"        -- the tab's id; also next media, previous media, seek media "<id>" to "83"
+#
 # macOS asks you the first time each app wants to control Eclipse. Private windows' tabs are never listed.
 #
 # Links: eclipse-browser://open?url=https://example.com&space=Work, eclipse-browser://space?name=Work,
@@ -41,7 +44,11 @@ from .notes import NOTE_SCHEME, is_note
 
 SUITE = "Eclp"
 TAB_RECORD = {"id": "ID  ", "title": "Ettl", "URL": "pURL", "space": "Espn", "section": "Esec"}
+# What's playing (media_control.py): times are seconds, as text; "" for what the page doesn't say. Hop reads these codes: keep them
+MEDIA_RECORD = {"id": "ID  ", "title": "Ettl", "URL": "pURL", "artist": "Eart", "album": "Ealb", "artwork": "Eimg",
+                "state": "Esta", "position": "Epos", "duration": "Edur", "speed": "Erat", "can do": "Ecan"}
 IN_SPACE = "Eisp"
+TO_POSITION = "Eato"
 # (AppleScript's words, code, what it does, its direct parameter (or None), whether it has "in space", result)
 COMMANDS = [
     ("list tabs", "LsTb", "Your tabs: Favorites, then each Space's pinned and Today tabs.", None, True, "tab list"),
@@ -57,6 +64,11 @@ COMMANDS = [
     ("start focus", "StFc", "Start a focus session, keeping distracting sites away.", "how many minutes (1 to 720)",
      True, None),
     ("end focus", "EnFc", "End the focus session a script started, if it's still on.", "nothing: left out, or ignored", False, None),
+    ("now playing", "NwPl", "The tabs playing music or a video, or paused, the latest first.", None, False, "media list"),
+    ("play or pause media", "PlPs", "Play or pause a tab's music or video.", "the tab's id", False, None),
+    ("next media", "NxMd", "Go to the next song or video, where the site has a button for it.", "the tab's id", False, None),
+    ("previous media", "PvMd", "Go to the previous song or video, likewise.", "the tab's id", False, None),
+    ("seek media", "SkMd", "Move a tab's music or video to a moment in it.", "the tab's id", False, None),
 ]
 OPTIONAL_DIRECT = {"EnFc"}  # (the commands whose direct parameter can be left out)
 MAX_FOCUS = 12 * 60  # minutes
@@ -68,7 +80,7 @@ def sdef() -> str:
         if kind is None:
             return ""
         many = ' list="yes"' if kind.endswith(" list") else ""
-        name = {"tab": "tab info", "text": "text"}[kind.removesuffix(" list")]
+        name = {"tab": "tab info", "media": "media info", "text": "text"}[kind.removesuffix(" list")]
         return f'      <result><type type="{name}"{many}/></result>\n'
     commands = []
     for words, code, says, direct, in_space, kind in COMMANDS:
@@ -78,14 +90,20 @@ def sdef() -> str:
             + (f'      <direct-parameter type="text"{optional} description="{escape(direct)}"/>\n' if direct else "")
             + (f'      <parameter name="in space" code="{IN_SPACE}" type="text" optional="yes" '
                f'description="A Space, by name."/>\n' if in_space else "")
+            + (f'      <parameter name="to" code="{TO_POSITION}" type="text" '
+               f'description="Seconds from its start."/>\n' if code == "SkMd" else "")
             + result(kind) + "    </command>\n")
-    properties = "".join(f'      <property name="{name}" code="{code}" type="text"/>\n' for name, code in TAB_RECORD.items())
+    properties, media = ("".join(f'      <property name="{name}" code="{code}" type="text"/>\n' for name, code in r.items())
+                         for r in (TAB_RECORD, MEDIA_RECORD))
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
             '<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">\n'
             '<dictionary title="Eclipse Terminology">\n'
             f'  <suite name="Eclipse Suite" code="{SUITE}" description="Your tabs and Spaces.">\n'
             f'    <record-type name="tab info" code="Etab" description="A tab: section is favorites, pinned or today.">\n'
             f'{properties}    </record-type>\n'
+            f'    <record-type name="media info" code="Emed" description="What a tab plays: state is playing or paused; '
+            f'can do names what its page lets you do: toggle, next, previous, seek.">\n'
+            f'{media}    </record-type>\n'
             + "".join(commands) + "  </suite>\n</dictionary>\n")
 
 
@@ -97,7 +115,10 @@ class ScriptingFeature(Feature):
         self.handlers = {"LsTb": self.list_tabs, "CrTb": self.current_tab, "LsSp": self.list_spaces,
                          "OpTb": self.open_tab, "FcTb": self.focus_tab, "ClTb": self.close_tab,
                          "SwSp": self.switch_space, "RnRc": self.run_recipe,
-                         "StFc": self.start_focus, "EnFc": self.end_focus}
+                         "StFc": self.start_focus, "EnFc": self.end_focus,
+                         "NwPl": self.now_playing, "PlPs": self.control_media("toggle"),
+                         "NxMd": self.control_media("next"), "PvMd": self.control_media("previous"),
+                         "SkMd": self.control_media("seek")}
         macos.listen_for_commands(SUITE, list(self.handlers), self.answer)
 
     def answer(self, command, param):
@@ -192,6 +213,39 @@ class ScriptingFeature(Feature):
     @staticmethod
     def _script_started(session) -> bool:
         return session is not None and session.get("by") == "script"
+    def now_playing(self, _param):
+        media = self.window.feature("media_control")
+        return [self.media_record(media, tab, info) for tab, info in media.playing()] if media is not None else []
+
+    @staticmethod
+    def media_record(media, tab, info) -> dict:
+        from .now_playing import describe
+        title, artist = describe(info, info["label"], info["url"])
+        position, duration = media.position(info), info.get("duration")
+        can = [] if info.get("fixed") else ["toggle", *(k for k in ("next", "previous") if info.get(k)), *(["seek"] if duration else [])]
+        said = {"id": tab.id, "title": title, "URL": info["url"], "artist": artist, "album": info.get("album") or "",
+                "artwork": info.get("artwork") or "", "state": "paused" if info["paused"] else "playing",
+                "position": "" if position is None else f"{position:.2f}", "duration": f"{duration:.2f}" if duration else "",
+                "speed": f"{info.get('rate') or 1:g}",
+                "can do": " ".join(can)}
+        return {MEDIA_RECORD[name]: value for name, value in said.items()}
+
+    def control_media(self, command):
+        def act(param):
+            """In the background: the buttons are another app's, so Eclipse doesn't come to the front."""
+            media, seconds = self.window.feature("media_control"), 0.0
+            tab = self._tab(param("----"))
+            if media is None:
+                raise macos.ScriptError("Eclipse can't control media here.")
+            if command == "seek":
+                try:
+                    seconds = float(param(TO_POSITION) or "")
+                except ValueError:
+                    seconds = -1.0
+                if not 0 <= seconds < 1e7:  # (nan and inf aren't either)
+                    raise macos.ScriptError("seek media takes a number of seconds.")
+            media.control(tab, command, seconds)
+        return act
 
     def _open(self, url, space=None):
         tab = Tab(url)

@@ -15,7 +15,7 @@ from browser import macos
 from browser.external_links import OWN_SCHEME, is_external
 from browser.focus import DISTRACTIONS, LAST_SITES, SETTING, FocusFeature
 from browser.models import Space
-from browser.scripting import COMMANDS, IN_SPACE, SUITE, TAB_RECORD, ScriptingFeature, sdef
+from browser.scripting import COMMANDS, IN_SPACE, MEDIA_RECORD, SUITE, TAB_RECORD, TO_POSITION, ScriptingFeature, sdef
 from test_brand import _build_app_module
 
 
@@ -26,9 +26,9 @@ def test_the_dictionary_names_every_command_the_app_answers():
     codes = {c.get("name"): c.get("code") for c in suite.findall("command")}
     assert codes == {words: SUITE + code for words, code, *_ in COMMANDS}
     assert len({code for _, code, *_ in COMMANDS}) == len(COMMANDS)  # (no two alike)
-    record = suite.find("record-type")
-    assert {p.get("name"): p.get("code") for p in record.findall("property")} == TAB_RECORD
-    assert all(p.get("code") == IN_SPACE for p in suite.iter("parameter"))
+    records = [{p.get("name"): p.get("code") for p in r.findall("property")} for r in suite.findall("record-type")]
+    assert records == [TAB_RECORD, MEDIA_RECORD]
+    assert {p.get("name"): p.get("code") for p in suite.iter("parameter")} == {"in space": IN_SPACE, "to": TO_POSITION}
 
 
 def test_the_dictionary_has_the_focus_commands_hop_looks_for():
