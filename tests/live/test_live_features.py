@@ -1731,6 +1731,93 @@ def test_applescript_lists_opens_focuses_and_closes_tabs(window, site, monkeypat
             assert says in str(error), (command, str(error))
 
 
+def test_applescript_says_and_controls_what_plays(window, site, monkeypatch):
+    from browser import macos, media_control
+    from browser.scripting import MEDIA_RECORD, SUITE, TO_POSITION
+    if macos._objc is None:
+        pytest.skip("macOS's Apple events")
+    announced, tell = [], macos.tell_other_apps
+    monkeypatch.setattr(macos, "tell_other_apps", lambda name: announced.append((name, tell(name))))
+    monkeypatch.setattr(window, "bring_to_front", lambda: pytest.fail("it came to the front"))
+    window.profile.settings().setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
+    ask = lambda command, **params: macos.ask_self(SUITE, command, params)
+
+    def found(tab):
+        said = [{name: m[code] for name, code in MEDIA_RECORD.items()} for m in ask("NwPl")]
+        return next((m for m in said if m["id"] == tab.id), {})
+    # The tab on screen counts too, with the page's own words for what it is
+    radio = open_page(window, f"{site}/music.html")
+    assert wait_until(lambda: found(radio).get("state") == "playing", 10)
+    assert announced and set(announced) == {(media_control.CHANGED, True)}
+    assert (found(radio)["title"], found(radio)["artist"]) == ("Blue in Green", "Miles Davis")
+    ask("PlPs", **{"----": radio.id})
+    assert wait_until(lambda: found(radio).get("state") == "paused", 5)  # (kept while it's paused)
+    # A video: later to start, so first; with the site's own Next button, and the page's title for want of better
+    video = open_page(window, f"{site}/video.html")
+    assert wait_until(lambda: found(video).get("state") == "playing", 10)
+    assert ask("NwPl")[0][MEDIA_RECORD["id"]] == video.id and found(video)["title"] == "Video Tab"
+    assert found(video)["can do"].split()[:2] == ["toggle", "next"] and "seek" not in found(video)["can do"]  # (a live stream)
+    ask("NxMd", **{"----": video.id})
+    assert wait_until(lambda: run_js(video.view, "document.querySelector('.ytp-next-button') && 1") == 1, 3)
+    for params, says in (({"----": "gone"}, "no tab"), ({"----": video.id, TO_POSITION: "nan"}, "seconds"),
+                         ({"----": video.id}, "seconds")):
+        with pytest.raises(macos.ScriptError, match=says):
+            ask("SkMd", **params)
+    window.close_tab(video)
+    assert wait_until(lambda: not found(video), 5)
+    # With the window closed nothing starts, though what's still going can be paused
+    paused = lambda: run_js(radio.view, "document.documentElement.getAttribute('data-pb-media')") == "paused"
+    assert paused()
+    with monkeypatch.context() as closed:
+        closed.setattr(window, "isHidden", lambda: True)
+        for command in ("PlPs", "NxMd", "PvMd"):
+            with pytest.raises(macos.ScriptError, match="window is closed"):
+                ask(command, **{"----": radio.id})
+        pause(0.5)
+        assert paused() and found(radio)["state"] == "paused"
+    ask("PlPs", **{"----": radio.id})
+    assert wait_until(lambda: found(radio).get("state") == "playing", 5)
+    with monkeypatch.context() as closed:
+        closed.setattr(window, "isHidden", lambda: True)
+        for _ in range(2):  # (the second before it's known to have paused: it mustn't start again)
+            ask("PlPs", **{"----": radio.id})
+        pause(0.5)
+        assert paused()
+    assert wait_until(lambda: found(radio).get("state") == "paused", 5)
+    # Listed, then on a call: gone, and can't be paused
+    with monkeypatch.context() as call:
+        call.setattr(window.permissions, "is_capturing", lambda view: view is radio.view)
+        assert not found(radio)
+        with pytest.raises(macos.ScriptError, match="Nothing is playing"):
+            ask("PlPs", **{"----": radio.id})
+    assert found(radio)
+    # Paused while an app's showing it, it isn't put to rest; put to sleep by you, it's no longer offered
+    feature = window.feature("media_control")
+    open_page(window, f"{site}/index.html")
+    assert found(radio)["state"] == "paused" and feature.paused_to_keep() is radio
+    assert all(t is not radio for t in window.resting_tabs())
+    monkeypatch.setattr(feature, "_asked", None)
+    assert any(t is radio for t in window.resting_tabs())
+    announced.clear()
+    window.put_to_sleep(radio)
+    assert wait_until(lambda: announced, 3) and not found(radio)
+    with pytest.raises(macos.ScriptError, match="Nothing is playing"):
+        ask("PlPs", **{"----": radio.id})
+    # A private window's are never known of, nor a call's
+    before = set(feature.media)
+    tried = []
+    monkeypatch.setattr(feature, "_read", lambda tab: tried.append(tab))
+    private = type(radio)(f"{site}/music.html")
+    feature.audible_changed(private)
+    assert set(feature.media) == before and not tried
+    window._wake(radio)
+    feature.forget(radio)
+    monkeypatch.setattr(window, "tab_audio", lambda tab: (True, False))
+    monkeypatch.setattr(window.permissions, "is_capturing", lambda view: True)
+    feature.audible_changed(radio)
+    assert radio not in feature.media
+
+
 def test_eclipse_links_from_other_apps_open_pages_and_switch_spaces(window, site, monkeypatch):
     from PyQt6.QtNetwork import QLocalServer
     from browser.app import LinkReceiver

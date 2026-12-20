@@ -81,6 +81,10 @@ class TabSleep:
         playing = getattr(getattr(self.feature("now_playing"), "player", None), "tab", None)
         if playing is not None:
             keep_awake = [*keep_awake, playing]
+        # (likewise the one another app's showing paused, with a Play button of its own: media_control.py)
+        media = self.feature("media_control")
+        if media is not None and (paused := media.paused_to_keep()) is not None:
+            keep_awake = [*keep_awake, paused]
         for tab in self.store.all_tabs():
             view = tab.view
             if not isinstance(view, QWebEngineView) or any(tab is t for t in keep_awake) or view.isVisible():

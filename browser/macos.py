@@ -815,6 +815,22 @@ def _python(descriptor):
     return _text(_send(descriptor, "stringValue"))
 
 
+# --- Telling other apps -----------------------------------------------------------------------------------
+
+def tell_other_apps(name: str) -> bool:
+    """Tell other apps that something happened, by name only: any app can hear it, so it carries nothing else."""
+    if _objc is None or not _cocoa():
+        return False
+    center = _send(_objc.objc_getClass(b"NSDistributedNotificationCenter"), "defaultCenter")
+    if not center:
+        return False
+    text = _cfstr(name)
+    _send(center, "postNotificationName:object:userInfo:deliverImmediately:", text, None, None, True, restype=None,
+          argtypes=(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool))
+    _cf.CFRelease(text)
+    return True
+
+
 # --- Spotlight ---------------------------------------------------------------------------------------
 # Your pinned tabs and Spaces, found from Spotlight (⌘Space). Picking one opens Eclipse at it: macOS hands the
 # app delegate (Qt's) an activity naming the item; we take ours before Qt sees the rest.
