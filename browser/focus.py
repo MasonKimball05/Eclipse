@@ -17,7 +17,7 @@ from .features import Feature
 from .webview import WebPage
 
 SETTING = "focus_session"  # ({"until": time, "space": id, "minutes": n, "blocked": [sites]} while one's on)
-LAST_SITES = "focus_sites"  # (the sites a session last kept away: offered again next time)
+LAST_SITES = "focus_sites"  # (the sites you last chose to keep away: offered again next time)
 LENGTHS = [25, 50, 90, 120]  # minutes
 DISTRACTIONS = ["youtube.com", "x.com", "twitter.com", "reddit.com", "instagram.com", "facebook.com", "tiktok.com",
                 "news.ycombinator.com", "netflix.com", "twitch.tv"]
@@ -141,13 +141,14 @@ class FocusFeature(Feature):
             self.start(LENGTHS[labels.index(chosen)], sites, space)
         return None
 
-    def start(self, minutes: int, sites: list[str], space=None):
+    def start(self, minutes: int, sites: list[str], space=None, remember=True):
+        """`remember`: offer these sites again next time (not when a script started it: you didn't choose them)."""
         settings = self.window.store.settings
         space = space or self.window.store.active_space
         minutes = max(1, int(minutes))
         settings[SETTING] = {"until": time.time() + minutes * 60, "space": space.id if space else None,
                              "minutes": minutes, "blocked": list(sites)}
-        if sites:
+        if sites and remember:
             settings[LAST_SITES] = list(sites)
         self.allowed.clear()
         self.window.store.schedule_save()
