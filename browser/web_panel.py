@@ -15,6 +15,7 @@ from . import motion
 from .content import RADIUS, Corner
 from .features import Feature
 from .models import display_host
+from .now_playing import PAUSE_ALL
 from .sidebar import IconButton, repolish
 from .storage import favicon
 from .theme import legible, letter_icon
@@ -348,7 +349,7 @@ class WebPanelFeature(Feature):
         """The window closed while Eclipse keeps running: its music doesn't play on from a window you've closed."""
         for site in self.panel.sites if self.panel is not None else []:
             if site.view is not None and not sip.isdeleted(site.view):
-                site.view.page().runJavaScript("document.querySelectorAll('video, audio').forEach(m => m.pause())")
+                site.view.page().runJavaScript(PAUSE_ALL)
 
     def shutdown(self):
         # Its pages go before their profile does, as the tabs' do (MainWindow.shutdown)

@@ -8,6 +8,7 @@
 
 from PyQt6.QtCore import QObject, QSize, Qt, QTimer
 from PyQt6.QtWebEngineCore import QWebEngineScript
+from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout
 
 import qtawesome as qta
@@ -35,6 +36,7 @@ TRACK_DETACHED = """
 (() => {
   const play = HTMLMediaElement.prototype.play;
   let last = null;
+  const going = new Set();  // (every one playing now: a site can have several, fading one into the next)
   // (looked up each time: at document creation there's no <html> yet)
   const report = () => last && document.documentElement && document.documentElement.setAttribute('data-pb-media', last.paused ? 'paused' : 'playing');
   HTMLMediaElement.prototype.play = function () {
@@ -44,12 +46,23 @@ TRACK_DETACHED = """
       this.addEventListener('pause', report);
     }
     const result = play.apply(this, arguments);
+    if (!this.isConnected && !this.paused && !going.has(this)) {
+      going.add(this);
+      const ends = ['pause', 'ended', 'error'];
+      const over = (e) => {
+        if (e.type === 'pause' && !this.paused) return;  // (playing again already)
+        going.delete(this);
+        ends.forEach((name) => this.removeEventListener(name, over));
+      };
+      ends.forEach((name) => this.addEventListener(name, over));
+    }
     report();
     return result;
   };
   document.addEventListener('pb-media', () => {
-    if (!last) return;
     const command = document.documentElement.getAttribute('data-pb-media-command');
+    if (command === 'pause-all') [...going].forEach((m) => m.pause());
+    if (!last) return;
     if (command === 'toggle') last.paused ? last.play() : last.pause();
     if (command === 'pause') last.pause();
     report();
@@ -81,6 +94,13 @@ TOGGLE = "(() => {" + FIND + """
   return el.paused;
 })()"""
 NEXT = "(() => {" + FIND + " if (next) next.click(); return !!next; })()"
+# Everything the page plays, for when its window's closed. (PAUSE is for the one thing on the card, and leaves music made
+# with new Audio() going if the page has a video of its own)
+PAUSE_ALL = """(() => {
+  document.querySelectorAll('video, audio').forEach((m) => m.pause());
+  document.documentElement.setAttribute('data-pb-media-command', 'pause-all');
+  document.dispatchEvent(new Event('pb-media'));
+})()"""
 PAUSE = "(() => {" + FIND + " if (detached) send('pause'); else if (el) el.pause(); })()"
 
 
@@ -364,6 +384,12 @@ class NowPlayingFeature(Feature):
 
     def tab_left(self, tab):
         self.player.left_tab(tab)
+
+    def put_away(self):
+        """(The window pauses the players in its pages itself: this is for the music that isn't in them)"""
+        for tab in self.window.store.all_tabs():
+            if isinstance(tab.view, QWebEngineView):
+                tab.view.page().runJavaScript(PAUSE_ALL)
 
 
 FEATURE = NowPlayingFeature

@@ -12,7 +12,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QPushButton, QVBoxLayout
 
-from . import forms
+from . import forms, macos
 from .features import Feature
 from .webview import WebPage
 
@@ -21,6 +21,10 @@ LAST_SITES = "focus_sites"  # (the sites a session last kept away: offered again
 LENGTHS = [25, 50, 90, 120]  # minutes
 DISTRACTIONS = ["youtube.com", "x.com", "twitter.com", "reddit.com", "instagram.com", "facebook.com", "tiktok.com",
                 "news.ycombinator.com", "netflix.com", "twitch.tv"]
+# Told to other apps when you end, or start your own over, a session a script started ("by": "script", scripting.py), so
+# the timer it goes with (Hop's) stops too. Not when its time's up, nor for the script's own doing. Keep the names
+ENDED = "com.masonkimball.eclipse.focus-ended"
+REPLACED = "com.masonkimball.eclipse.focus-replaced"
 ALLOW_FOR = 10 * 60  # seconds "Open Anyway" lets a blocked site through
 TICK_MS = 15 * 1000
 
@@ -28,6 +32,10 @@ TICK_MS = 15 * 1000
 def blocked(sites: list[str], host: str) -> bool:
     host = host.lower().removeprefix("www.")
     return bool(host) and any(host == site or host.endswith("." + site) for site in sites)
+
+
+def minutes_text(minutes: int) -> str:
+    return f"{minutes} minute" if minutes == 1 else f"{minutes} minutes"
 
 
 def left_text(seconds: float) -> str:
@@ -83,6 +91,7 @@ class FocusFeature(Feature):
         super().__init__(window)
         self.card = None
         self.allowed = {}  # site -> until when "Open Anyway" lets it through
+        self._kept = []  # [(page, address)] showing the quiet page (tabs', and little windows' and panels')
         self.ticker = QTimer(window, interval=TICK_MS, timeout=self.tick)
         WebPage.blockers.append(self._allow_navigation)
 
@@ -145,6 +154,7 @@ class FocusFeature(Feature):
         settings = self.window.store.settings
         space = space or self.window.store.active_space
         minutes = max(1, int(minutes))
+        replaced = self.session
         settings[SETTING] = {"until": time.time() + minutes * 60, "space": space.id if space else None,
                              "minutes": minutes, "blocked": list(sites)}
         if sites:
@@ -153,30 +163,30 @@ class FocusFeature(Feature):
         self.window.store.schedule_save()
         if space is not None and space is not self.window.store.active_space:
             self.window.switch_space(space)
-        # (a distracting page already open in front of you goes too)
-        tab = self.window.current_tab
-        view = getattr(tab, "view", None)
-        if view is not None and hasattr(view, "page") and blocked(sites, view.url().host()):
-            self._show_blocked(view.page(), view.url())
+        self._bring_back()  # (started over another session: what that one kept away and this one doesn't)
+        # (a distracting page already open in front of you goes too. The others as you go to them: tab_shown)
+        self.tab_shown(self.window.current_tab)
         self.tick()
-        self.window.toast(f"Focusing for {minutes} minutes" + (f" in {space.name}" if space else ""),
+        self.window.toast(f"Focusing for {minutes_text(minutes)}" + (f" in {space.name}" if space else ""),
                           lambda: self.end(early=True), "End")
+        self._tell_its_script(replaced, REPLACED)
+
+    @staticmethod
+    def _tell_its_script(session, what):
+        if session is not None and session.get("by") == "script":
+            macos.tell_other_apps(what)
 
     def end(self, early=False):
         session = self.window.store.settings.pop(SETTING, None)
-        # Pages kept away come back (each still showed its quiet page, and reloading reloaded that)
-        for tab in self.window.store.all_tabs():
-            view = tab.view
-            page = view.page() if view is not None and hasattr(view, "page") else None
-            kept = getattr(page, "eclipse_blocked", None) if page is not None else None
-            if kept and session and blocked(session.get("blocked", []), QUrl(kept).host()):
-                page.load(QUrl(kept))
+        self._bring_back()
         self.window.store.schedule_save()
         self.allowed.clear()
         self.tick()
+        if early:
+            self._tell_its_script(session, ENDED)
         if session:
             minutes = session.get("minutes", 0)
-            self.window.toast("Focus session ended" if early else f"Focus session done · {minutes} minutes")
+            self.window.toast("Focus session ended" if early else f"Focus session done · {minutes_text(minutes)}")
             if not early:
                 from PyQt6.QtWidgets import QApplication
                 QApplication.alert(self.window)  # (the Dock icon bounces once, if you're elsewhere)
@@ -204,24 +214,72 @@ class FocusFeature(Feature):
 
     # --- Keeping sites away ---------------------------------------------------------------------------------
 
+    def _keeps_away(self, url: QUrl) -> bool:
+        session = self.session
+        if session is None or url.scheme() not in ("http", "https") or not blocked(session["blocked"], url.host()):
+            return False
+        return self.allowed.get(url.host().lower().removeprefix("www."), 0) <= time.time()
+
     def _allow_navigation(self, page, url: QUrl) -> bool:
         if sip.isdeleted(self.window):
             return True  # (a window that's gone: nothing of its to keep a page from)
-        session = self.session
-        if session is None or url.scheme() not in ("http", "https") or not blocked(session["blocked"], url.host()):
-            return True
-        site = url.host().lower().removeprefix("www.")
-        if self.allowed.get(site, 0) > time.time():
+        if not self._keeps_away(url):
             return True
         QTimer.singleShot(0, lambda: self._show_blocked(page, url))
         return False
 
+    def tab_shown(self, tab):
+        """A distracting page that was open before the session is kept away once you go to it, beside another in Split
+        View too. (Not all of them as it starts: one you don't go back to keeps its place, and what you'd typed in it)"""
+        if self.session is None or tab is None:
+            return
+        for shown in self.window.store.split_of(tab) or [tab]:
+            view = shown.view
+            if view is None or not hasattr(view, "page"):
+                continue
+            page, url = view.page(), view.url()
+            if not getattr(page, "eclipse_blocked", None) and self._keeps_away(url):
+                view.stop()  # (still loading: it would come in over the quiet page)
+                self._show_blocked(page, url)
+
+    def _went(self, page, url):
+        """A page kept away went somewhere (not to the quiet page, whose own address isn't one): it isn't any more."""
+        if url.scheme() not in ("data", "about", ""):
+            page.eclipse_blocked = None
+            self._kept = [k for k in self._kept if k[0] is not page]
+
+    def _loaded(self, page, ok):
+        """Let back in so soon that the quiet page never showed, its address didn't change, so nothing said it went."""
+        address = getattr(page, "eclipse_blocked", None)
+        if ok and address and page.url().toString() == address and not any(k[0] is page for k in self._kept):
+            page.eclipse_blocked = None
+
+    def _bring_back(self):
+        """Pages kept away come back, but for those a session that's on keeps away (each still showed its quiet page,
+        and reloading reloaded that)."""
+        session = self.session
+        still = []
+        for page, address in self._kept:
+            if sip.isdeleted(page) or page.eclipse_blocked != address:
+                continue  # (gone, or it's Space Rules' page now)
+            if session is not None and blocked(session["blocked"], QUrl(address).host()):
+                still.append((page, address))
+            else:
+                page.load(QUrl(address))
+        self._kept = still
+
     def _show_blocked(self, page, url):
         session = self.session
-        if session is None:
+        if session is None or sip.isdeleted(page):
             return
         site = url.host().lower().removeprefix("www.")
         page.eclipse_blocked = url.toString()  # (the tab keeps this address, not the quiet page's: window._on_url)
+        self._kept = [k for k in self._kept if k[0] is not page and not sip.isdeleted(k[0])]
+        self._kept.append((page, page.eclipse_blocked))
+        if not getattr(page, "eclipse_focus_watched", False):
+            page.eclipse_focus_watched = True
+            page.urlChanged.connect(lambda to: self._went(page, to))
+            page.loadFinished.connect(lambda ok: self._loaded(page, ok))
         e = html.escape
         page.setHtml(
             "<html><body style='font: 15px -apple-system, sans-serif; display: flex; align-items: center; "
@@ -232,6 +290,7 @@ class FocusFeature(Feature):
 
     def open_anyway(self, page, url):
         self.allowed[url.host().lower().removeprefix("www.")] = time.time() + ALLOW_FOR
+        self._kept = [k for k in self._kept if k[0] is not page]
         page.load(url)
 
     # --- Where it's started -----------------------------------------------------------------------------------

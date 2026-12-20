@@ -11,11 +11,21 @@ from .shortcuts import for_here
 from .motion import FadesIn
 from .theme import quiet_scrollbars, stylesheet
 
-EDITION = 36
+EDITION = 37
 SETTING = "whats_new_seen"
 
 NOTES = """
 ## This week
+
+- **Focus sessions keep away tabs you already had open**: go to a distracting tab from before the session, or have one
+  beside you in Split View, and it's kept away too. Starting a session over another no longer leaves pages stuck on
+  "You're focusing".
+- **Closing the window stops all its sound**: music some sites play without a player on the page went on after you
+  closed it. So did a web panel's.
+- **More for AppleScript and Shortcuts**: start and end a focus session, and see, play, pause and skip what's playing in
+  your tabs. (On a Mac.)
+
+## Lately
 
 - **Read Later**: ⇧⌘E keeps the page you're on, with its text, so you can read it without the internet. Or right-click
   a link or a tab. Your list is in the Library (⌘Y), and ⌘T finds what's in it.
@@ -28,9 +38,6 @@ NOTES = """
   open it here. It goes through Sync and is off until you turn it on on each one, in Settings → General.
 - **Opened from the installer?** Eclipse offers to move itself to Applications, where it can update itself, and ejects
   the installer. (On a Mac.)
-
-## Lately
-
 - **A nicer command bar**: ⌘T is rounder and softer, with a touch of your Space's color. The letters you typed stand
   out in each result, the chosen one shows ↩, and when Tab would search a site the box says so ("Tab to search
   YouTube").
