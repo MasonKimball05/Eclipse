@@ -14,6 +14,8 @@
 #         close tab "<id>"
 #         switch to space "Work"
 #         run recipe "Morning dashboards"   -- recipes.py
+#         start focus "45" in space "Work"  -- a focus session, in minutes (focus.py), without coming to the front
+#         end focus
 #     end tell
 #
 # macOS asks you the first time each app wants to control Eclipse. Private windows' tabs are never listed.
@@ -33,6 +35,7 @@ from . import macos, storage
 from .command_bar import search_url
 from .external_links import OWN_SCHEME
 from .features import Feature
+from .focus import SETTING as FOCUS
 from .models import FAVORITES, Tab, TODAY
 from .notes import NOTE_SCHEME, is_note
 
@@ -50,7 +53,13 @@ COMMANDS = [
     ("switch to space", "SwSp", "Switch to a Space.", "the Space's name", False, None),
     ("run recipe", "RnRc", "Run one of your tab recipes (⌘T → Save Tabs as Recipe…).", "the recipe's name",
      False, None),
+    # (Hop starts and ends these with its own focus timer, once it finds both codes in the dictionary: keep them)
+    ("start focus", "StFc", "Start a focus session, keeping distracting sites away.", "how many minutes (1 to 720)",
+     True, None),
+    ("end focus", "EnFc", "End the focus session a script started, if it's still on.", "nothing: left out, or ignored", False, None),
 ]
+OPTIONAL_DIRECT = {"EnFc"}  # (the commands whose direct parameter can be left out)
+MAX_FOCUS = 12 * 60  # minutes
 
 
 def sdef() -> str:
@@ -63,9 +72,10 @@ def sdef() -> str:
         return f'      <result><type type="{name}"{many}/></result>\n'
     commands = []
     for words, code, says, direct, in_space, kind in COMMANDS:
+        optional = ' optional="yes"' if code in OPTIONAL_DIRECT else ""
         commands.append(
             f'    <command name="{words}" code="{SUITE}{code}" description="{escape(says)}">\n'
-            + (f'      <direct-parameter type="text" description="{escape(direct)}"/>\n' if direct else "")
+            + (f'      <direct-parameter type="text"{optional} description="{escape(direct)}"/>\n' if direct else "")
             + (f'      <parameter name="in space" code="{IN_SPACE}" type="text" optional="yes" '
                f'description="A Space, by name."/>\n' if in_space else "")
             + result(kind) + "    </command>\n")
@@ -86,7 +96,8 @@ class ScriptingFeature(Feature):
         super().__init__(window)
         self.handlers = {"LsTb": self.list_tabs, "CrTb": self.current_tab, "LsSp": self.list_spaces,
                          "OpTb": self.open_tab, "FcTb": self.focus_tab, "ClTb": self.close_tab,
-                         "SwSp": self.switch_space, "RnRc": self.run_recipe}
+                         "SwSp": self.switch_space, "RnRc": self.run_recipe,
+                         "StFc": self.start_focus, "EnFc": self.end_focus}
         macos.listen_for_commands(SUITE, list(self.handlers), self.answer)
 
     def answer(self, command, param):
@@ -148,6 +159,39 @@ class ScriptingFeature(Feature):
         if recipes is None or recipes.run_named(param("----") or "") is None:
             raise macos.ScriptError(f'There\'s no recipe called "{param("----")}".')
         self.window.bring_to_front()
+
+    def start_focus(self, param):
+        """In the background: another app's timer started it, so Eclipse doesn't come to the front."""
+        minutes = (param("----") or "").strip()
+        # (plain digits only, and few of them: int() also takes "4_5" and "+45", and fails on thousands of digits)
+        if not (minutes.isascii() and minutes.isdigit() and len(minutes) <= 3 and 1 <= int(minutes) <= MAX_FOCUS):
+            raise macos.ScriptError(f"start focus takes a whole number of minutes, from 1 to {MAX_FOCUS}.")
+        store = self.window.store
+        space = self._space(param(IN_SPACE)) or store.active_space
+        focus = self.window.feature("focus")
+        if focus is None:
+            raise macos.ScriptError("Focus sessions aren't available in this Eclipse.")
+        if focus.session is not None and not self._script_started(focus.session):
+            # Yours, started here: it goes on as it is, and sites are kept away already
+            if space is not None and space is not store.active_space:
+                self.window.switch_space(space)
+            return
+        if focus.session is not None:
+            focus.session.pop("by", None)  # (replaced by a script, not by you: nothing to tell it, as in end_focus)
+        focus.start(int(minutes), focus.default_sites(space), space, remember=False)
+        store.settings[FOCUS]["by"] = "script"  # (stored with it, so it's still known after a restart)
+        store.schedule_save()
+
+    def end_focus(self, _param):
+        """Only one a script started: yours is yours to end."""
+        focus = self.window.feature("focus")
+        if focus is not None and self._script_started(focus.session):
+            focus.session.pop("by", None)  # (it's the script's doing, so there's no need to tell it: focus.py)
+            focus.end(early=True)
+
+    @staticmethod
+    def _script_started(session) -> bool:
+        return session is not None and session.get("by") == "script"
 
     def _open(self, url, space=None):
         tab = Tab(url)
