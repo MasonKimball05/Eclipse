@@ -105,6 +105,7 @@ class FindBar(QFrame):
         self.browser = browser
         self.request = None
         self._ask_id = 0
+        self.asking = False  # (opened to ask: whatever's typed is a question, not something to find)
         self.setObjectName("FindBar")
         self.setFixedWidth(340)
 
@@ -148,13 +149,24 @@ class FindBar(QFrame):
 
     TOP = 12  # where it sits, below the page's top edge
 
-    def open(self):
+    FIND_HINT, ASK_HINT = "Find, or ask a question…", "Ask about this page…"
+
+    def open(self, asking=False):
+        if asking != self.asking:
+            self.asking = asking
+            self._cancel()
+            self.answer.hide()
+            self.adjustSize()
+        self.input.setPlaceholderText(self.ASK_HINT if asking else self.FIND_HINT)
+        for btn in (self.prev_btn, self.next_btn):
+            btn.setVisible(not asking)
         for btn in (self.prev_btn, self.next_btn, self.close_btn):
             btn.setIcon(qta.icon(btn.property("icon_name"), color=self.browser.theme.panel_text))
         if not self.isVisible() or getattr(self, "_closing", False):
             # It slides down into place from just above the page
             self._closing = False
             if not self.isVisible():
+                self.adjustSize()
                 self.move(self.x(), -self.height())
             motion.animate(self, self.y(), self.TOP, lambda y: self.move(self.x(), round(y)), motion.NORMAL + 40,
                            easing=motion.spring())
@@ -162,7 +174,7 @@ class FindBar(QFrame):
         self.raise_()
         self.input.setFocus()
         self.input.selectAll()
-        self.find()
+        self._on_text()
 
     def close_bar(self):
         self._cancel()
@@ -195,14 +207,16 @@ class FindBar(QFrame):
         self.hide()
 
     def find(self, backward=False):
-        self.browser.find_in_page(self.input.text(), backward)
+        self.browser.find_in_page("" if self.asking else self.input.text(), backward)
 
     def show_result(self, active, total):
         self.count.setText(f"{active}/{total}" if self.input.text() and not self.ask_hint.isVisible() else "")
 
     def _is_question(self):
         claude = self.browser.feature("claude")  # (Ask on Page: a question asks Claude about the page)
-        return claude is not None and claude.is_question(self.input.text())
+        if claude is None:
+            return False
+        return bool(self.input.text().strip()) if self.asking else claude.is_question(self.input.text())
 
     def _on_text(self):
         self.ask_hint.setVisible(self._is_question())
@@ -251,7 +265,8 @@ class FindBar(QFrame):
             self.request = None
 
     def _show_answer(self, text):
-        fit_answer(self.answer, self.width(), text)
+        room = self.parentWidget().height() - self.TOP * 2 - 44  # (a small Little window: its foot stays in sight)
+        fit_answer(self.answer, self.width(), text, max(min(ANSWER_MAX_HEIGHT, room), 80))
         self.adjustSize()
 
     def keyPressEvent(self, event):
@@ -551,6 +566,8 @@ class ContentFrame(QFrame):
             self.setProperty("blank", self.blank)
             self.style().unpolish(self)
             self.style().polish(self)
+            if getattr(self.browser, "features", None) and (top_bar := self.browser.feature("top_bar")) is not None:
+                top_bar.place_panel()  # (its part of the bar is the empty page's shade, or a page's)
 
     def show_view(self, view):
         if self.splitting:

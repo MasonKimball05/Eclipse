@@ -244,8 +244,23 @@ class ReaderView(QFrame):
 
     def eventFilter(self, obj, event):
         if obj is self.parentWidget() and event.type() == event.Type.Resize and self.isVisible():
-            self.setGeometry(obj.stack.geometry())
+            self.setGeometry(self._room())
         return False
+
+    # What it's over, and whose page it reads: the main window's, unless a Little window has its own (little.py)
+
+    def _room(self):
+        return self.parentWidget().stack.geometry()
+
+    def _still_on(self, tab) -> bool:
+        return tab is self.browser.current_tab
+
+    def _say(self, text):
+        self.browser.toast(text)
+
+    def _focus_page(self):
+        if self.browser.current_tab and self.browser.current_tab.view is not None:
+            self.browser.current_tab.view.setFocus()
 
     @property
     def settings(self):
@@ -259,14 +274,17 @@ class ReaderView(QFrame):
         view.page().runJavaScript(EXTRACT, WORLD, lambda article, t=tab, v=view: self._extracted(t, v, article))
 
     def _extracted(self, tab, view, article):
-        if tab is not self.browser.current_tab:
+        if not self._still_on(tab):
             return
         if not isinstance(article, dict) or (article.get("text") or 0) < MIN_TEXT:
-            self.browser.toast("Reader isn't available: there's no article on this page")
+            listen = self.browser.feature("listen")
+            if listen is not None:
+                listen.not_shown(self)
+            self._say("Reader isn't available: there's no article on this page")
             return
         self.tab = tab
         self.show_article(article, view.url().toString(), view.page().profile())
-        self.setGeometry(self.parentWidget().stack.geometry())
+        self.setGeometry(self._room())
         self.show()
         self.raise_()
         self.view.setFocus()
@@ -340,6 +358,5 @@ class ReaderView(QFrame):
             if claude is not None:
                 claude.translator.forget(self.view)
             self.tab, self.article = None, None
-            if self.browser.current_tab and self.browser.current_tab.view is not None:
-                self.browser.current_tab.view.setFocus()
+            self._focus_page()
 

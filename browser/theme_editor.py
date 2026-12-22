@@ -13,6 +13,36 @@ MAX_COLORS = 3
 DRAG_MS = 30  # while the intensity's being dragged, the window's restyled at most this often
 
 
+def theme_values(values: dict) -> tuple[str, dict] | None:
+    """A Space's (color, theme) as the form has them, or None with no color to go by."""
+    colors = [c for c in values.get("colors", []) if isinstance(c, str) and c.startswith("#")][:MAX_COLORS]
+    if not colors:
+        return None
+    mode = values.get("mode") if values.get("mode") in ("auto", "light", "dark") else "auto"
+    return colors[0], {"colors": colors if len(colors) > 1 else [], "intensity": float(values.get("intensity", 0.5)),
+                       "mode": mode, "grain": bool(values.get("grain"))}
+
+
+COLORS_HELP = ("Drag a dot to change its color, or Tab to it and use the arrows (Return chooses any color). Double-click "
+               "the field to add one (up to three, blended into a gradient); double-click a dot, or press Delete, to "
+               "take it out.")
+
+
+def theme_sections(colors: list[str], t: dict, help=COLORS_HELP) -> list[dict]:
+    """The form's fields for them (here, and in new_space.py)."""
+    from . import forms
+    return [forms.section({"id": "colors", "kind": "gradient", "label": "Colors", "max": MAX_COLORS, "value": colors},
+                          {"id": "presets", "kind": "swatches", "label": "", "target": "colors",
+                           "options": [{"value": c, "label": n} for n, c in PALETTE]},
+                          footer=help),
+            forms.section({"id": "intensity", "kind": "slider", "label": "Intensity", "min": 0, "max": 1,
+                           "value": float(t["intensity"])},
+                          {"id": "mode", "kind": "menu", "label": "Appearance", "style": "segmented", "value": t["mode"],
+                           "options": [{"value": "auto", "label": "Match System"}, {"value": "light", "label": "Light"},
+                                       {"value": "dark", "label": "Dark"}]},
+                          {"id": "grain", "kind": "toggle", "label": "Grain texture", "value": bool(t["grain"])})]
+
+
 def edit_theme(browser, space):
     """The theme editor: a native sheet previewing on the window as you go (forms.py), else Qt's dialog."""
     from . import forms
@@ -20,14 +50,10 @@ def edit_theme(browser, space):
     t = {**DEFAULT_SPACE_THEME, **space.theme}
 
     def apply(values):
-        colors = [c for c in values.get("colors", []) if isinstance(c, str) and c.startswith("#")][:MAX_COLORS]
-        if not colors:
-            return
-        mode = values.get("mode") if values.get("mode") in ("auto", "light", "dark") else "auto"
-        space.color = colors[0]
-        space.theme = {"colors": colors if len(colors) > 1 else [], "intensity": float(values.get("intensity", 0.5)),
-                       "mode": mode, "grain": bool(values.get("grain"))}
-        browser.apply_theme()
+        looks = theme_values(values)
+        if looks is not None:
+            space.color, space.theme = looks
+            browser.apply_theme()
 
     def done(_, values):
         apply(values)
@@ -41,19 +67,7 @@ def edit_theme(browser, space):
             browser.apply_theme()
     form = forms.open_form(
         browser, f"{space.name} · Theme",
-        [forms.section({"id": "colors", "kind": "gradient", "label": "Colors", "max": MAX_COLORS,
-                        "value": list(t["colors"]) or [space.color]},
-                       {"id": "presets", "kind": "swatches", "label": "", "target": "colors",
-                        "options": [{"value": c, "label": n} for n, c in PALETTE]},
-                       footer="Drag a dot to change its color, or Tab to it and use the arrows (Return chooses "
-                              "any color). Double-click the field to add one (up to three, blended into a gradient); "
-                              "double-click a dot, or press Delete, to take it out."),
-         forms.section({"id": "intensity", "kind": "slider", "label": "Intensity", "min": 0, "max": 1,
-                        "value": float(t["intensity"])},
-                       {"id": "mode", "kind": "menu", "label": "Appearance", "style": "segmented", "value": t["mode"],
-                        "options": [{"value": "auto", "label": "Match System"}, {"value": "light", "label": "Light"},
-                                    {"value": "dark", "label": "Dark"}]},
-                       {"id": "grain", "kind": "toggle", "label": "Grain texture", "value": bool(t["grain"])})],
+        theme_sections(list(t["colors"]) or [space.color], t),
         [{"id": "cancel", "label": "Cancel", "role": "cancel"}, {"id": "done", "label": "Done", "role": "default"}],
         done, width=460, height=640, on_change=apply, on_closed=closed)
     if form is not None:

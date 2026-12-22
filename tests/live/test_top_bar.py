@@ -1,5 +1,7 @@
 # Dia's top bar and its touches (Settings → General), each off until it's turned on.
 
+import sys
+
 import pytest
 
 from live_helpers import open_page, pause, wait_until
@@ -282,11 +284,17 @@ def test_the_top_bar_shows_where_the_sidebar_ends(window, site):
         assert wait_until(lambda: feature.panel().left() == left(window.content) != page, 2)  # (it goes with the edge)
         assert wait_until(lambda: abs(left(bar.back_btn) - (left(window.content) + 6)) <= 1, 2)
         window._on_splitter_moved()
-        docked, back = feature.panel().left(), left(bar.back_btn)
+        docked = feature.panel().left()
         window.toggle_sidebar()
         assert wait_until(lambda: window.sidebar.isHidden(), 2)
         pause(0.5)
-        assert feature.panel().left() == docked and left(bar.back_btn) == back  # (hidden: nothing in the bar moves)
+        hidden, back = feature.panel().left(), left(bar.back_btn)
+        assert abs(hidden - docked) <= 10
+        window.floating_sidebar.keep(True)  # (out over the page: its edge and the bar's are one line)
+        assert wait_until(lambda: window.floating_sidebar.at_rest, 2)
+        assert window.sidebar.geometry().right() + 1 == feature.panel().left() == hidden
+        assert left(bar.back_btn) == back  # (nothing in the bar moves as it comes and goes)
+        window.floating_sidebar.keep(False)
         window.toggle_sidebar()
         assert wait_until(lambda: not window.sidebar.isHidden(), 2)
         window.set_sidebar_side("right")
@@ -300,3 +308,137 @@ def test_the_top_bar_shows_where_the_sidebar_ends(window, site):
             window.toggle_sidebar()
         _set(window, "top_bar", False)
         window.close_tab(tab)
+
+
+def test_the_top_bars_shade_stays_off_an_empty_page(window):
+    """With no tab open the page area is see-through: the shade, drawn on a little below the bar for a page's round
+    corners, showed through its top as a darker strip."""
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QColor, QImage, QPainter
+    for tab in list(window.store.active_space.today):
+        window.close_tab(tab)
+    feature, root = window.feature("top_bar"), window.centralWidget()
+    try:
+        _set(window, "top_bar", True)
+        assert wait_until(lambda: window.content.blank and feature.panel() is not None, 2)
+        picture = QImage(root.size(), QImage.Format.Format_ARGB32)
+        picture.fill(QColor(0, 0, 0, 0))
+        p = QPainter(picture)
+        feature.paint_panel(p, window.theme)
+        p.end()
+        page = window.content.mapTo(root, QPoint(0, 0))
+        middle = feature.panel().center().x()
+        assert QColor(picture.pixelColor(middle, page.y() - 3)).alpha() > 0  # (in the bar)
+        assert all(picture.pixelColor(middle, page.y() + down).alpha() == 0 for down in range(1, 14))  # (not the page)
+    finally:
+        _set(window, "top_bar", False)
+
+
+def test_the_plain_address_draws_its_icon(window):
+    """Taken out of the style option and emptied with it, the icon was a gap: a certificate's warning too."""
+    from PyQt6.QtGui import QColor, QIcon, QPixmap
+    from browser.address_pill import AddressPill
+    from browser.sidebar_common import PILL_PADDING
+    pill = AddressPill(window.sidebar)
+    red = QPixmap(32, 32)
+    red.fill(QColor("#ff0000"))
+    pill.setIcon(QIcon(red))
+    pill.set_plain(True)
+    pill.set_shown("example.com", 11)
+    pill.resize(240, 30)
+    picture = pill.grab().toImage()
+    ratio = picture.devicePixelRatio()
+    seen = picture.pixelColor(round((PILL_PADDING + 5) * ratio), round(15 * ratio))
+    assert seen.red() > 200 and seen.green() < 60
+    pill.deleteLater()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS's window buttons")
+def test_the_bars_buttons_are_on_the_window_buttons_line(window):
+    from PyQt6.QtCore import QPoint
+    from browser import macos
+    try:
+        _set(window, "top_bar", True)
+        bar = window.feature("top_bar").bar
+
+        def off():
+            _, center = macos.traffic_lights(window)
+            return max(abs(b.mapTo(window, QPoint(0, 0)).y() + b.height() / 2 - center)
+                       for b in (bar.toggle_btn, bar.back_btn, bar.reload_btn))
+        assert wait_until(lambda: off() <= 1, 2), off()
+        first = macos.traffic_light_frames(window)[0]
+        assert first[0] - window.floating_sidebar.card().x() >= 0 and first[0] >= 12  # (clear of the card's edge)
+    finally:
+        _set(window, "top_bar", False)
+
+
+def test_the_floating_sidebars_card_goes_up_behind_the_top_bar(window):
+    """It stopped under the bar, and its round corner beside the page's shade left a wedge between them. As in Dia, it's
+    one card up to the top, the shade going on behind it."""
+    from browser import floating_sidebar
+    out, root, feature = window.floating_sidebar, window.centralWidget(), window.feature("top_bar")
+    visible = window.sidebar.isVisible()
+    try:
+        _set(window, "top_bar", True)
+        if visible:
+            window.toggle_sidebar()
+        assert wait_until(lambda: window.sidebar.isHidden() or out.active, 2)
+        for side in ("left", "right"):
+            window.set_sidebar_side(side)
+            out.keep(True)
+            assert wait_until(lambda: out.at_rest, 2)
+            card, panel = out.card(), feature.panel()
+            assert card.top() == floating_sidebar.CARD_TOP and card.bottom() == window.sidebar.geometry().bottom()
+            assert (card.right() + 1 == panel.left()) if side == "left" else (card.left() == panel.right() + 1)
+            inside = window.sidebar.layout().contentsMargins()
+            assert inside.left() == inside.right() == floating_sidebar.PADDING
+            assert out.shadow.hollow  # (over the bar: not over the card's part behind it)
+            pause(0.1)
+            picture = root.grab().toImage()
+            ratio, y = picture.devicePixelRatio(), window.sidebar.y()
+            middle = card.center().x()
+            above, below = (picture.pixelColor(round(middle * ratio), round(at * ratio)) for at in (y - 2, y + 3))
+            assert all(abs(a - b) <= 4 for a, b in zip(above.getRgb(), below.getRgb())), (above.getRgb(), below.getRgb())
+        _set(window, "top_bar", False)
+        out.place()
+        assert out.lift == 0 and out.card() == window.sidebar.geometry()  # (no bar: only itself)
+    finally:
+        window.set_sidebar_side("left")
+        _set(window, "top_bar", False)
+        out.keep(False)
+        if visible and (window.sidebar.isHidden() or out.active):
+            window.toggle_sidebar()
+
+
+def test_the_start_page_is_in_the_middle_of_what_the_sidebar_leaves(window):
+    """With no tab open the hidden sidebar stays out over the page: the start page, in the middle of the whole window,
+    was up against it."""
+    from PyQt6.QtCore import QPoint
+    out, start, root = window.floating_sidebar, window.content.empty, window.centralWidget()
+    visible = window.sidebar.isVisible()
+    try:
+        window.resize(900, 640)
+        for tab in list(window.store.active_space.today):
+            window.close_tab(tab)
+        assert wait_until(lambda: window.content.blank, 2)
+        if visible:
+            window.toggle_sidebar()
+        for side in ("left", "right"):
+            window.set_sidebar_side(side)
+            out.keep(True)
+            assert wait_until(lambda: out.at_rest, 2)
+            pause(0.1)
+            x = start.column.mapTo(root, QPoint(0, 0)).x()
+            card = out.card()
+            free = (card.right() + 1, root.width()) if side == "left" else (0, card.left())
+            before, after = x - free[0], free[1] - (x + start.column.width())
+            assert before > 0 and after > 0 and abs(before - after) <= 10, (side, before, after)
+        window.set_sidebar_side("left")
+        window._dock_sidebar()
+        window.sidebar.show()
+        assert wait_until(lambda: start.layout().contentsMargins().left() == start.layout().contentsMargins().right(), 2)
+    finally:
+        window.set_sidebar_side("left")
+        out.keep(False)
+        if visible and (window.sidebar.isHidden() or out.active):
+            window.toggle_sidebar()

@@ -50,7 +50,7 @@ def test_settings_has_a_switch_for_each_part_while_the_start_view_is_on(window):
     window.open_settings("tabs")
     settings = window._settings
     rows = {r.setting[0].text(): r for r in settings.findChildren(QWidget) if getattr(r, "setting", None)}
-    row, start = rows["Recently closed"], rows["Start view with no tab open"]
+    row, start = rows["Recently closed"], rows["Start page with no tab open"]
     assert not row.isHidden() and row.sub_option
     row.setting[2].setChecked(False)
     assert start_view.hidden_parts(window.store) == {"closed"}
@@ -81,7 +81,7 @@ def test_native_settings_has_them_too(window, monkeypatch):
         settings._act("toggle", {"id": row["control"]["id"], "value": value})
     flip(shown["Recently closed"], False)
     assert start_view.hidden_parts(window.store) == {"closed"}
-    flip(shown["Start view with no tab open"], False)
+    flip(shown["Start page with no tab open"], False)
     assert not set(names) & set(rows("tabs"))
     assert "Space's name at the top" in rows("general")
     settings.close()

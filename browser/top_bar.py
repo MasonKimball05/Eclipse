@@ -20,7 +20,8 @@ from PyQt6.QtWidgets import (QHBoxLayout, QPushButton, QSizePolicy, QSpacerItem,
 from . import macos
 from .address_pill import PLAIN_SETTING
 from .features import Feature
-from .sidebar_common import COMPACT_WIDTH, IconButton
+from .floating_sidebar import MARGIN as FLOATING_MARGIN
+from .sidebar_common import COMPACT_WIDTH, SIDEBAR_ICON, IconButton
 from .theme import rgba
 from .window_layout import SIDEBAR_WIDTH
 
@@ -42,7 +43,7 @@ class TopBar(QWidget):
         row.setSpacing(4)
         self.lights = QSpacerItem(LIGHTS_ROOM if sys.platform == "darwin" else 8, 0, QSizePolicy.Policy.Fixed)
         row.addItem(self.lights)
-        self.toggle_btn = IconButton("msc.layout-sidebar-left", "Toggle Sidebar (⌘S)")
+        self.toggle_btn = IconButton(SIDEBAR_ICON, "Toggle Sidebar (⌘S)", icon_size=17)
         self.back_btn = IconButton("ph.arrow-left", "Back (⌘[)", icon_size=19)
         self.forward_btn = IconButton("ph.arrow-right", "Forward (⌘])", icon_size=19)
         self.reload_btn = IconButton("ph.arrow-clockwise", "Reload (⌘R)")
@@ -114,9 +115,9 @@ class TopBar(QWidget):
             return
         right, center = lights
         top = self.mapTo(self.window(), self.rect().topLeft()).y()
-        size = self.toggle_btn.height()
-        margins = self.row.contentsMargins()
-        self.row.setContentsMargins(margins.left(), max(round(center - top - size / 2), 0), margins.right(), 0)
+        margins, off = self.row.contentsMargins(), round(2 * (center - top) - self.height())
+        # (the row's middle on theirs: what's above it less what's below)
+        self.row.setContentsMargins(margins.left(), max(off, 0), margins.right(), max(-off, 0))
         self.lights.changeSize(max(round(right + 10), 0), 0, QSizePolicy.Policy.Fixed)
         self.row.invalidate()
         self.window_.feature("top_bar").place_panel()  # (what's before the page's part is wider, or narrower)
@@ -156,6 +157,7 @@ class _Moved(QObject):
 
 
 class TopBarFeature(Feature):
+    LIGHTS_IN = (5, 3)  # the traffic lights, in from where macOS has them: inside the hidden sidebar's card when it's out
     name = "top_bar"
 
     def __init__(self, window):
@@ -179,7 +181,7 @@ class TopBarFeature(Feature):
         left, right = corner.x() + margins.left(), corner.x() + wrap.width() - margins.right()
         if sidebar.isHidden() or window.floating_sidebar.active:
             width = COMPACT_WIDTH if sidebar.compact else window.store.settings.get("sidebar_width", SIDEBAR_WIDTH)
-            width += window.splitter.handleWidth()
+            width += FLOATING_MARGIN  # (its edge where the sidebar has its own, out over the page)
             if window.sidebar_on_right:
                 right = root.width() - width
             else:
@@ -201,9 +203,9 @@ class TopBarFeature(Feature):
                 bar.row.invalidate()
             margins, end = bar.row.contentsMargins(), max(window.centralWidget().width() - panel.right() - 1, 0)
             if margins.right() != end + PANEL_PAD:
-                bar.row.setContentsMargins(margins.left(), margins.top(), end + PANEL_PAD, 0)
-        if panel != self._panel:
-            self._panel = panel
+                bar.row.setContentsMargins(margins.left(), margins.top(), end + PANEL_PAD, margins.bottom())
+        if (panel, window.content.blank) != self._panel:
+            self._panel = (panel, window.content.blank)
             root = window.centralWidget()
             root.update(0, 0, root.width(), bar.height() + 40)
             for corner in window.content.corners:
@@ -215,13 +217,31 @@ class TopBarFeature(Feature):
         panel = self.panel()
         if panel is None:
             return
+        out = self.window.floating_sidebar
+        if out.lift > 0:  # (the sidebar's card beside it, all the way up: it goes on behind the card's round corner)
+            card = out.card()
+            if self.window.sidebar_on_right and card.left() <= panel.right() + 1:
+                panel = panel.adjusted(0, 0, 2 * PANEL_RADIUS, 0)
+            elif not self.window.sidebar_on_right and card.right() + 1 >= panel.left():
+                panel = panel.adjusted(-2 * PANEL_RADIUS, 0, 0, 0)
         at, path, only = QRectF(panel).translated(-offset_x, -offset_y), QPainterPath(), QPainterPath()
         path.addRoundedRect(at.adjusted(0, 0, 0, PANEL_RADIUS), PANEL_RADIUS, PANEL_RADIUS)
         only.addRect(at)  # (square at the bottom, where the page's own round corners are over it)
         path = path.intersected(only)
+        # Only round the page's top corners below the bar, not under the page: with no tab open it's see-through, and
+        # the shade showed through its top as a darker strip
+        content = self.window.content
+        page = QPainterPath()
+        page.addRoundedRect(QRectF(QRect(content.mapTo(self.window.centralWidget(), QPoint(0, 0)), content.size()))
+                            .translated(-offset_x, -offset_y), PANEL_RADIUS, PANEL_RADIUS)
+        path = path.subtracted(page)
         if clip is not None:
             path = path.intersected(clip)
-        p.fillPath(path, QColor(0, 0, 0, 72) if theme.dark else QColor(255, 255, 255, 120))
+        if content.blank:  # (as the empty page's own shade, theme.py's #ContentFrame[blank]: one surface)
+            shade = QColor(0, 0, 0, 46) if theme.dark else QColor(255, 255, 255, 107)
+        else:
+            shade = QColor(0, 0, 0, 72) if theme.dark else QColor(255, 255, 255, 120)
+        p.fillPath(path, shade)
 
     def ready(self):
         window = self.window

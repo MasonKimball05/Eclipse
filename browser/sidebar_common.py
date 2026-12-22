@@ -4,8 +4,8 @@
 import re
 
 import qtawesome as qta
-from PyQt6.QtCore import QEvent, QObject, QRect, QRectF, QSize, QUrl, Qt
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, QUrl, Qt
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QLabel, QSizePolicy, QToolButton
 
 from .icons import symbol
@@ -263,6 +263,38 @@ LIGHTS_GAP = 16          # after the traffic lights, before the first button
 LIGHTS_ROW_SPACING = 8   # between the top row's buttons
 
 
+SIDEBAR_ICON = "sidebar"  # (ours, below: the icon fonts' are square)
+
+
+def _sidebar_picture(color, side, ratio):
+    picture = QPixmap(round(side * ratio), round(side * ratio))
+    picture.setDevicePixelRatio(ratio)
+    picture.fill(Qt.GlobalColor.transparent)
+    p = QPainter(picture)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(side / 16, side / 16)
+    pen = QPen(QColor(color), 1.3)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.drawRoundedRect(QRectF(0.9, 2.15, 14.2, 11.7), 3, 3)
+    p.drawLine(QPointF(6.25, 2.15), QPointF(6.25, 13.85))
+    pen.setWidthF(1.0)
+    p.setPen(pen)
+    for y in (4.9, 6.9, 8.9):
+        p.drawLine(QPointF(2.95, y), QPointF(4.2, y))
+    p.end()
+    return picture
+
+
+def sidebar_toggle_icon(color, side=16) -> QIcon:
+    """The sidebar's button, as macOS, Arc and Dia draw it: a rounded window, its sidebar with a few lines in it."""
+    icon = QIcon()
+    for ratio in (1, 2, 3):
+        icon.addPixmap(_sidebar_picture(color, side, ratio))
+        icon.addPixmap(_sidebar_picture(_with_alpha(color, 0.3), side, ratio), QIcon.Mode.Disabled)
+    return icon
+
+
 class IconButton(HoverFade, QToolButton):
     _hover_radius, _hover_under = 6, True
 
@@ -280,6 +312,9 @@ class IconButton(HoverFade, QToolButton):
         key = (self.icon_name, QColor(color).rgba())
         if getattr(self, "_icon_key", None) != key:  # unchanged color: keep the icon we have
             self._icon_key = key
+            if self.icon_name == SIDEBAR_ICON:
+                self.setIcon(sidebar_toggle_icon(color, self.iconSize().width()))
+                return
             self.setIcon(qta.icon(self.icon_name, color=color, color_disabled=_with_alpha(color, 0.3)))
 
 

@@ -416,6 +416,11 @@ SWAP = ('open="${ECLIPSE_OPEN:-/usr/bin/open}"; wait="${ECLIPSE_SWAP_WAIT:-450}"
         'rm -rf "$near" "$was" "$3" "$4"; '
         'mv "$2" "$near" || { rm -rf "$near"; leave "$@"; }; '
         'if running; then mv "$near" "$2"; leave "$@"; fi; '
+        # (the icon picked in Settings goes with it, or the Dock showed the default until Eclipse was open again: after
+        # the check above, which doesn't allow one, and once nothing's left to put the copy back where it waited)
+        "icon=$(printf 'Icon\\r'); "
+        'if [ -f "$1/$icon" ]; then cp -p "$1/$icon" "$near/$icon" && '
+        'xattr -wx com.apple.FinderInfo "$(xattr -px com.apple.FinderInfo "$1")" "$near" || rm -f "$near/$icon"; fi; '
         'mv "$1" "$was" || { rm -rf "$near"; leave "$@"; }; '
         'mv "$near" "$1" || { mv "$was" "$1"; rm -rf "$near"; leave "$@"; }; '
         'mv "$was" "$3"; '

@@ -441,7 +441,7 @@ class Sync(QObject):
         self._back_up()
         theirs = clean_item(FAVORITES, (items.get(FAVORITES) or {}).get("data"))
         if theirs:
-            have = {t.url for t in self.store.favorites}
+            have = {t.home_url or t.url for t in self.store.favorites}  # (as they're synced: not the page each is on)
             used = {t.id for t in self.store.all_tabs()}
             came = build_nodes([d for d in theirs if d["url"] not in have], {}, {}, used)
             self.store.favorites = list(self.store.favorites) + came

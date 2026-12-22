@@ -10,7 +10,6 @@ from pathlib import Path
 from . import brand, macos, native, prompts, space_share, storage
 from .models import walk_folders, walk_tabs
 from .space_editor import SpaceEditor, native_space_editor
-from .theme import PALETTE
 from .theme_editor import edit_theme
 
 
@@ -58,9 +57,8 @@ class SpaceEditing:
                        detail="It brings only addresses and names: you sign in to its sites yourself.")
 
     def _add_shared_space(self, shared):
-        used = {s.color for s in self.store.spaces}
-        color = next((c for _, c in PALETTE if c not in used), PALETTE[len(self.store.spaces) % len(PALETTE)][1])
-        space = space_share.build(shared, color)
+        from .new_space import next_color
+        space = space_share.build(shared, next_color(self.store))
         self.store.spaces.append(space)
         self.store._changed()
         self.switch_space(space)

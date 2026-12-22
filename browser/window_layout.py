@@ -10,6 +10,7 @@ from PyQt6.QtCore import QEvent, QPoint, QRect, QSize, QTimer, Qt
 from PyQt6.QtWidgets import QApplication
 
 from . import motion, native
+from .floating_sidebar import PADDING
 from .sidebar import COMPACT_WIDTH
 from .theme import stylesheet, theme_for_space
 
@@ -20,8 +21,11 @@ COMPACT_SETTING = "sidebar_compact"  # (collapsed to its icons: Sidebar.set_comp
 
 
 class Layout:
+    theme_preview = None  # a Space that isn't yet, to show the colors of
+
     def apply_theme(self):
-        self.theme = theme_for_space(self.store.active_space)
+        # (or the Space being made, its colors tried on the window: new_space.py)
+        self.theme = theme_for_space(self.theme_preview or self.store.active_space)
         self.theme_space_id = self.store.active_space_id  # (which Space it was made for: sidebar_native.py)
         self.setStyleSheet(stylesheet(self.theme))
         body = getattr(getattr(self, "sidebar", None), "native", None)
@@ -31,6 +35,9 @@ class Layout:
             self.emit("theme_changed")
         self.centralWidget().update()
         self.sidebar.rebuild()
+        for window in getattr(self, "_extra_windows", ()):
+            if hasattr(window, "theme_changed") and not sip.isdeleted(window):
+                window.theme_changed()  # (a Little window: its background changed, and its words stayed the old color)
         if self._downloads is not None:
             self._downloads.apply_theme()
         if self._native_downloads is not None:
@@ -100,9 +107,9 @@ class Layout:
 
     def _sidebar_margins(self):
         """The sidebar's padding: none on the page's side when it's docked (the gap there is the resize
-        edge); floating over the page, a little on both sides inside its panel."""
+        edge); floating over the page, the same on both sides inside its card."""
         floating = self.sidebar.property("floating") is True
-        inner, outer = (4, 10) if floating else (0, 10)
+        inner, outer = (PADDING, PADDING) if floating else (0, 10)
         left, right = (inner, outer) if self.sidebar_on_right else (outer, inner)
         top = self.sidebar.layout().contentsMargins().top()  # (set to line up with the traffic lights: kept)
         self.sidebar.layout().setContentsMargins(left, top, right, 10)
@@ -132,7 +139,7 @@ class Layout:
             self.traffic_lights.place(True, 0, 0)
             return
         if getattr(self, "top_bar_on", False):  # (in the top bar, across the window: there with or without the sidebar)
-            self.traffic_lights.place(True)
+            self.traffic_lights.place(True, *top_bar.LIGHTS_IN)
             return
         if self.floating_sidebar.active:
             return

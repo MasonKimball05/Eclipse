@@ -237,6 +237,26 @@ def test_swap_puts_the_new_copy_in_place(tmp_path, monkeypatch):
 
 
 @pytest.mark.mac  # (the swap is a Mac shell script)
+def test_the_icon_you_picked_goes_with_an_update(tmp_path, monkeypatch):
+    """The new copy came with the default icon, and showed it in the Dock until Eclipse was open again."""
+    monkeypatch.setattr(release_update, "work_dir", lambda: tmp_path / "work")
+    (tmp_path / "work").mkdir()
+    current, new = _app(tmp_path / "Applications", 1), _app(tmp_path / "work" / "new", 2)
+    info = "00 00 00 00 00 00 00 00 04 00" + " 00" * 22  # (the Finder's "has an icon of its own")
+    (current / "Icon\r").write_bytes(b"")
+    subprocess.run(["xattr", "-wx", "com.apple.ResourceFork", "01 02 03", str(current / "Icon\r")], check=True)
+    subprocess.run(["xattr", "-wx", "com.apple.FinderInfo", info, str(current)], check=True)
+    env, _opened = _fake_open(tmp_path, starts=True)
+    subprocess.run(release_update.swap_command(current, new, pid=999_999), check=True, capture_output=True, env=env)
+    assert release_update.build_of(current) == 2
+
+    def read(name, path):
+        return subprocess.run(["xattr", "-px", name, str(path)], check=True, capture_output=True, text=True).stdout.split()
+    assert read("com.apple.FinderInfo", current) == info.split()
+    assert read("com.apple.ResourceFork", current / "Icon\r") == ["01", "02", "03"]
+
+
+@pytest.mark.mac  # (the swap is a Mac shell script)
 def test_a_new_copy_that_never_starts_is_swapped_back(tmp_path, monkeypatch):
     """One that quit as it opened (as 26.1.3.0 did) left nothing to go back to: its first act was deleting the old
     copy. Not started (and not running) in time, the old copy's put back and opened."""

@@ -72,7 +72,9 @@ class AddressPill(QPushButton):
         option = QStyleOptionButton()
         self.initStyleOption(option)
         text, option.text = option.text, ""
-        icon, option.icon = option.icon, QIcon()
+        # (a copy: option.icon is the option's own, emptied with it, and no icon was ever drawn, a warning's either)
+        icon = QIcon(option.icon)
+        option.icon = QIcon()
         if self.pointed:  # (the box goes with the text: both, or neither)
             option.state |= QStyle.StateFlag.State_MouseOver
         else:

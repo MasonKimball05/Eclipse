@@ -45,6 +45,45 @@ AREAS = [
 KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed")}
 
 NOTES = """
+# 26.1.9.2
+
+## Sidebar
+~ The hidden sidebar sits closer to the window's edge when it's out, with the same space on both sides inside it.
++ *New Space* has everything a Space can: up to three colors, light or dark, an icon, a profile and its start page. The
+  window shows the colors as you pick them.
+~ The *Toggle Sidebar* button has a rounder icon, like the ones beside it.
+
+## Start Page
+~ The start page is on in every Space unless you turn it off there: right-click the Space's name. The switch in Settings
+  now sets every Space at once. If you'd turned it off for all of them, it's back: turn it off again there.
+! With the sidebar hidden, the start page is in the middle of the room beside it. It was up against it.
+
+## Importing
+! Importing from Arc again no longer adds a second copy of a Favorite you'd gone on to another page in. Neither does
+  *Keep Both* when you turn on sync.
+
+## Windows
++ Little windows show the page's title beside the site. Point at the address for the whole of it, *Site Settings* and
+  *Copy Link*.
++ Choose where a Little window's page goes: the arrow beside *Open* lists your Spaces and Split View.
++ Find (⌘F) works in Little windows.
++ The pin in a Little window keeps it on top of your other apps.
++ Reader View, *Listen to This Page* and *Ask About This Page* work in Little windows, from the three dots or their keys.
++ Links from other apps can open in the Little window you already have, instead of one each: *Settings → General*.
++ A site's links can always open as a tab: the three dots in its Little window. *Site Settings* turns it off again.
+~ Little windows open wider, where you last left one, and at the size you gave that site's. A sign-in popup gets the size it asked for.
+~ Little windows have a Forward button, a loading bar in your Space's color, and slimmer edges.
+! A download started in a Little window is mentioned there. It was said in the main window, behind it.
+! A Little window's words follow when your Space changes color, or between light and dark.
+
+## General
+~ With the top bar on, the hidden sidebar comes out as one card, up to the top of the window: behind the window's
+  buttons and your Space's name, with the page's shade going on behind it.
+! The top bar's shade stays off the page when no tab is open.
+! The window's buttons are level with the rest of the top bar.
+! The plain address in the top bar shows its icon again, with the red warning for a site whose certificate isn't right.
+! The app icon you picked stays in the Dock while Eclipse is closed or updating. It went back to the gold one.
+
 # 26.1.9.1
 
 ## General

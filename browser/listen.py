@@ -116,6 +116,7 @@ class Listener(QObject):
         self.paused = False
         self.url = self.title = self.lang = ""  # (the article's page)
         self.tab_id = ""  # (the tab it was started in)
+        self.source = None  # (and the Reader)
         self.readers: list = []  # (every Reader there is: each showing this article marks the sentence)
         self._saying = False  # (between asking for a sentence and it being done)
         # The Mac's engine says it has stopped (or even started) a moment after it's told to, after whatever was asked
@@ -181,8 +182,9 @@ class Listener(QObject):
         self.sentences, self.at, self.paused = sentences, 0, False
         self.url, self.title = reader.page_url.toString(), (reader.article or {}).get("title") or ""
         self.lang = article_language(reader.article)
-        tab = self.window.current_tab
+        tab = reader.tab or self.window.current_tab  # (a Little window's Reader has its own page, not the tab behind)
         self.tab_id = tab.id if tab is not None else ""
+        self.source = reader
         self._set_voice()
         if self._engine().state() == QTextToSpeech.State.Error:
             self.stop()
@@ -297,6 +299,9 @@ class Listener(QObject):
         window = self.window
         tab = window.store.find_tab(self.tab_id)
         if tab is None:
+            back = getattr(self.source, "back_to_article", None)
+            if back is not None and not sip.isdeleted(self.source):
+                back()  # (it's in a Little window)
             return
         window.activate_tab(tab)
         if window._current_view() is not None and not window.reader.isVisible():
@@ -355,6 +360,24 @@ class ListenFeature(Feature):
             self._collect(reader, lambda _found: self.listener.show())  # (its places, for the marks)
         else:
             reader.listen_btn.setText("Listen")
+
+    def not_shown(self, reader):
+        """There was no article for it after all: the next one opened there isn't read out unasked."""
+        if self._wanted is reader:
+            self._wanted = None
+
+    def listen_in(self, reader, open_reader):
+        """A Little window's page: read by its own Reader, opened first (`open_reader`) if it isn't up."""
+        if reader.isVisible():
+            self.toggle(reader)
+        else:
+            self._wanted = reader
+            open_reader()
+
+    def page_moved(self, old, new):
+        """The page being read is a tab now, not a Little window's: still read, and Go to Article finds it there."""
+        if self.listener.active and self.listener.tab_id == old.id:
+            self.listener.tab_id = new.id
 
     def _collect(self, reader, then):
         lang = json.dumps(article_language(reader.article))

@@ -7,7 +7,7 @@ import sqlite3
 import pytest
 
 from browser import arc_import, storage
-from browser.models import Folder, walk_tabs
+from browser.models import Folder, Tab, walk_tabs
 
 
 def _arc_folder(tmp_path):
@@ -125,6 +125,18 @@ def test_arc_import_apply_is_repeatable(fake_arc, store):
     arc_import.apply(store, arc_import.read_arc())  # importing again replaces, not duplicates
     assert len(store.spaces) == 2
     assert len(list(walk_tabs(store.spaces[0].pinned))) == 3
+
+
+def test_importing_again_knows_a_favorite_by_its_home(fake_arc, store):
+    """One you'd gone on to another page in was matched by that page: importing again had it in Favorites twice."""
+    arc_import.apply(store, arc_import.read_arc())
+    mail, = store.favorites
+    mail.url = "https://mail.example.com/inbox/7"
+    mine = Tab("https://mine.example/on/a/page", "Mine", home_url="https://mine.example/")
+    store.favorites.append(mine)
+    arc_import.apply(store, arc_import.read_arc())
+    assert store.favorites == [mail, mine]  # (the one here, on its page: not Arc's in its place)
+    assert mail.url == "https://mail.example.com/inbox/7"
 
 
 def test_arcs_settings_archive_rules_and_profiles_come_too(fake_arc, store, tmp_path):

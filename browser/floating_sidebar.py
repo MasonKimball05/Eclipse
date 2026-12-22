@@ -24,9 +24,12 @@ from . import motion
 MAC_LIGHTS = sys.platform == "darwin"  # (the traffic lights are only macOS's)
 
 EDGE = 8          # points from the window's edge that bring it out
-MARGIN = 6        # where it sits: this far in from the window's edges
+MARGIN = 3        # where it sits: this far in from the window's edges (as Dia's)
+PADDING = 4       # and what's in it, from its own edges: the same on both sides
 LINGER = 16       # points past its right edge the pointer can stray before it goes
 HIDE_DELAY = 320  # ms out of bounds before it goes
+CARD_TOP = MARGIN      # with the top bar on, its card goes on up behind the bar, to here (as Dia's does)
+CARD_RADIUS = 12
 
 
 
@@ -63,13 +66,21 @@ class Shadow(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hollow = False  # (nothing under the card itself: its part behind the top bar is under this)
 
     def follow(self, rect):
         s = self.SPREAD
         self.setGeometry(rect.adjusted(-s, -s + 8, s, s + 8))
 
     def paintEvent(self, event):
-        QPainter(self).drawPixmap(0, 0, self.picture())
+        p = QPainter(self)
+        if self.hollow:
+            s, around, card = self.SPREAD, QPainterPath(), QPainterPath()
+            around.addRect(QRectF(self.rect()))
+            card.addRoundedRect(QRectF(self.rect()).adjusted(s, s - 8, -s, -s - 8), CARD_RADIUS, CARD_RADIUS)
+            p.setClipPath(around.subtracted(card))
+        p.drawPixmap(0, 0, self.picture())
+        p.end()
 
     def picture(self):
         key = (self.width(), self.height(), self.devicePixelRatioF())
@@ -118,6 +129,44 @@ class FloatingSidebar:
         """All the way out."""
         return self.state == "in" and self.sidebar.x() == self._out_x()
 
+    @property
+    def lift(self) -> int:
+        """How far its card goes on above it: behind the traffic lights and the Space's name, with the top bar on. (It
+        stopped under the bar: its round corner and the shade over the page, side by side, left a wedge between.)"""
+        return self.sidebar.y() - CARD_TOP if self.active and _top(self.window) > MARGIN else 0
+
+    def card(self) -> QRect:
+        """All of its card, in the window."""
+        return self.sidebar.geometry().adjusted(0, -self.lift, 0, 0)
+
+    def _follow(self):
+        """Its shadow and the part of its card behind the top bar, where it is now."""
+        if self.shadow is not None:
+            self.shadow.hollow = self.lift > 0
+            self.shadow.follow(self.card())
+        root = self.window.centralWidget()
+        root.update(0, 0, root.width(), _top(self.window))
+
+    def paint_behind_bar(self, p):
+        """The part of its card behind the top bar, on the window's background (theme.ThemedBackground)."""
+        if self.lift <= 0 or self.sidebar.isHidden():
+            return
+        p.save()
+        root = self.window.centralWidget()
+        p.setClipRect(QRect(0, 0, root.width(), self.sidebar.y()))
+        self.paint_card(p, QRectF(self.card()))
+        p.restore()
+
+    def paint_card(self, p, at: QRectF):
+        """The Space's gradient, and a faint edge."""
+        theme, card, edge = self.window.theme, QPainterPath(), QPainterPath()
+        card.addRoundedRect(at, CARD_RADIUS, CARD_RADIUS)
+        theme.paint(p, card, at.width(), at.height(), -at.x(), -at.y())
+        edge.addRoundedRect(at.adjusted(0.5, 0.5, -0.5, -0.5), CARD_RADIUS - 0.5, CARD_RADIUS - 0.5)
+        line = QColor(theme.text)
+        line.setAlphaF(0.10)
+        p.strokePath(edge, line)
+
     def _edge(self):
         """Its resize edge, there while it's all the way out."""
         if (edge := getattr(self.window, "sidebar_edge", None)) is not None:
@@ -143,8 +192,7 @@ class FloatingSidebar:
 
     def _x(self, x):
         self.sidebar.move(round(x), _top(self.window))
-        if self.shadow is not None:
-            self.shadow.follow(self.sidebar.geometry())
+        self._follow()
         self._edge()
 
     def edge_touched(self):
@@ -159,6 +207,13 @@ class FloatingSidebar:
         self.kept = on
         if on and self.state != "in":
             self._come_out()
+        self._start_page()
+
+    def _start_page(self):
+        """The start page, in the middle of what this leaves of the window (start_view.py)."""
+        content = getattr(self.window, "content", None)
+        if content is not None and getattr(content, "empty", None) is not None:
+            content.empty.make_room()
 
     def _come_out(self):
         w = self.window
@@ -191,9 +246,10 @@ class FloatingSidebar:
         if moving and self.state == "in":  # the window changed size on its way out: aim for the new spot
             motion.animate(self.sidebar, x, self._out_x(), self._x, motion.FAST,
                            lambda: self.state == "in" and self._lights(True))  # (this replaced the one that would)
-        if self.shadow is not None:
-            self.shadow.follow(self.sidebar.geometry())
+        self.sidebar.update()
+        self._follow()
         self._edge()
+        self._start_page()
         if self.state == "in":  # (a resize: macOS may have laid the lights out again, and it's moved)
             showing = not moving and self.window.traffic_lights.showing
             self._lights(showing)
@@ -281,6 +337,8 @@ class FloatingSidebar:
             self.shadow.hide()
             self.shadow.deleteLater()
             self.shadow = None
+        self._follow()  # (nothing behind the bar any more)
+        self._start_page()
 
 
 REST_MS = 350  # resting on the collapsed strip this long spreads it out

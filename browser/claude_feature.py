@@ -107,11 +107,14 @@ class ClaudeFeature(Feature):
 
     # --- Ask on Page, and selected text ---------------------------------------------------------------------
 
-    def ask_page(self, question, on_request):
-        """Arc's "Ask on Page": read the current page's text, then ask about it."""
+    def ask_page(self, question, on_request, tab=None):
+        """Arc's "Ask on Page": read the current page's text (or `tab`'s: a Little window's page), then ask about it."""
         window = self.window
-        tab = window.current_tab
-        if window._current_view() is None:
+        if tab is None:
+            tab = window.current_tab
+            if window._current_view() is None:
+                return
+        elif tab.view is None:
             return
         ai = self.assistant() or self.claude
 

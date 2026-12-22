@@ -581,6 +581,7 @@ def test_the_sidebar_resize_handle_is_on_the_page_edge(window, site):
 @pytest.mark.parametrize("right", [False, True])
 def test_the_floating_sidebar_is_resized_by_its_edge_too(window, site, right):
     """Out over the page, the hidden sidebar had no edge to drag."""
+    from browser import floating_sidebar
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
     open_page(window, f"{site}/index.html")
@@ -610,7 +611,7 @@ def test_the_floating_sidebar_is_resized_by_its_edge_too(window, site, right):
         assert abs(sidebar.width() - (width + 60)) <= 1 and window.store.settings["sidebar_width"] == sidebar.width()
         assert grip.geometry().left() <= edge() <= grip.geometry().right()  # (it went with the edge)
         margin = window.centralWidget().width() - sidebar.geometry().right() - 1 if right else sidebar.x()
-        assert margin == 6  # (its other side stayed put)
+        assert margin == floating_sidebar.MARGIN  # (its other side stayed put)
         QTest.mouseDClick(grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
         assert sidebar.width() == 250
         floating.keep(False)

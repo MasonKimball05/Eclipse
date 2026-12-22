@@ -24,7 +24,8 @@ from .downloads import (BrowserDownload, DownloadsWindow, edit_settings as edit_
                         risky as downloads_risky)
 from .library import LibraryWindow
 from .air_traffic import route
-from .little import LittleWindow
+from . import little_sites
+from .little import LittleWindow, in_one_already_open
 from .mini_player import SKIP, MiniPlayer
 from .notify import NotificationCenter
 from .devmode import DevMode, is_dev_url
@@ -62,7 +63,7 @@ from .split import MAX_PANES
 from .models import FAVORITES, PINNED, TODAY, Folder, Tab, display_host, node_path, walk_tabs
 from .settings import SettingsWindow
 from .sidebar import COMPACT_WIDTH, Sidebar
-from .theme import PALETTE, PlainMenu, ThemedBackground, theme_for_space
+from .theme import PlainMenu, ThemedBackground, theme_for_space
 from .webview import DEFAULT_PROFILE, WebPage, WebView, build_profile, open_in
 
 MAC = sys.platform == "darwin"
@@ -821,23 +822,32 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         if dest != Dest.InNewBackgroundTab:
             self.activate_tab(tab)
 
-    def adopt_view(self, view):
-        """Take a live view from a Little window and make it a Today tab."""
+    def room_in_split(self) -> bool:
+        base = self.current_tab
+        return base is not None and len(self.store.split_of(base) or [base]) < MAX_PANES
+
+    def adopt_view(self, view, space=None, split=False):
+        """Take a live view from a Little window and make it a Today tab: in `space` (this one, unless given), or
+        beside the tab you're on (`split`). Returns the tab."""
+        beside = self.current_tab if split and self.room_in_split() else None
+        space = space if space in self.store.spaces and beside is None else self.store.active_space
         tab = Tab(page_address(view), view.title())
-        self.store.add_tab(tab, TODAY, self.store.active_space, 0)
+        self.store.add_tab(tab, TODAY, space, 0)
+        show = self.activate_tab if beside is None else lambda new: self.add_to_split(new, beside)
         if view.page().profile() is not self.profile_for_tab(tab):
             # This Space signs in with another profile: the page opens again there, rather than its
             # sign-ins landing in the wrong one
             view.setParent(None)
             view.deleteLater()
-            self.activate_tab(tab)
+            show(tab)
         else:
             tab.view = view
             self._wire(tab, view)
             self.content.stack.addWidget(view)
-            self.activate_tab(tab)
+            show(tab)
         # (shown too: put away with the red button, or minimized, it stayed so, and the page seemed to vanish)
         self.bring_to_front()
+        return tab
 
     def _track(self, window):
         self._extra_windows.append(window)
@@ -871,8 +881,16 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self.downloads_window.add(item)
         download.isFinishedChanged.connect(lambda: self._download_finished(item, download))
         self.emit("download_started", item, download)  # (its icon flies to the search button: download_arc.py)
-        self.toast(f"Downloading {download.downloadFileName()}" + (f" into “{folder}”" if folder else "")
-                   + "…  (⌥⌘L shows downloads)")
+        text = f"Downloading {download.downloadFileName()}" + (f" into “{folder}”" if folder else "") + "…"
+        if (little := self._little_showing(download.page())) is not None:
+            little._say(text, 4000)  # (said in the main window, it was said behind it)
+        else:
+            self.toast(text + "  (⌥⌘L shows downloads)")
+
+    def _little_showing(self, page):
+        """The Little window `page` is in, or None."""
+        return next((w for w in self._extra_windows if isinstance(w, LittleWindow) and w.view is not None
+                     and page is not None and w.view.page() is page), None)
 
     def download_again(self, url, page_url="", video=False):
         """A file downloaded before, downloaded again (from the Downloads window): by the page you're on, or in a
@@ -899,8 +917,9 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             return False
         name = download.downloadFileName()
         host = display_host(download.url().toString()) or "A page"
+        over = self._little_showing(page) or self  # (asked on the window it's from)
         if downloads_risky(name):
-            return prompts.confirm_now(self, "Download File", f"“{name}” can run programs on your Mac. Download it "
+            return prompts.confirm_now(over, "Download File", f"“{name}” can run programs on your Mac. Download it "
                                        f"from {host} anyway?\n\nOnly download it if you trust where it came from.",
                                        action="Download")
         now, key = time.monotonic(), id(page)
@@ -910,7 +929,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         recent = [t for t in self._recent_downloads.get(key, []) if now - t < 8]
         self._recent_downloads[key] = recent + [now]
         if recent:
-            return prompts.confirm_now(self, "Download Files", f"{host} wants to download several files. Allow "
+            return prompts.confirm_now(over, "Download Files", f"{host} wants to download several files. Allow "
                                        f"“{name}”?", action="Allow")
         return True
 
@@ -1348,8 +1367,9 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             self.activate_tab(tab)
             self.bring_to_front()
             self.toast(f"Opened in {space.name}")
-        elif self.store.settings.get("external_links", "little") == "little":
-            self.new_little_window(url)
+        elif (self.store.settings.get("external_links", "little") == "little"
+              and not little_sites.opens_as_tab(self.store.settings, url)):
+            in_one_already_open(self, url, otherwise=lambda: self.new_little_window(url))
         else:
             self.open_url(url)
             self.bring_to_front()
@@ -1652,14 +1672,14 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             self.switch_space(self.store.spaces[n - 1])
 
     def new_space(self):
-        prompts.ask_text(self, "New Space", "Space name:", self._new_space_named, action="Create")
+        from .new_space import new_space
+        return new_space(self)
 
     def _new_space_named(self, name):
         if not name.strip():
             return
-        used = {s.color for s in self.store.spaces}
-        color = next((c for _, c in PALETTE if c not in used), PALETTE[len(self.store.spaces) % len(PALETTE)][1])
-        self.switch_space(self.store.add_space(name.strip(), color))
+        from .new_space import next_color
+        self.switch_space(self.store.add_space(name.strip(), next_color(self.store)))
 
     # --- Shutdown --------------------------------------------------------------------------
 

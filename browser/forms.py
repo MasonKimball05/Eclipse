@@ -113,12 +113,14 @@ class NativeForm(QObject):
 
 def open_form(browser, title: str, sections: list[dict], buttons: list[dict], on_button, *, heading: str | None = None,
               width: int = 480, height: int = 420, on_closed=None, on_page=None, on_field=None, on_change=None,
-              popover_at=None, popover_beside=None, images=None) -> NativeForm | None:
+              popover_at=None, popover_beside=None, images=None, window=None) -> NativeForm | None:
     """`on_page`: a native page (NativePage) to be a sheet on, instead of the browser window. `on_field(form, id,
     values)`: an action field's button pressed. `on_change(values)`: each change as it's made (a live form).
     `popover_at`: a point on the browser window (global) to open from, as a popover. `images`: {key: QIcon or
     QPixmap, or a PNG already made} for choice fields. `popover_beside`: a rect (global) the popover opens beside, to
-    its right, pointing at it (the Space's name), rather than from popover_at."""
+    its right, pointing at it (the Space's name), rather than from popover_at. `window`: the
+    window it opens on, if it isn't the main one (a Little window)."""
+    window = window or browser
     if not native.available():
         return None
     spec = {"page": "form", "title": title, "heading": title if heading is None else heading, "sections": sections, "buttons": buttons,
@@ -134,15 +136,15 @@ def open_form(browser, title: str, sections: list[dict], buttons: list[dict], on
         # (given only what it opens beside, as Site Settings is: taken for neither, it was a sheet with no buttons,
         # and nothing on screen to close it)
         popover_at = popover_beside.center()
-    if popover_at is not None and browser.isVisible():
-        here = browser.mapFromGlobal(popover_at)
-        spec.update(popover_view=int(browser.winId()), popover_at=[here.x(), here.y()], sheet=True)
+    if popover_at is not None and window.isVisible():
+        here = window.mapFromGlobal(popover_at)
+        spec.update(popover_view=int(window.winId()), popover_at=[here.x(), here.y()], sheet=True)
         if popover_beside is not None:
-            corner = browser.mapFromGlobal(popover_beside.topLeft())
+            corner = window.mapFromGlobal(popover_beside.topLeft())
             spec["popover_rect"] = [corner.x(), corner.y(), popover_beside.width(), popover_beside.height()]
     elif on_page is not None and on_page.is_open():
         spec.update(sheet_page=on_page.id, sheet=True)
-    elif browser.isVisible():  # (a sheet on its window; else a window of its own)
-        spec.update(sheet_view=int(browser.winId()), sheet=True)
+    elif window.isVisible():  # (a sheet on its window; else a window of its own)
+        spec.update(sheet_view=int(window.winId()), sheet=True)
     form = NativeForm(browser, spec, on_button, on_closed, on_field, on_change)
     return form if form.page.id else None

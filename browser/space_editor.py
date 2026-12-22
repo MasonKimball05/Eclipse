@@ -1,6 +1,6 @@
 # The Space editor: a small popover (right-click a Space) to rename it, pick its icon and
 # color, choose its profile, and reach the theme editor. Changes apply as you make them.
-# It also has this Space's "just the background" switch for the start view (as right-clicking that has),
+# It also has this Space's switch for the start page (as right-clicking that has),
 # being where you'd look while picking a background.
 
 import re
@@ -25,22 +25,59 @@ REOPEN_MS = 250  # (the popover gone first)
 _PICTURES: dict = {}  # {ink: {key: PNG}}: the icon grid's pictures, made once per color
 
 
-def native_space_editor(browser, space, pos, beside=None):
-    """The Space editor as a native popover from the Space's name (forms.py), changes applying as they're made; None
-    where it can't be (Qt's popover then)."""
-    from . import forms
-    from .start_view import shown_in
-    ink = browser.theme.panel_text
+def icon_pictures(ink) -> dict:
     symbols = _PICTURES.get(ink.name())
     if symbols is None:
         from .native import png
         symbols = _PICTURES[ink.name()] = {f"s{i}": png(qta.icon(v, color=ink).pixmap(36, 36))
                                            for i, v in enumerate(SYMBOLS)}
-    keys = {v: f"s{i}" for i, v in enumerate(SYMBOLS)}
+    return symbols
+
+
+def icon_choices() -> list[dict]:
+    """The icon grid's cells: line icons, emoji, and none."""
+    return [{"value": v, "image": f"s{i}", "label": v.removeprefix("ph.").replace("-", " ")}
+            for i, v in enumerate(SYMBOLS)] + \
+        [{"value": e, "text": e, "label": e} for e in EMOJI] + [{"value": "", "text": "●", "label": "No icon (color dot)"}]
+
+
+def picked_icon(values: dict, state: dict) -> str:
+    """The icon as the form has it: the grid's, or the emoji typed in, whichever changed last. `state` ("icon", "emoji",
+    "grid") is as they were, and kept up to date here."""
+    # The grid's value changes only when a picture's tapped: still the one from before after an emoji was typed,
+    # taken as chosen at every later change (a letter of the name, a color), it put the old picture back
+    grid = str(values.get("icon", ""))
+    custom = str(values.get("emoji", "")).strip()[:4]
+    if custom and custom != state.get("emoji"):
+        icon = custom
+    elif grid != state["grid"]:
+        icon = grid
+    else:
+        icon = state["icon"]
+    state["emoji"], state["grid"] = custom, grid
+    if icon in SYMBOLS or icon in EMOJI or icon == custom or icon == "":
+        state["icon"] = icon
+    return state["icon"]
+
+
+def profile_choices(profiles, value) -> list[dict]:
+    """The profile menu, and a name for a new one."""
+    return [{"id": "profile", "kind": "menu", "label": "Profile", "value": value,
+             "options": [{"value": n, "label": "Default" if n == DEFAULT_PROFILE else n} for n in profiles]
+             + [{"value": NEW_PROFILE, "label": "New Profile…"}]},
+            {"id": "new_profile", "kind": "text", "label": "New profile",
+             "shown_when": {"id": "profile", "is": [NEW_PROFILE]}}]
+
+
+def native_space_editor(browser, space, pos, beside=None):
+    """The Space editor as a native popover from the Space's name (forms.py), changes applying as they're made; None
+    where it can't be (Qt's popover then)."""
+    from . import forms
+    from .start_view import shown_in
     profiles = browser.profile_names()
     own_emoji = space.icon if space.icon and not is_symbol(space.icon) and space.icon not in EMOJI else ""
     state = {"name": space.name, "icon": space.icon, "color": space.color, "profile": space.profile,
-             "plain": not shown_in(browser.store, space), "emoji": own_emoji,  # (as the fields start)
+             "start": shown_in(space), "emoji": own_emoji,  # (as the fields start)
              "grid": space.icon}
 
     def changed(values):
@@ -48,19 +85,9 @@ def native_space_editor(browser, space, pos, beside=None):
         if name and name != space.name:
             space.name = name
             browser.space_edited(space)
-        # The grid's value changes only when a picture's tapped: still the one from before after an emoji was typed,
-        # taken as chosen at every later change (a letter of the name, a color), it put the old picture back
-        grid = str(values.get("icon", ""))
-        custom = str(values.get("emoji", "")).strip()[:4]
-        if custom and custom != state.get("emoji"):
-            icon = custom
-        elif grid != state["grid"]:
-            icon = grid
-        else:
-            icon = state["icon"]
-        state["emoji"], state["grid"] = custom, grid
-        if icon != state["icon"] and (icon in SYMBOLS or icon in EMOJI or icon == custom or icon == ""):
-            state["icon"] = space.icon = icon
+        was = state["icon"]
+        if picked_icon(values, state) != was:
+            space.icon = state["icon"]
             browser.space_edited(space)
         color = str(values.get("color", ""))
         if color.startswith("#") and color.lower() != space.color.lower():
@@ -71,10 +98,10 @@ def native_space_editor(browser, space, pos, beside=None):
         profile = values.get("profile")
         if profile in profiles and profile != space.profile:
             browser.set_space_profile(space, profile)
-        plain = bool(values.get("plain"))
-        if plain != state["plain"]:
-            state["plain"] = plain
-            browser.content.empty.set_shown(not plain, space)
+        start = bool(values.get("start"))
+        if start != state["start"]:
+            state["start"] = start
+            browser.content.empty.set_shown(start, space)
 
     form = None
 
@@ -96,33 +123,27 @@ def native_space_editor(browser, space, pos, beside=None):
 
     extras = [{"id": f"x{i}", "kind": "action", "label": "", "title": text}
               for i, (_icon, text, _action) in enumerate(browser.gather("space_actions", space))]
-    choices = [{"value": v, "image": keys[v], "label": v.removeprefix("ph.").replace("-", " ")} for v in SYMBOLS] + \
-        [{"value": e, "text": e, "label": e} for e in EMOJI] + [{"value": "", "text": "●", "label": "No icon (color dot)"}]
     form = forms.open_form(
         browser, "Edit Space",
         [forms.section({"id": "name", "kind": "text", "label": "Name", "value": space.name}),
-         forms.section({"id": "icon", "kind": "choice", "columns": COLUMNS, "value": space.icon, "options": choices},
+         forms.section({"id": "icon", "kind": "choice", "columns": COLUMNS, "value": space.icon, "options": icon_choices()},
                        {"id": "emoji", "kind": "text", "label": "Other emoji", "placeholder": "⌃⌘Space",
                         "value": own_emoji}, header="Icon"),
          forms.section({"id": "color", "kind": "color", "label": "Color", "value": space.color},
                        {"id": "palette", "kind": "swatches", "label": "", "target": "color",
                         "options": [{"value": c, "label": n} for n, c in PALETTE]},
                        {"id": "theme", "kind": "action", "label": "", "title": "Edit Theme…"}),
-         forms.section({"id": "profile", "kind": "menu", "label": "Profile", "value": space.profile,
-                        "options": [{"value": n, "label": "Default" if n == DEFAULT_PROFILE else n} for n in profiles]
-                        + [{"value": NEW_PROFILE, "label": "New Profile…"}]},
-                       {"id": "new_profile", "kind": "text", "label": "New profile",
-                        "shown_when": {"id": "profile", "is": [NEW_PROFILE]}},
+         forms.section(*profile_choices(profiles, space.profile),
                        {"id": "create", "kind": "action", "label": "", "title": "Create Profile",
                         "shown_when": {"id": "profile", "is": [NEW_PROFILE]}},
                        footer="A profile has its own logins and cookies."),
-         forms.section({"id": "plain", "kind": "toggle", "label": "Just the background with no tab open",
-                        "value": state["plain"]}),
+         forms.section({"id": "start", "kind": "toggle", "label": "Start page with no tab open",
+                        "value": state["start"]}),
          forms.section({"id": "folder", "kind": "action", "label": "", "title": "New Folder"},
                        {"id": "share", "kind": "action", "label": "", "title": "Share Space…"}, *extras,
                        {"id": "delete", "kind": "action", "label": "", "title": "Delete Space…"})],
         [], lambda *_: None, heading="", width=340, height=640, on_change=changed, on_field=act, popover_at=pos,
-        popover_beside=beside, images=symbols)
+        popover_beside=beside, images=icon_pictures(browser.theme.panel_text))
     return form
 
 
@@ -239,14 +260,14 @@ class SpaceEditor(QWidget):
         layout.addWidget(self.profile)
         layout.addWidget(self.new_profile)
 
-        # The start view (with no tab open): the search and sites, or just the background
+        # The start page (with no tab open): the search and sites, or just the background
         from .start_view import shown_in
-        self.plain = QCheckBox("Just the background with no tab open")
-        self.plain.setToolTip("No search, most visited or recently closed tabs in this Space: just its colors. "
-                              "Right-clicking the start view does the same.")
-        self.plain.setChecked(not shown_in(browser.store, space))
-        self.plain.toggled.connect(lambda on: browser.content.empty.set_shown(not on, space))
-        layout.addWidget(self.plain)
+        self.start_page = QCheckBox("Start page with no tab open")
+        self.start_page.setToolTip("The search box, most visited sites and recently closed tabs. Off, just this Space's "
+                                   "colors. Right-clicking the start page does the same.")
+        self.start_page.setChecked(shown_in(space))
+        self.start_page.toggled.connect(lambda on: browser.content.empty.set_shown(on, space))
+        layout.addWidget(self.start_page)
 
         # Actions
         line = QFrame()

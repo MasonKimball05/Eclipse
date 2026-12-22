@@ -14,6 +14,7 @@ INTERNAL_NAME = "Eclipse"  # the data folder's name
 OLD_INTERNAL_NAME = "PythonBrowser"  # (before the rename: moved over when found)
 ORGANIZATION = "MasonKimball05"  # (part of the data folder's path too)
 SETTING = "app_icon"  # which look you picked in Settings → General
+KEPT_ICON = "app_icon_here.json"  # (which one's on this computer's copy of the app: keep_icon)
 
 
 # The icon: a total eclipse. Each look is a few settings for icon_image (the variants sheet was drawn
@@ -64,6 +65,33 @@ def apply_icon(app, settings):
     """The Dock icon, while the browser is running (the built app's own icon changes when it's rebuilt)."""
     from PyQt6.QtGui import QIcon, QPixmap
     app.setWindowIcon(QIcon(QPixmap.fromImage(icon_image(512, chosen_look(settings)))))
+
+
+def keep_icon(settings, picked=False):
+    """The chosen look on the app itself, as Get Info puts one there: what the Dock shows while Eclipse is closed, or
+    being updated (release_update.SWAP brings it along). Its signature still holds. `picked`: just chosen in Settings;
+    otherwise an icon you've put on it yourself stays."""
+    from PyQt6.QtCore import QBuffer
+
+    from . import macos, storage, verified
+    bundle = verified.app_bundle()
+    if bundle is None or not macos.is_built_app():
+        return  # (running from source: ./run.sh --build-app draws the chosen one in)
+    look, record = chosen_look(settings), storage.data_dir() / KEPT_ICON
+    there, kept = (bundle / "Icon\r").exists(), (storage.read_json(record) or {}).get("look")
+    if look == LOOK:
+        if not there or (kept is None and not picked):
+            return
+        done = macos.set_file_icon(bundle, None)
+    else:
+        if there and (kept == look or (kept is None and not picked)):
+            return
+        buffer = QBuffer()
+        buffer.open(QBuffer.OpenModeFlag.WriteOnly)
+        icon_image(1024, look).save(buffer, "PNG")
+        done = macos.set_file_icon(bundle, bytes(buffer.data()))
+    if done:  # (not, where the app isn't yours to change: another account's, say)
+        storage.write_json(record, {"look": None if look == LOOK else look})
 
 
 def _blurred(draw, size, amount):

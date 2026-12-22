@@ -34,11 +34,11 @@ class CurrentPage:
         if view := self._current_view():
             view.forward()
 
-    def fill_history_menu(self, menu, forward=False):
+    def fill_history_menu(self, menu, forward=False, view=None):
         """The pages back (or forward) from this one, nearest first, for the back and forward buttons' menus (held
-        down, or right-clicked): pick one to jump straight there."""
+        down, or right-clicked): pick one to jump straight there. `view`: a Little window's page, rather than the tab you're on."""
         menu.clear()
-        view = self._current_view()
+        view = view or self._current_view()
         history = view.history() if view is not None else None
         items = (history.forwardItems(HISTORY_MENU) if forward else list(reversed(history.backItems(HISTORY_MENU)))) \
             if history is not None else []

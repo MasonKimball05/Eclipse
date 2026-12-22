@@ -183,7 +183,7 @@ class Space:
     def __init__(self, name, color, icon="", space_id=None, pinned=None, today=None, active_tab_id=None,
                  profile="default", theme=None, start_view=None):
         self.id = space_id or new_id()
-        self.start_view = start_view  # its own choice of start view (True/False), or None for Settings' default
+        self.start_view = start_view  # whether its start page shows (False: turned off here; else it does)
         self.theme: dict = theme or {}  # extra colors, intensity, light/dark, grain (see theme.py)
         self.profile = profile  # which browser profile (cookies, logins) this Space's tabs use
         self.name = name

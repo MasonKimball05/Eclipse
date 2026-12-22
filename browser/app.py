@@ -187,6 +187,7 @@ def run() -> int:
     QTimer.singleShot(0, lambda: (macos.activate_app(), window.raise_(), window.activateWindow(),  # (see activate_app)
                                   # (the links after: opened before, their Little windows were put behind it)
                                   [receiver.open_link(link) for link in links]))
+    QTimer.singleShot(6000, lambda: brand.keep_icon(store.settings))  # (once everything's settled: seldom needed)
     if restored is not None:
         window.toast(f"Restored your backup · what you had before is in {restored.name}")
     elif crashed:

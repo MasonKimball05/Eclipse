@@ -2381,7 +2381,7 @@ def test_the_start_view_can_be_just_the_background_from_a_right_click(window, mo
     from browser import start_view
     view = window.content.empty
     space = window.store.active_space
-    window.store.settings[start_view.SETTING] = True
+    space.start_view = None
     view.refresh()
     assert view.body.count() > 0
     chosen = []
@@ -2390,7 +2390,7 @@ def test_the_start_view_can_be_just_the_background_from_a_right_click(window, mo
     assert chosen[-1].text() == "Show Just the Background"
     chosen[-1].trigger()
     assert space.start_view is False and view.body.count() == 0
-    assert window.store.settings[start_view.SETTING] is True  # (this Space only)
+    assert all(start_view.shown_in(s) for s in window.store.spaces if s is not space)  # (this Space only)
     assert "bring it back" in window.toasts[-1] and space.name in window.toasts[-1]
     view.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(20, 20), QPoint(20, 20)))
     assert chosen[-1].text().startswith("Show Search")
@@ -2407,11 +2407,12 @@ def test_each_space_chooses_its_own_start_view(window):
     first = window.store.active_space
     second = Space("Plain", "#3b82f6")
     window.store.spaces.append(second)
-    window.store.settings[start_view.SETTING] = True
+    window.store.settings["start_view"] = False  # (the old default, turned off: it hid every Space's, unsaid)
+    first.start_view = None
     try:
         editor = SpaceEditor(window, second)  # (never shown: editing the Space you're not in)
-        assert not editor.plain.isChecked()
-        editor.plain.setChecked(True)
+        assert editor.start_page.isChecked()
+        editor.start_page.setChecked(False)
         assert second.start_view is False and first.start_view is None
         assert view.body.count() > 0  # (still showing, in the Space you're in)
         assert "Plain" in window.toasts[-1]
@@ -2420,16 +2421,19 @@ def test_each_space_chooses_its_own_start_view(window):
         assert view.body.count() == 0
         window._set_active_space(first)
         assert view.body.count() > 0
-        # A Space that hasn't chosen follows Settings; one that has keeps its own choice
-        window.store.settings[start_view.SETTING] = False
-        assert not start_view.shown_in(window.store, first) and not start_view.shown_in(window.store, second)
+        # Settings sets them all; one can then be changed by itself
+        view.set_everywhere(False)
+        assert not start_view.shown_in(first) and not start_view.shown_in(second) and view.body.count() == 0
+        view.set_shown(True, second)
+        assert start_view.shown_in(second) and not start_view.shown_in(first)
+        assert SpaceEditor(window, second).start_page.isChecked() is True
+        view.set_everywhere(True)
+        assert start_view.shown_in(first) and view.body.count() > 0
         second.start_view = True
-        assert start_view.shown_in(window.store, second)
-        assert SpaceEditor(window, second).plain.isChecked() is False
         assert Space.from_dict(second.to_dict()).start_view is True
         assert Space.from_dict({"name": "Old"}).start_view is None  # (a Space saved before: the default)
     finally:
-        window.store.settings[start_view.SETTING] = True
+        window.store.settings.pop("start_view", None)
         if window.store.active_space is not first:
             window._set_active_space(first)
         window.store.spaces.remove(second)
@@ -4091,11 +4095,15 @@ def test_keep_both_keeps_both_macs_favorites(window, tmp_path, monkeypatch):
         "items": {"space:theirs": {"modified": 100, "data": {
             "name": "Their Work", "color": "#aa3366", "icon": "", "theme": {}, "pinned": []}},
                   "favorites": {"modified": 100, "data": [
-                      {"id": "f-theirs", "url": "https://theirs.example/", "title": "Theirs", "custom_title": None}]},
+                      {"id": "f-theirs", "url": "https://theirs.example/", "title": "Theirs", "custom_title": None},
+                      {"id": "f-both", "url": "https://both.example/", "title": "Both", "custom_title": None}]},
                   "order": {"modified": 100, "data": ["theirs"]}}}))
     window.store.favorites.append(Tab("https://mine.example/", "Mine"))
+    both = Tab("https://both.example/on/a/page", "Both", home_url="https://both.example/")
+    window.store.favorites.append(both)
     engine = window.feature("sync").sync
     engine.combine()
+    assert [t for t in window.store.favorites if t.home_url == "https://both.example/"] == [both]  # (known by its home)
     window.store.settings["sync"] = True
     engine.refresh_setting()
     try:

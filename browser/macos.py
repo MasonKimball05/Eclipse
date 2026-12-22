@@ -386,6 +386,27 @@ def follow_spaces(widget) -> bool:
     return True
 
 
+_NS_NORMAL_LEVEL, _NS_FLOATING_LEVEL = 0, 3
+
+
+def keep_on_top(widget, on: bool) -> bool:
+    """Keep a window above other apps' windows, or let it go behind them again. (By its level: Qt's own flag makes the
+    window again, which loses where its buttons are, and flashes.)"""
+    if not _cocoa():
+        return False
+    window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")
+    if not window:
+        return False
+    _send(window, "setLevel:", _NS_FLOATING_LEVEL if on else _NS_NORMAL_LEVEL, restype=None, argtypes=(ctypes.c_long,))
+    return True
+
+
+def window_level(widget) -> int:
+    """The window's level (0 is an ordinary window's), for the tests."""
+    window = _send(ctypes.c_void_p(int(widget.window().winId())), "window") if _cocoa() else None
+    return _send(window, "level", restype=ctypes.c_long) if window else 0
+
+
 def collection_behavior(widget) -> int:
     """The window's collectionBehavior, for the tests."""
     window = _send(ctypes.c_void_p(int(widget.window().winId())), "window") if _cocoa() else None
@@ -897,6 +918,26 @@ def _spotlight_index():
         if cls and _send(cls, "isIndexingAvailable", restype=ctypes.c_bool):
             _spotlight["index"] = _send(cls, "defaultSearchableIndex")
     return _spotlight["index"]
+
+
+def set_file_icon(path, png: bytes | None) -> bool:
+    """A file or app's own icon in the Finder and the Dock (None: back to the one it came with)."""
+    if not _cocoa():
+        return False
+    pointer, image = ctypes.c_void_p, None
+    if png is not None:
+        data = _send(_objc.objc_getClass(b"NSData"), "dataWithBytes:length:", png, len(png),
+                     argtypes=(ctypes.c_char_p, ctypes.c_ulong))
+        image = _send(_send(_objc.objc_getClass(b"NSImage"), "alloc"), "initWithData:", data, argtypes=(pointer,))
+        if not image:
+            return False
+    name = _cfstr(str(path))
+    done = _send(_send(_objc.objc_getClass(b"NSWorkspace"), "sharedWorkspace"), "setIcon:forFile:options:",
+                 image, name, 0, restype=ctypes.c_bool, argtypes=(pointer, pointer, ctypes.c_ulong))
+    _cf.CFRelease(name)
+    if image:
+        _send(image, "release", restype=None)
+    return bool(done)
 
 
 def _strings(texts):

@@ -362,10 +362,17 @@ def apply(store, arc: ArcImport):
             store.spaces.append(space)
 
     if arc.favorites:
+        # Matched by where each belongs, not the page it's on: a Favorite you'd gone on to another page of was taken for
+        # a new one, and importing again had it there twice. One that's here already stays, with its page
         seeds = {url for url, _ in DEFAULT_FAVORITES}
-        arc_urls = {t.url for t in arc.favorites}
-        keep = [t for t in store.favorites if t.url not in seeds and t.url not in arc_urls]
-        store.favorites = arc.favorites + keep
+        here = {}
+        for tab in store.favorites:
+            here.setdefault(tab.home_url or tab.url, tab)
+        came = [here.get(t.home_url or t.url, t) for t in arc.favorites]
+        came = list({id(t): t for t in came}.values())
+        taken = {id(t) for t in came}
+        store.favorites = came + [t for t in store.favorites
+                                  if id(t) not in taken and (t.home_url or t.url) not in seeds]
 
     store.merge_history(arc.history)
     store.settings.update(arc.settings)

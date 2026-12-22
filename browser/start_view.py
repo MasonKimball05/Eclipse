@@ -2,30 +2,27 @@
 # feel (the Space's own background, nothing boxed in), with a little to start from: the Space's name, a
 # search pill that opens ⌘T, the sites you visit most, and the tabs you closed last.
 #
-# Each Space chooses for itself: right-clicking it → Show Just the Background, for the plain emptiness (and,
-# off, right-clicking the background brings it back), or the switch in the Space editor (right-click a Space).
-# A Space that hasn't chosen follows Settings → Tabs → "Start view with no tab open".
+# It's on, and each Space can turn it off for itself: right-clicking it → Show Just the Background, for the plain
+# emptiness (and, off, right-clicking the background brings it back), or the switch in the Space editor (right-click a
+# Space) and in New Space. Settings → Tabs has a switch that sets them all at once. (There was a default of its own there
+# for Spaces that hadn't chosen: off, no Space had one, and nothing on the page or in the Space editor said why.)
 
 import sys
 
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QMargins, QPoint, QSize, Qt
 from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from . import brand, storage
+from .floating_sidebar import MARGIN as OUT_MARGIN
 from .shortcuts import for_here
 from .icons import space_icon
 from .models import display_host, frecency
 from .theme import letter_icon
 
-SETTING = "start_view"  # (the default, for Spaces that haven't chosen)
-
-
-def shown_in(store, space) -> bool:
-    """Whether the start view shows in `space`: its own choice, or the default."""
-    if space is not None and space.start_view is not None:
-        return space.start_view
-    return store.settings.get(SETTING, True)
+def shown_in(space) -> bool:
+    """Whether the start page shows in `space`: unless it's turned off there."""
+    return space is None or space.start_view is not False
 
 
 PARTS = [("title", "Space's name"), ("search", "Search box"), ("visited", "Most visited"),
@@ -38,6 +35,7 @@ def hidden_parts(store) -> set:
     return {p for p in kept if isinstance(p, str)} if isinstance(kept, list) else set()
 
 
+EDGES = 40  # (the room around it)
 MOST_VISITED = 8
 BANNER_DISMISSED = "default_banner_dismissed"
 RECENTLY_CLOSED = 5
@@ -83,7 +81,7 @@ class StartView(QWidget):
         self.browser = browser
         self.setObjectName("EmptyState")  # (the page frame goes see-through over it: ContentFrame.blank)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(40, 40, 40, 40)
+        outer.setContentsMargins(EDGES, EDGES, EDGES, EDGES)
         outer.addStretch(2)
         self.column = QWidget()
         self.column.setMaximumWidth(560)
@@ -98,6 +96,24 @@ class StartView(QWidget):
         outer.addStretch(3)
         self.banner = self._default_banner()
         outer.addWidget(self.banner, 0, Qt.AlignmentFlag.AlignHCenter)
+
+    def make_room(self):
+        """In the middle of what shows: the hidden sidebar stays out over the page with no tab open, and this, in the
+        middle of the whole window, was up against it (and under it, in a narrow one)."""
+        out, sides = getattr(self.browser, "floating_sidebar", None), [EDGES, EDGES]
+        if out is not None and out.kept and out.active:
+            root = self.browser.centralWidget()
+            at, wide = self.mapTo(root, QPoint(0, 0)).x(), out.sidebar.width() + OUT_MARGIN
+            if self.browser.sidebar_on_right:
+                sides[1] += max(at + self.width() - (root.width() - wide), 0)
+            else:
+                sides[0] += max(wide - at, 0)
+        if self.layout().contentsMargins() != (wanted := QMargins(sides[0], EDGES, sides[1], EDGES)):
+            self.layout().setContentsMargins(wanted)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.make_room()
 
     # --- "Make Eclipse your default browser", along the bottom (as Dia asks), until it is or you close it ---------
 
@@ -151,7 +167,7 @@ class StartView(QWidget):
                 item.widget().deleteLater()
             elif item.layout() is not None:
                 QWidget().setLayout(item.layout())
-        if not shown_in(self.browser.store, self.browser.store.active_space):
+        if not shown_in(self.browser.store.active_space):
             self.banner.hide()
             return  # (off: nothing, like Arc)
         self.banner.setVisible(self._banner_wanted())
@@ -250,7 +266,7 @@ class StartView(QWidget):
             self.body.addWidget(hint)
 
     def contextMenuEvent(self, event):
-        shown = shown_in(self.browser.store, self.browser.store.active_space)
+        shown = shown_in(self.browser.store.active_space)
         menu = self.browser._menu(self)
         menu.addAction("Show Just the Background" if shown else "Show Search and Your Sites") \
             .triggered.connect(lambda: self.set_shown(not shown))
@@ -283,6 +299,13 @@ class StartView(QWidget):
         if not on:
             self.browser.toast(f"Just the background in {space.name} now · right-click it, or edit the Space, "
                                "to bring it back")
+
+    def set_everywhere(self, on: bool):
+        """Every Space at once (Settings)."""
+        for space in self.browser.store.spaces:
+            space.start_view = None if on else False
+        self.browser.store.schedule_save()
+        self.refresh()
 
     def _heading(self, text):
         label = QLabel(text)

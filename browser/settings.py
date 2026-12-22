@@ -21,6 +21,7 @@ from .command_bar import CUSTOM_SETTING, SEARCH_ENGINES, use_custom_sites
 from .download_library import BY_KIND_SETTING, REPEATS_SETTING, RULES_SETTING
 from .downloads import DownloadSettingsForm, find_tool, install_hint
 from .external_links import all_rules as external_rules, set_allowed as set_external
+from .little import REUSE_SETTING
 from .motion import FadesIn
 from .permissions import set_capture_rule
 from .sidebar_common import MAX_TAB_SIZE, MIN_TAB_SIZE, TAB_SIZE
@@ -378,6 +379,7 @@ class SettingsWindow(FadesIn, QWidget):
         from PyQt6.QtWidgets import QApplication
         self._setting(brand.SETTING, look)
         brand.apply_icon(QApplication.instance(), self.store.settings)
+        brand.keep_icon(self.store.settings, picked=True)
 
     def _toggle_spelling(self, on):
         lang = spelling.language(self.store.settings.get("spell_check_language"))
@@ -541,6 +543,10 @@ class SettingsWindow(FadesIn, QWidget):
                        self.store.settings.get("external_links", "little"))
         links.currentIndexChanged.connect(lambda: self._setting("external_links", links.currentData()))
         self._mirror(links, lambda: self.store.settings.get("external_links", "little"))
+        reuse = QCheckBox()
+        reuse.setChecked(bool(self.store.settings.get(REUSE_SETTING, False)))
+        reuse.toggled.connect(lambda on: self._setting(REUSE_SETTING, on))
+        self._mirror(reuse, lambda: bool(self.store.settings.get(REUSE_SETTING, False)))
         engine = _combo([(k, name) for k, (name, _) in SEARCH_ENGINES.items()],
                         self.store.settings.get("search_engine", "google"))
         engine.currentIndexChanged.connect(lambda: self._setting("search_engine", engine.currentData()))
@@ -634,6 +640,10 @@ class SettingsWindow(FadesIn, QWidget):
             self._card([default_row,
                         self._row("Open links from other apps in",
                                   "Like Arc, a Little window is quick to glance at and close. ⌘O keeps it.", links),
+                        self._row("Use the Little window already open",
+                                  "The next link from another app opens in it, and Back goes to the page before. One "
+                                  "that's kept on top, playing sound, or has something typed in it is left alone.",
+                                  reuse),
                         self._row("Search engine", "Used by the command bar and Little windows.", engine),
                         spell_row, keep_row, handoff_row, spotlight_row, saver_row]),
             sync_card,
@@ -775,19 +785,19 @@ class SettingsWindow(FadesIn, QWidget):
         swipes = QCheckBox()
         swipes.setChecked(self.store.settings.get("swipe_navigation", True))
         swipes.toggled.connect(lambda on: self._setting("swipe_navigation", on))
+        from .start_view import shown_in
         start = QCheckBox()
-        start.setChecked(self.store.settings.get("start_view", True))
-        start.toggled.connect(lambda on: (self._setting("start_view", on), self.browser.content.empty.refresh(),
-                                          show_parts()))
+        start.setChecked(all(map(shown_in, self.store.spaces)))
+        start.toggled.connect(lambda on: (self.browser.content.empty.set_everywhere(on), show_parts()))
         parts = self._start_parts()
 
-        def show_parts():  # (there only while the start view is)
-            on = bool(self.store.settings.get("start_view", True))
+        def show_parts():  # (there only while a Space has one)
+            on = any(map(shown_in, self.store.spaces))
             for row in parts:
                 row.setVisible(on)
                 if getattr(row, "separator", None) is not None:
                     row.separator.setVisible(on)
-            return on
+            return all(map(shown_in, self.store.spaces))
         memory_row = self._feature_box("memory_saver", "Sleep tabs when memory runs low",
                                        "When your " + ("PC" if sys.platform == "win32" else "Mac") + " is short "
                                        "of memory, the tabs you've gone longest without using sleep first, so "
@@ -805,10 +815,10 @@ class SettingsWindow(FadesIn, QWidget):
             memory_row,
             self._row("Peek", "Links opened from pinned tabs and favorites float over the page instead of "
                               "opening a new tab.", peek),
-            self._row("Start view with no tab open", "The Space's name, a search bar, your most-visited sites "
+            self._row("Start page with no tab open", "The Space's name, a search bar, your most-visited sites "
                                                      "and recently closed tabs. Off, it's just the Space's "
-                                                     "background, like Arc's. For Spaces that haven't chosen: "
-                                                     "each can choose for itself (right-click the Space).",
+                                                     "background, like Arc's. This sets every Space; to choose for "
+                                                     "one, right-click its name in the sidebar.",
                       start),
             *parts,
             self._row("Tidy tab titles", "Like Arc Max: the sidebar leaves the site's name out of a tab's title "

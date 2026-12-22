@@ -34,7 +34,7 @@ from .theme import overlay_scrollbar
 from .sidebar_common import (COMPACT_WIDTH, ElidedLabel, FAVORITE_COLUMNS, FOLDER_COLORS, FOLDER_ICONS,
                              GITHUB_SECTION_ICONS, HoverFade, INDENT, IconButton, LIGHTS_GAP, LIGHTS_ROW_SPACING,
                              PILL_FONT_PX, PILL_ICON, PILL_ICON_DROP, PILL_MIN_FONT_PX, PILL_PADDING,
-                             PILL_PLACEHOLDER, ROW_BUTTON, ROW_BUTTON_ICON, ROW_HEIGHT, ROW_SPACING, SPACE_BUTTON,
+                             PILL_PLACEHOLDER, ROW_BUTTON, ROW_BUTTON_ICON, ROW_HEIGHT, ROW_SPACING, SIDEBAR_ICON, SPACE_BUTTON,
                              SPACE_BUTTON_SMALLEST, SPACE_MORE, SIDEBAR_MAX, SIDEBAR_MIN, SPACE_SHOWN, SpokenTooltips, TABS_MIME, TAB_MIME,
                              WAKE_AHEAD_MS, _row_icon, _row_icons, _with_alpha, compact, faded, home_icon,
                              is_answer_page, is_away, left_its_site, pill_icon, repolish, set_shown, site_labels,
@@ -86,7 +86,7 @@ class Sidebar(QWidget):
         # traffic lights)
         self._row_room = QSpacerItem(0, 26, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         top.addItem(self._row_room)
-        self.toggle_btn = IconButton("msc.layout-sidebar-left", "Toggle Sidebar (⌘S)")
+        self.toggle_btn = IconButton(SIDEBAR_ICON, "Toggle Sidebar (⌘S)", icon_size=17)
         # (Phosphor's arrows fill less of their square than the toggle and reload do: drawn a little bigger to match)
         self.back_btn = IconButton("ph.arrow-left", "Back (⌘[)", icon_size=19)
         self.forward_btn = IconButton("ph.arrow-right", "Forward (⌘])", icon_size=19)
@@ -868,11 +868,8 @@ class Sidebar(QWidget):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        card, edge = QPainterPath(), QPainterPath()
-        card.addRoundedRect(QRectF(self.rect()), 12, 12)
-        self.browser.theme.paint(p, card, self.width(), self.height())
-        edge.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 11.5, 11.5)
-        p.strokePath(edge, _with_alpha(self.browser.theme.text, 0.10))
+        out = self.browser.floating_sidebar  # (with the top bar on, the rest of its card is behind that)
+        out.paint_card(p, QRectF(self.rect()).adjusted(0, -out.lift, 0, 0))
         p.end()
 
     def resizeEvent(self, event):

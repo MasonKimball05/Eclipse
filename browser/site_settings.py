@@ -9,8 +9,8 @@ from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QRect, QTimer, QUrl
 from PyQt6.QtWebEngineCore import QWebEnginePermission
 
-from . import dark_pages, external_links, page_index
-from .models import display_host
+from . import dark_pages, external_links, little_sites, page_index
+from .models import Tab, display_host
 from .permissions import KINDS, origin_key
 from .zoom import ZOOM_STEPS, remember_zoom, zoom_for, zoom_key
 
@@ -70,6 +70,11 @@ def describe(browser, tab) -> tuple[list[dict], dict]:
         values["zoom"] = _zoom_value(current)
         content.append({"id": "zoom", "kind": "menu", "label": "Zoom", "value": values["zoom"],
                         "options": [{"value": _zoom_value(z), "label": f"{round(z * 100)}%"} for z in ZOOM_STEPS]})
+    if zoom_key(tab.url) and not private and (settings.get("external_links", "little") == "little"
+                                              or little_sites.opens_as_tab(settings, tab.url)):
+        values["as_tab"] = little_sites.opens_as_tab(settings, tab.url)
+        content.append({"id": "as_tab", "kind": "toggle", "label": "Links from other apps open in a tab",
+                        "value": values["as_tab"]})
     sites = browser.feature("site_mute")
     if sites is not None and not private:
         values["sound"] = not sites.is_muted(tab.url)
@@ -108,8 +113,9 @@ def _zoom_value(factor: float) -> str:
     return f"{round(factor * 100)}"
 
 
-def open_for(browser, tab=None, beside: QRect | None = None):
+def open_for(browser, tab=None, beside: QRect | None = None, window=None):
     """The popover for `tab`'s site (the current one), beside `beside` (global: the address pill, by default).
+    `window`: a Little window, whose page `tab` stands for: it opens there, and says things there.
     Returns the form, or None where it can't be shown (no site, or no native pages: the shield's menu then)."""
     from . import forms
     tab = tab or browser.current_tab
@@ -119,6 +125,7 @@ def open_for(browser, tab=None, beside: QRect | None = None):
     sections, values = describe(browser, tab)
     profile = tab.view.page().profile()
     started = dict(values)
+    say = window._say if window is not None else browser.toast
 
     def changed(now):
         apply_changes(browser, tab, host, origin, profile, started, now)
@@ -126,10 +133,10 @@ def open_for(browser, tab=None, beside: QRect | None = None):
     def act(form, field, _values):
         if field == "clear":
             form.close()
-            confirm_clear(browser, tab, host, profile)
+            confirm_clear(browser, tab, host, profile, window)
         elif field == "reset":
             browser.permissions.reset_site(profile, origin)
-            browser.toast(f"Permissions reset for {display_host(tab.url)}")
+            say(f"Permissions reset for {display_host(tab.url)}")
             form.close()
         elif field == "passwords":
             form.close()
@@ -141,7 +148,7 @@ def open_for(browser, tab=None, beside: QRect | None = None):
             report.show(_site(host))
         elif field == "lists":
             browser.adblock.update_lists(force=True)
-            browser.toast("Updating block lists…")
+            say("Updating block lists…")
 
     if beside is None:
         pill = browser.sidebar.url_pill
@@ -149,7 +156,7 @@ def open_for(browser, tab=None, beside: QRect | None = None):
     return forms.open_form(browser, f"Site Settings for {display_host(tab.url)}", sections, [], lambda *_: None,
                            heading=display_host(tab.url), width=360, height=620, on_change=changed, on_field=act,
                            popover_at=browser.mapToGlobal(QPoint(40, 40)) if beside is None else None,
-                           popover_beside=beside)
+                           popover_beside=beside, window=window)
 
 
 def apply_changes(browser, tab, host, origin, profile, started: dict, now: dict):
@@ -179,6 +186,8 @@ def apply_changes(browser, tab, host, origin, profile, started: dict, now: dict)
             if tab.view is not None and not sip.isdeleted(tab.view):
                 tab.view.setZoomFactor(factor)
             browser.sidebar.update_zoom()
+        elif key == "as_tab":
+            little_sites.set_opens_as_tab(settings, tab.url, bool(value))
         elif key == "sound":
             browser.feature("site_mute").set_muted(tab.url, not value)
         elif key == "search":
@@ -198,12 +207,16 @@ def apply_changes(browser, tab, host, origin, profile, started: dict, now: dict)
     browser.store.schedule_save()
     if reload and tab is browser.current_tab:
         browser.reload()
+    elif reload and tab.view is not None and not sip.isdeleted(tab.view) and tab.view.isVisible():
+        tab.view.reload()  # (a Little window's page)
+    elif reload and not isinstance(tab, Tab) and not sip.isdeleted(tab.view):
+        tab.view.reload()  # (a Little window's page)
 
 
-def confirm_clear(browser, tab, host, profile):
+def confirm_clear(browser, tab, host, profile, window=None):
     from . import prompts
     site = display_host(tab.url)
-    prompts.confirm(browser, "Clear Cookies & Site Data",
+    prompts.confirm(window or browser, "Clear Cookies & Site Data",
                     f"Sign out of {site} and clear its cookies (its subdomains' too), and what this page of it keeps "
                     f"for itself (stored data, offline pages)?", lambda: clear_site_data(browser, tab, host, profile),
                     action="Clear", destructive=True)

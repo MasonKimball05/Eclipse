@@ -318,6 +318,15 @@ class DropdownLists(QObject):
         container.setGeometry(below.x(), max(screen.top(), below.y()), width, height)
 
 
+def control_color(theme) -> QColor:
+    """A main button's fill: the Space's color, or the system blue where that's too pale to look like one."""
+    return theme.accent if theme.accent.hsvSaturationF() > 0.25 else QColor("#0a84ff")
+
+
+def on_control(theme) -> QColor:
+    return theme.on_accent if control_color(theme) == theme.accent else QColor("white")
+
+
 class ThemedBackground(QWidget):
     """The window's root widget: paints the Space gradient (and grain) behind everything."""
 
@@ -334,6 +343,9 @@ class ThemedBackground(QWidget):
             top_bar.paint_panel(p, theme)  # (the page's part of the top bar)
         if theme.grain:
             p.drawTiledPixmap(self.rect(), noise_pixmap())
+        if self.window() is self.browser and (out := getattr(self.browser, "floating_sidebar", None)) is not None:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            out.paint_behind_bar(p)  # (the hidden sidebar's card, out over the page)
 
 
 class FittedLabel(QLabel):
@@ -722,9 +734,9 @@ def hover_color(t: Theme) -> QColor:
 
 def stylesheet(t: Theme) -> str:
     # A gray Space would make "on" look like "off": those switches (and sliders) use the system blue
-    control = t.accent if t.accent.hsvSaturationF() > 0.25 else QColor("#0a84ff")
+    control = control_color(t)
     switch_off, switch_on = switch_images(control, t.dark)
-    on_control = t.on_accent if control == t.accent else QColor("white")
+    on_control_ = on_control(t)
     text = rgba(t.text)
     dim = rgba(t.text, 0.55)
     faint = rgba(t.text, 0.10)
@@ -890,7 +902,7 @@ def stylesheet(t: Theme) -> str:
         background: {rgba(t.panel_text, 0.08)};
     }}
     /* (a pale Space color would look like a disabled button: those get the system blue, as switches do) */
-    QPushButton#PermissionAllow {{ background: {rgba(control)}; color: {rgba(on_control)}; border: none; border-radius: 9px; }}
+    QPushButton#PermissionAllow {{ background: {rgba(control)}; color: {rgba(on_control_)}; border: none; border-radius: 9px; }}
     QPushButton#PermissionAllow:disabled {{ background: {rgba(control, 0.45)}; }}
 
     /* Every button answers the pointer: a little brighter, or a soft backdrop behind an icon */
@@ -994,7 +1006,7 @@ def stylesheet(t: Theme) -> str:
         background: {rgba(t.panel_text, 0.08)}; color: {panel_text};
     }}
     QPushButton#CommandGo {{
-        background: {rgba(control)}; color: {rgba(on_control)}; border: none; border-radius: 13px;
+        background: {rgba(control)}; color: {rgba(on_control_)}; border: none; border-radius: 13px;
         padding: 6px 20px; font-size: 12px; font-weight: 600;
     }}
     QPushButton#CommandGo:hover {{ background: {rgba(control, 0.85)}; }}
@@ -1241,18 +1253,18 @@ def stylesheet(t: Theme) -> str:
     #SpaceEditor QFrame#EditorLine {{ background: {panel_line}; }}
 
     QFrame#LittleCard {{ background: {content_bg}; border-radius: 10px; }}
-    QPushButton#LittleHost {{
-        background: transparent; border: none; border-radius: 6px; color: {text};
-        font-size: 13px; font-weight: 600; text-align: left; padding: 4px 6px;
-    }}
-    QPushButton#LittleHost:hover {{ background: {hover}; }}
+    QPushButton#UrlPill[little="true"] {{ padding: 0 10px; border-radius: 8px; }}
     QLineEdit#LittleUrl {{
         background: {tile}; color: {text}; border: none; border-radius: 7px; padding: 5px 9px; font-size: 13px;
         selection-background-color: {rgba(t.accent, 0.45)}; selection-color: {panel_text};
     }}
-    QPushButton#LittleOpen {{
-        background: {selected}; color: {text}; border: none; border-radius: 8px;
-        padding: 5px 11px; font-size: 12px; font-weight: 600;
+    QPushButton#LittleOpen, QPushButton#LittleWhere {{
+        background: {rgba(control)}; color: {rgba(on_control_)}; border: none; font-size: 12px; font-weight: 600;
     }}
-    QPushButton#LittleOpen:hover {{ background: {rgba(QColor("white"), 0.22) if t.dark else rgba(QColor("white"), 0.95)}; }}
+    QPushButton#LittleOpen {{
+        padding: 0 10px 0 12px; border-top-left-radius: 8px; border-bottom-left-radius: 8px;
+    }}
+    QPushButton#LittleWhere {{ padding: 0; border-top-right-radius: 8px; border-bottom-right-radius: 8px; }}
+    QPushButton#LittleOpen:hover, QPushButton#LittleWhere:hover {{ background: {rgba(control, 0.85)}; }}
+    QPushButton#LittleOpen:disabled, QPushButton#LittleWhere:disabled {{ background: {rgba(control, 0.45)}; }}
     """
