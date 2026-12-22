@@ -667,18 +667,17 @@ class SettingsWindow(FadesIn, QWidget):
                                             "passwords and passkeys (locked with your recovery PIN) in one file. "
                                             "Cookies aren't included.", backup_box),
                         *([self._import_row()] if self.browser.feature("welcome") is not None else []),
-                        *([self._updates_row(updater)] if updater is not None else []),
-                        *([self._updates_on_quit_row()] if updater is not None and updater.release else [])]),
+                        *([self._updates_row(updater)] if updater is not None else [])]),
         )
 
     def _top_bar_card(self):
         """Dia's touches, each off until it's turned on."""
         bar = self.browser.feature("top_bar")
 
-        def switch(key, title, hint, needs_bar=False):
+        def switch(key, title, hint, needs_bar=False, usual=False):
             box = QCheckBox()
-            box.setChecked(bool(self.store.settings.get(key, False)))
-            self._mirror(box, lambda: bool(self.store.settings.get(key, False)))
+            box.setChecked(bool(self.store.settings.get(key, usual)))
+            self._mirror(box, lambda: bool(self.store.settings.get(key, usual)))
 
             def changed(on):
                 self._setting(key, on)
@@ -695,15 +694,19 @@ class SettingsWindow(FadesIn, QWidget):
             return row
 
         def show_add():
-            """The Add button's option, part of the top bar's: there only while the bar's on."""
+            """The top bar's own options: there only while the bar's on."""
             on = bar is not None and bool(self.store.settings.get("top_bar", False))
-            add.setVisible(on)
-            if getattr(add, "separator", None) is not None:
-                add.separator.setVisible(on)
+            for row in (plain, add):
+                row.setVisible(on)
+                if getattr(row, "separator", None) is not None:
+                    row.separator.setVisible(on)
             return on
+        plain = switch("top_bar_plain", "Plain address", "Just the site, as text. Point at it for the whole address "
+                       "and the shield.", usual=True)
         add = switch("top_bar_add", "“Add” button", "A + Add button at the end of the top bar, for a new tab (⌘T).")
-        add.sub_option = True  # (indented under the row above: here, and by native Settings)
-        add.layout().setContentsMargins(24, 10, 0, 10)
+        for row in (plain, add):
+            row.sub_option = True  # (indented under the row above: here, and by native Settings)
+            row.layout().setContentsMargins(24, 10, 0, 10)
         top = switch("top_bar", "Top bar", "The window's buttons, back, forward, reload and the address in one slim "
                      "bar across the top of the window, as Dia has it. The sidebar keeps your tabs.", needs_bar=True)
         box = top.setting[2]
@@ -711,6 +714,7 @@ class SettingsWindow(FadesIn, QWidget):
         self._mirror(box, show_add)  # (and each time this window shows, with the switch itself)
         card = self._card([
             top,
+            plain,
             add,
             switch("address_shows_title", "Show the page's title in the address", "“github.com / Pull requests” "
                    "rather than the site alone: the site first, so whose page it is always shows."),

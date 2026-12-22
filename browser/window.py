@@ -1125,6 +1125,12 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             return
         self._ensure_view(self.current_tab, load=False).load(QUrl(url))
 
+    def ask_close_tab(self, tab=None):
+        """You closed a tab yourself (⌘W, its ×, a middle click): closed, unless a feature asks first."""
+        tab = tab or self.current_tab
+        if tab is not None and not self.first("hold_close", tab, lambda: self.close_tab(tab)):
+            self.close_tab(tab)
+
     def close_tab(self, tab=None):
         tab = tab or self.current_tab
         loc = tab and self.store.locate(tab)

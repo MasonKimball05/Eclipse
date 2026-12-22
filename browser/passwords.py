@@ -27,7 +27,7 @@ from PyQt6.QtWebEngineCore import QWebEngineScript
 from PyQt6.QtWidgets import QPushButton
 
 from . import macos, net, password_store, passkey_store, prompts, recovery
-from .passkeys import PageCard, _Answer, _escape, _gone
+from .passkeys import PageCard, PickCard, _Answer, _escape, _gone
 from .theme import MONO_CSS
 from .webview import PASSWORD_CALL
 from .timefmt import portable
@@ -64,10 +64,40 @@ SOURCE = r"""
     return found || document.querySelector('input[autocomplete~=username]');
   };
   // A sign-in that asks for the username first, on a page of its own (Google's, Microsoft's)
-  const loneUser = () => [...document.querySelectorAll('input')].find(input => shown(input) && (
-    /(^|\s)username(\s|$)/.test(input.getAttribute('autocomplete') || '') ||
+  const isUser = input => /(^|\s)username(\s|$)/.test(input.getAttribute('autocomplete') || '');
+  const users = () => [...document.querySelectorAll('input')].filter(input => shown(input) && (isUser(input) ||
     (input.getAttribute('type') || '').toLowerCase() === 'email' ||
     /(user|email|login|identifier)/i.test((input.name || '') + ' ' + (input.id || ''))));
+  // Whether a field like that is for signing in: 'yes', 'no' (signing up, a newsletter), or 'maybe' (offered only
+  // once it's clicked). Any email box used to do, and a front page's "Enter your email" got a card by itself
+  const NOT_IN = /sign[-_ ]?up|regist|\bjoin|subscri|newsletter|creat\w*[-_ ]+(\w+[-_ ]+)?account|get started|wait[-_ ]?list|contact|search|invite/i;
+  const IN = /log[-_ ]?[io]n|sign[-_ ]?in|\bauth(n|z|enticat\w*|oriz\w*)?\b|\bsso\b|identif|\bsession|passw/i;
+  const signsIn = input => {
+    if (isUser(input)) return 'yes';
+    const form = input.form;
+    const said = [input.name, input.id, input.placeholder, input.getAttribute('aria-label')];
+    if (form) {
+      said.push(form.getAttribute('action'), form.getAttribute('id'), form.getAttribute('name'), form.className);
+      for (const button of form.querySelectorAll('button, input[type=submit]'))
+        if ((button.type || 'submit') === 'submit') said.push(button.textContent || button.value);
+    }
+    const about = said.filter(Boolean).join(' ');
+    if (NOT_IN.test(about)) return 'no';
+    return IN.test(about) || IN.test(location.hostname + location.pathname) ? 'yes' : 'maybe';
+  };
+  const loneUser = () => {
+    const found = users();
+    return found.find(u => signsIn(u) === 'yes') || found.find(u => signsIn(u) === 'maybe') || found[0];
+  };
+  // Clicked while it's empty: your accounts, even after Not Now. Typed in: you're doing it yourself
+  const onUse = (field, step) => {
+    if (!field || field.__eclipseUsed) return;
+    field.__eclipseUsed = true;
+    field.addEventListener('pointerdown', () => {
+      if (!field.value) tell({kind: 'form', asked: true, ...(step && !passwords().length ? {step} : {})});
+    }, true);
+    field.addEventListener('input', event => { if (event.isTrusted) tell({kind: 'typing'}); }, true);
+  };
   // A two-factor code's field: marked so, or named like one; or a row of one-character boxes, one per digit
   const CODE = /(one.?time|otp|totp|2fa|mfa|verification|auth.?code|security.?code|^code$|passcode)/i;
   const named = input => [input.name, input.id, input.getAttribute('aria-label'), input.placeholder]
@@ -84,7 +114,10 @@ SOURCE = r"""
   let announced = false;
   const look = () => {
     const fields = passwords();
-    if (fields.length && announced !== 'password') { announced = 'password'; tell({kind: 'form'}); }
+    const fresh = newPasswords(), known = fields.filter(f => !fresh.includes(f));
+    // (only new passwords: signing up, with no account to offer)
+    if (known.length && announced !== 'password') { announced = 'password'; tell({kind: 'form'}); }
+    for (const field of known) { onUse(field); onUse(userFor(field), 'username'); }
     if (!fields.length && announced !== 'code' && codeFields().length) {
       announced = 'code';
       tell({kind: 'form', step: 'code'});
@@ -93,8 +126,9 @@ SOURCE = r"""
     if (!fields.length && !announced) {
       const user = loneUser();
       if (user) {
-        announced = 'username';
-        tell({kind: 'form', step: 'username'});
+        const sure = signsIn(user);
+        if (sure === 'yes') { announced = 'username'; tell({kind: 'form', step: 'username'}); }
+        if (sure !== 'no') onUse(user, 'username');
         if (!user.__eclipseWatched) {
           user.__eclipseWatched = true;
           const sent = () => { if (user.value) tell({kind: 'username', username: user.value}); };
@@ -180,44 +214,28 @@ def script(token: str) -> QWebEngineScript:
     return s
 
 
-class FillCard(PageCard):
+class FillCard(PickCard):
     """Your accounts for the site: pick one to fill it in (on a username's own page, just the username)."""
 
     def __init__(self, manager, view, host, logins, username_only=False, frame=None):
-        super().__init__(manager, view, host)
-        self.username_only, self.frame = username_only, frame
+        self.username_only = username_only
         site = password_store.site_of(frame or view.url().toString())
-        self._set_icon("ph.key")
-        self._text(f"Sign in to <b>{_escape(site)}</b>?")
-        for login in logins[:6]:
+        picks = []
+        for login in logins[:8]:
             other = password_store.site_of(login["origin"])
             label = (login["username"] or "No username") + (f"  ·  {other}" if other != site else "")
-            button = QPushButton(label)
-            button.setObjectName("PermissionAllow")
-            button.clicked.connect(lambda _=False, entry=login: manager.fill(self, entry))
-            self.body.addWidget(button)
-        self._buttons(("Not Now", lambda: manager.close(self), False))
-        self.arm()
-        self.place()
+            picks.append((label, lambda entry=login: manager.fill(self, entry)))
+        super().__init__(manager, view, host, "ph.key", f"Sign in to <b>{_escape(site)}</b>", picks, frame)
 
 
-class CodeCard(PageCard):
+class CodeCard(PickCard):
     """A two-factor code's page: the code for one of your accounts there, filled in."""
 
     def __init__(self, manager, view, host, logins, frame=None):
-        super().__init__(manager, view, host)
-        self.frame = frame
         site = password_store.site_of(frame or view.url().toString())
-        self._set_icon("ph.shield-check")
-        self._text(f"Fill in your verification code for <b>{_escape(site)}</b>?")
-        for login in logins[:6]:
-            button = QPushButton(login["username"] or "Your account")
-            button.setObjectName("PermissionAllow")
-            button.clicked.connect(lambda _=False, entry=login: manager.fill_code(self, entry))
-            self.body.addWidget(button)
-        self._buttons(("Not Now", lambda: manager.close(self), False))
-        self.arm()
-        self.place()
+        super().__init__(manager, view, host, "ph.shield-check", f"Verification code for <b>{_escape(site)}</b>",
+                         [(login["username"] or "Your account", lambda entry=login: manager.fill_code(self, entry))
+                          for login in logins[:8]], frame)
 
 
 def strong_password() -> str:
@@ -285,6 +303,7 @@ class Passwords(QObject):
         self._usernames = {}  # site → (username, when): typed on a sign-in's first page, for the password's
         self._made = {}  # site → a strong password Eclipse filled in: saved, without asking, once it's sent
         self._held = {}  # id(view) → a sign-in step the page announced while another card was asking you something
+        self._put_away = set()  # (id(view), site): Not Now there: not offered again in that tab, till you ask
         self._never_private = set()  # sites you said never to save for, in a private window (this session only)
 
     @property
@@ -300,7 +319,16 @@ class Passwords(QObject):
     def attach(self, view):
         view.page().password_messages = lambda message, v=view: self._said(v, message)
         view.page().loadStarted.connect(lambda v=view: self._left(v))
-        view.destroyed.connect(lambda _=None, key=id(view): self._cards.pop(key, None))
+        view.destroyed.connect(lambda _=None, key=id(view): self._forget(key))
+
+    def _forget(self, key):
+        self._cards.pop(key, None)
+        self._put_away = {away for away in self._put_away if away[0] != key}
+
+    def put_away(self, card):
+        """Its ×: nothing's offered by itself on this site in this tab any more. Clicking the field still asks."""
+        self._put_away.add((id(card.view), password_store.site_of(card.frame or card.view.url().toString())))
+        self.close(card)
 
     def _said(self, view, message, tries=0):
         try:
@@ -327,6 +355,18 @@ class Passwords(QObject):
             if not password_store.same_site(QUrl(frame).host(), QUrl(url).host()):
                 return
             url = frame
+        if said.get("kind") == "typing":
+            if isinstance(self._cards.get(id(view)), FillCard):
+                self.close(self._cards[id(view)])  # (typing it yourself: out of the way)
+            return
+        if said.get("kind") == "form" and said.get("step") != "code":
+            away = (id(view), password_store.site_of(url))
+            if said.get("asked"):
+                self._put_away.discard(away)
+                if isinstance(self._cards.get(id(view)), FillCard):
+                    return  # (there already)
+            elif away in self._put_away:
+                return
         if said.get("kind") == "form" and not self._room_for(view, message):
             return  # (another card's asking you something: this step's heard once it's answered)
         if said.get("kind") == "form" and said.get("step") == "code":

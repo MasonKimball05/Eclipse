@@ -74,7 +74,11 @@ class ClaudeFeature(Feature):
         return f"{ai.name} (local)" if apps is not None and ai is apps.local_ai else "Claude"
 
     def is_question(self, text) -> bool:
-        return self.claude.available and looks_like_question(text)
+        """Return asks it (Settings → Advanced can have questions searched for instead)."""
+        return self.claude.available and self._asks_first(text)
+
+    def _asks_first(self, text) -> bool:
+        return looks_like_question(text) and self.window.store.settings.get("questions_go_to", "claude") != "search"
 
     def set_model(self, model):
         window = self.window
@@ -165,7 +169,7 @@ class ClaudeFeature(Feature):
         ask = Result(query, f"Ask {name}", name.split(" ")[0].capitalize(),
                      qta.icon("ph.sparkle", color=theme.accent_text), lambda a=ai: bar.ask(query, a), keep_open=True)
         # A question goes straight to Claude on Return; anything else still searches first
-        results.insert(0 if looks_like_question(query) else 1, ask)
+        results.insert(0 if self._asks_first(query) else 1, ask)
         other = self.assistant(other=True)
         if other is not None:  # the other one, a row below, to compare or when one is busy
             other_name = self.assistant_name(other)

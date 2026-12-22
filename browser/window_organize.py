@@ -299,7 +299,7 @@ class TabOrganizing:
                                lambda s=other: self.move_to_space(tab, s))
         menu.addSeparator()
         if kind == TODAY:
-            self._act(menu, "ph.x-circle", "Close Tab", lambda: self.close_tab(tab))
+            self._act(menu, "ph.x-circle", "Close Tab", lambda: self.ask_close_tab(tab))
             below = self._tabs_below(tab, space)
             if below:
                 self._act(menu, "ph.arrow-line-down", "Close Tabs Below", lambda: self.close_tabs(below))

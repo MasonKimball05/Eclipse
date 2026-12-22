@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import QPushButton
 
 from . import macos, password_store, prompts, recovery, storage
 from .features import Feature
-from .passkeys import PageCard, _Answer, _escape, _gone
+from .passkeys import PageCard, PickCard, _Answer, _escape, _gone
 from .webview import CARD_CALL
 
 SCRIPT_NAME = "eclipse-cards"
@@ -358,23 +358,15 @@ def _frames(frame):
         yield from _frames(child)
 
 
-class FillCard(PageCard):
+class FillCard(PickCard):
     """A checkout's card fields: your saved cards, to fill it with one (after Touch ID)."""
 
     def __init__(self, manager, view, host, cards, frame=None):
-        super().__init__(manager, view, host)
-        self.frame = frame
         site = view.url().host().removeprefix("www.")
-        self._set_icon("ph.credit-card")
-        self._text(f"Pay with a saved card on <b>{_escape(site)}</b>? You'll type its security code yourself.")
-        for card in cards[:4]:
-            button = QPushButton(summary(card) + (" (expired)" if expired(card) else ""))
-            button.setObjectName("PermissionAllow")
-            button.clicked.connect(lambda _=False, chosen=card: manager.fill(self, chosen))
-            self.body.addWidget(button)
-        self._buttons(("Not Now", lambda: manager.close(self), False))
-        self.arm()
-        self.place()
+        super().__init__(manager, view, host, "ph.credit-card", f"Pay on <b>{_escape(site)}</b>",
+                         [(summary(card) + (" (expired)" if expired(card) else ""),
+                           lambda chosen=card: manager.fill(self, chosen)) for card in cards[:8]], frame,
+                         detail="You'll type its security code yourself.")
 
 
 class SaveCard(PageCard):

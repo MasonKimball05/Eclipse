@@ -4,15 +4,16 @@
 
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass
 from typing import Callable
 
 import qtawesome as qta
-from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, QUrl
+from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PyQt6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                             QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import macos, motion
 from .answers import answer
@@ -31,6 +32,7 @@ from .shortcuts import for_here
 from .storage import remembered
 from .storage import favicon
 from .sidebar import tab_icon
+from .sidebar_common import PILL_PADDING, repolish
 from .theme import legible, letter_icon, quiet_scrollbars, right_to_left
 
 SEARCH_ENGINES = {
@@ -176,6 +178,7 @@ ROW_RADIUS = PANEL_RADIUS - LIST_PAD  # (the rows' corners follow the panel's)
 GLYPH, GLYPH_LEFT, TEXT_LEFT = 20, 21, 54  # the box's magnifying glass, and where its text starts (#CommandInput)
 MAX_ROWS = 8
 MIN_ROWS = 3  # (however short the window)
+IN_PLACE_OVER, IN_PLACE_LEAST = 4, 300  # opened over the address: smaller (_place_panel)
 BOTTOM_ROOM = 16  # (kept clear below the panel)
 
 _DOMAIN = re.compile(r"^([\w-]+\.)+[a-z]{2,}(:\d+)?([/?#].*)?$", re.IGNORECASE)
@@ -442,6 +445,90 @@ class CommandBar(QWidget):
         layout.addWidget(self.list)
         self.answer = answer_browser(browser, margin=16)
         layout.addWidget(self.answer)
+        self.foot = self._make_foot()
+        layout.addWidget(self.foot)
+
+    # --- In the address's own place (Dia's) ---------------------------------------------------------------
+    # With the top bar on, clicking the address opens the bar right there, over it, its text where the address's was,
+    # rather than in the middle of the window. It says only the address till you type (or press ↓).
+
+    in_place = False
+    text_left = TEXT_LEFT
+    resting = False  # (just opened in place: nothing typed yet, so no results)
+
+    def _make_foot(self) -> QWidget:
+        """Its last row, in place: tabs or files to ask about, asking out loud, and Go."""
+        foot = QWidget()
+        row = QHBoxLayout(foot)
+        row.setContentsMargins(10, 2, 10, 10)
+        row.setSpacing(6)
+        self.add_btn = QPushButton("Add tabs or files")
+        self.add_btn.setObjectName("CommandAdd")
+        self.add_btn.setToolTip("Ask About This Page, with other tabs or files")
+        self.add_btn.clicked.connect(self._add_to_question)
+        self.mic_btn = QPushButton()
+        self.mic_btn.setObjectName("CommandMic")
+        self.mic_btn.setToolTip("Say it (macOS Dictation)")
+        self.mic_btn.setAccessibleName("Say it")
+        self.mic_btn.clicked.connect(self._dictate)
+        self.go_btn = QPushButton("Go  ↩")
+        self.go_btn.setObjectName("CommandGo")
+        self.go_btn.clicked.connect(self._go)
+        for button in (self.add_btn, self.mic_btn, self.go_btn):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # (the keyboard stays in the box)
+        row.addWidget(self.add_btn)
+        row.addStretch(1)
+        row.addWidget(self.mic_btn)
+        row.addWidget(self.go_btn)
+        foot.hide()
+        return foot
+
+    def _address(self) -> QRect | None:
+        """Where the address is, in the top bar (None: not there, so the bar opens in the middle)."""
+        if not getattr(self.browser, "top_bar_on", False):
+            return None
+        pill = self.browser.sidebar.url_pill
+        if not pill.isVisible() or pill.width() < IN_PLACE_LEAST:
+            return None
+        return QRect(self.mapFromGlobal(pill.mapToGlobal(QPoint(0, 0))), pill.size())
+
+    def _set_in_place(self, on):
+        self.in_place = self.resting = on
+        self.foot.setVisible(on)
+        repolish(self.input, inplace=on)
+        self.text_left = PILL_PADDING + IN_PLACE_OVER if on else TEXT_LEFT
+        self.input.setStyleSheet("")
+        self.glyph.setVisible(not on)  # (it'd push the text off the address's place)
+        if on:
+            chat = self.browser.feature("page_chat")
+            self.add_btn.setVisible(chat is not None and chat.chat is not None)
+            self.mic_btn.setVisible(sys.platform == "darwin")
+            color = self.browser.theme.panel_text
+            self.add_btn.setIcon(qta.icon("ph.plus", color=color))
+            self.mic_btn.setIcon(qta.icon("ph.microphone", color=color))
+
+    def _go(self):
+        item = self.list.currentItem()
+        if item:
+            self._run_item(item)
+
+    def _dictate(self):
+        from . import macos
+        self.input.setFocus()
+        if not macos.start_dictation():
+            self.browser.toast("Turn on Dictation in System Settings → Keyboard first")
+
+    def _add_to_question(self):
+        """On to Ask About This Page, with what's typed (not the address it opened with), to add them there."""
+        chat = self.browser.feature("page_chat").chat
+        typed = "" if self.resting else self._typed().strip()
+        self.close_bar()
+        if not chat.is_open():
+            chat.toggle()
+        if typed:
+            chat.input.setText(typed)
+        QTimer.singleShot(250, lambda: chat.is_open() and chat.show_add_menu())  # (once it's in its place)
 
     # --- Showing / hiding --------------------------------------------------------
 
@@ -457,10 +544,11 @@ class CommandBar(QWidget):
         self._candidates = self._from_history + [(t.home_url or t.url, t.label, 400) for t in store.all_tabs()
                              if (t.home_url or t.url).startswith(("http://", "https://"))]
         self.browser.emit("command_bar_opened")  # (your GitHub repos, say, refreshed for next time)
+        self.setGeometry(self.parentWidget().rect())
+        self._set_in_place(mode == "current" and self._address() is not None)
         self._set_site(None)
         self.input.setPlaceholderText("Open a page next to this one…" if mode == "split" else "Search or Enter URL…")
         self._draw_glyph()
-        self.setGeometry(self.parentWidget().rect())
         self._intro = 0.0
         self.show()
         self.raise_()
@@ -522,19 +610,34 @@ class CommandBar(QWidget):
         width = min(680, self.width() - 80, end - start)
         answering = self.answer.isVisible()
         top = int(self.height() * 0.17)
+        box_h = self.input.sizeHint().height()
+        foot_h = self.foot.sizeHint().height() if self.in_place else 0
+        address = self._address() if self.in_place else None
+        if address is not None:  # (its text on the address's, and clear of a sidebar macOS would draw over it)
+            left = address.x() - IN_PLACE_OVER
+            left = max(left, start - 12) if start < address.right() - IN_PLACE_LEAST else left
+            inset = max(address.x() + PILL_PADDING - left, PILL_PADDING)
+            if inset != self.text_left or not self.input.styleSheet():
+                self.text_left = inset  # (3: a text box's own margin, and its cursor's)
+                self.input.setStyleSheet(f"#CommandInput {{ padding-left: {inset - 3}px; }}")
+            width = min(address.right() + 1 + IN_PLACE_OVER, self.width() - 8) - left
+            top = max(address.center().y() - box_h // 2, 2)
         # As many rows as fit above the window's bottom edge (a short window: fewer, the rest scrolled to)
-        room = (self.height() - top - BOTTOM_ROOM - self.input.sizeHint().height() - 2 * LIST_PAD - 1) // ROW_HEIGHT
-        rows = 0 if answering else min(self.list.count(), MAX_ROWS, max(MIN_ROWS, room))
+        room = (self.height() - top - BOTTOM_ROOM - box_h - foot_h - 2 * LIST_PAD - 1) // ROW_HEIGHT
+        rows = 0 if answering or self.resting else min(self.list.count(), MAX_ROWS, max(MIN_ROWS, room))
         list_h = rows * ROW_HEIGHT + 2 * LIST_PAD if rows else 0
         self.list.setFixedHeight(list_h)
         self.list.setVisible(bool(rows))
         self.divider.setVisible(bool(rows) or answering)
         body_h = self.answer.height() if answering else list_h
-        height = self.input.sizeHint().height() + (body_h + 1 if body_h else 0)
+        height = box_h + (body_h + 1 if body_h else 0) + foot_h
         drop = round((1 - self._intro) * 12)  # arriving, it drifts down the last few points
-        left = min(max((self.width() - width) // 2, start), end - width)  # (centered, where that's clear)
+        if address is None:
+            left = min(max((self.width() - width) // 2, start), end - width)  # (centered, where that's clear)
+        else:
+            drop = 0  # (it's the address itself, opening: it doesn't drift)
         self.panel.setGeometry(left, top - drop, width, height)
-        self.glyph.move(GLYPH_LEFT, (self.input.sizeHint().height() - GLYPH) // 2)
+        self.glyph.move(GLYPH_LEFT, (box_h - GLYPH) // 2)
         self._show_tab_hint(width)
         self.update()  # (its shadow, drawn here, goes where it goes)
 
@@ -545,7 +648,7 @@ class CommandBar(QWidget):
         if site is not None:
             self.tab_hint.setText(f"Tab to search {SITE_SEARCHES[site][0]}")
             self.tab_hint.adjustSize()
-            used = TEXT_LEFT + self.input.fontMetrics().horizontalAdvance(self.input.text())
+            used = self.text_left + self.input.fontMetrics().horizontalAdvance(self.input.text())
             left = width - self.tab_hint.width() - 18
             self.tab_hint.move(left, (self.input.sizeHint().height() - self.tab_hint.height()) // 2)
             if used + 16 > left:
@@ -556,7 +659,7 @@ class CommandBar(QWidget):
         # The dimmed page behind the bar, fading in with it, and the panel's shadow
         dark = self.browser.theme.dark
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(0, 0, 0, round((60 if dark else 28) * self._intro)))
+        p.fillRect(self.rect(), QColor(0, 0, 0, round((60 if dark else 28) * self._intro * (0.5 if self.in_place else 1))))
         if self.panel.isVisible() and self.panel.width() > 0:
             picture = self._shadow_picture()
             panel = self.panel.geometry()
@@ -646,6 +749,10 @@ class CommandBar(QWidget):
                 # The results are hidden behind an answer: the keys aren't for a row you can't see (Return ran Ask
                 # Claude again, a second paid request; ↓ then Return ran whatever was under it)
                 return True
+            if self.resting and key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                self.resting = False  # (in the address's place: the results, now you've asked)
+                self._place_panel()
+                return True
             if key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
                 step = 1 if key == Qt.Key.Key_Down else -1
                 if self.list.count():
@@ -683,7 +790,7 @@ class CommandBar(QWidget):
             name = SITE_SEARCHES[site][0]
             self.site_pill.setText(name)
             self.site_pill.adjustSize()
-            self.site_pill.move(TEXT_LEFT - 4, (self.input.height() - self.site_pill.height()) // 2)
+            self.site_pill.move(self.text_left - 4, (self.input.height() - self.site_pill.height()) // 2)
             self.site_pill.show()
             self.input.setTextMargins(self.site_pill.width() + 8, 0, 0, 0)
             self.input.clear()
@@ -827,6 +934,8 @@ class CommandBar(QWidget):
 
     def update_results(self):
         self._cancel_answer()
+        if not getattr(self, "_quiet", True):
+            self.resting = False
         typed = self._typed()
         completed = self._autocomplete(typed) if self.input.hasFocus() or not self._quiet else None
         query = typed.strip()

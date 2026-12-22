@@ -122,7 +122,8 @@ def test_the_add_buttons_option_shows_under_the_top_bars_only_while_its_on(windo
         _set(window, "top_bar", True)
         settings._sync_mirrors()  # (turned on elsewhere: right the next time Settings shows)
         titles, found, at = shown()
-        assert titles[at + 1] == "“Add” button" and found[at + 1]["sub"] and "sub" not in found[at]
+        assert titles[at + 1:at + 3] == ["Plain address", "“Add” button"]
+        assert found[at + 1]["sub"] and found[at + 2]["sub"] and "sub" not in found[at]
         top = next(r.setting[2] for r in settings.findChildren(QWidget)
                    if getattr(r, "setting", None) and r.setting[0].text() == "Top bar")
         top.click()  # (off again, from the switch itself)
@@ -145,3 +146,112 @@ def test_eclipse_opens_with_the_top_bar_already_on(window, site, sidebar):
     assert window.sidebar.back_btn.isHidden()
     window.resize(1000, 700)
     window.close_tab(tab)
+
+
+def test_loading_shows_in_the_address_only_while_the_top_bar_is_on(window, site):
+    tab = open_page(window, f"{site}/index.html")
+    frame, pill = window.content, window.sidebar.url_pill
+    try:
+        frame.set_progress(50)
+        assert frame.loading.parentWidget() is frame and frame.progress.isVisible()  # (off: over the page)
+        assert abs(frame.progress.width() - frame.width() / 2) <= 1
+        _set(window, "top_bar", True)
+        assert wait_until(lambda: pill.isVisible() and pill.width() > 300, 2)
+        frame.set_progress(60)
+        assert frame.loading.parentWidget() is pill and frame.progress.isVisible()
+        assert frame.loading.geometry().bottom() == pill.rect().bottom()
+        assert abs(frame.progress.width() - frame.loading.width() * 0.6) <= 1
+        frame.set_progress(100)
+        assert not frame.loading.isVisible()
+    finally:
+        _set(window, "top_bar", False)
+    frame.set_progress(30)
+    assert frame.loading.parentWidget() is frame and frame.progress.isVisible()
+    frame.set_progress(100)
+    window.close_tab(tab)
+
+
+def test_the_top_bars_address_is_plain_text_until_its_pointed_at(window, site, monkeypatch):
+    from browser import sidebar as sidebar_module
+    monkeypatch.setattr(sidebar_module, "is_dev_url", lambda url: False)
+    tab = open_page(window, f"{site}/index.html")
+    tab.title = "Pull requests"
+    sidebar, pill = window.sidebar, window.sidebar.url_pill
+    _set(window, "address_shows_title", True)
+    try:
+        assert not pill.plain and sidebar.shield_btn.isVisible()  # (in the sidebar, as ever)
+        _set(window, "top_bar", True)
+        assert wait_until(lambda: pill.plain and pill.width() > 300 and not sidebar.shield_btn.isVisible(), 2)
+        pill._point(False)
+        assert pill.text() == "127.0.0.1 / Pull requests" and pill.text()[:pill.site_ends] == "127.0.0.1"
+        assert not pill.icon().isNull()  # (not a secure page: that still shows)
+        pill._point(True)
+        assert pill.text() == "127.0.0.1/index.html" and sidebar.shield_btn.isVisible()
+        assert sidebar.site_btn.isVisible()
+        opened = []
+        monkeypatch.setattr(window, "show_site_settings", lambda *a: opened.append(a))
+        sidebar.site_btn.click()
+        assert len(opened) == 1
+        pill._point(False)
+        assert pill.text() == "127.0.0.1 / Pull requests" and not sidebar.shield_btn.isVisible()
+        assert not sidebar.site_btn.isVisible()
+        tab.url = "https://example.com/a/b"  # (a secure one: no lock, plain)
+        sidebar.update_nav()
+        assert pill.icon().isNull()
+        monkeypatch.setattr(window.certificates, "overridden", lambda url: True)
+        sidebar.update_nav()
+        assert not pill.icon().isNull()  # (Visit Anyway: its warning stays)
+        _set(window, "top_bar_plain", False)
+        assert wait_until(lambda: not pill.plain and sidebar.shield_btn.isVisible(), 2)
+    finally:
+        _set(window, "top_bar_plain", True)
+        _set(window, "top_bar", False)
+        _set(window, "address_shows_title", False)
+        window.close_tab(tab)
+    assert not pill.plain
+
+
+def test_the_top_bars_address_opens_in_its_own_place(window, site):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+    window.resize(1200, 760)
+    tab = open_page(window, f"{site}/index.html")
+    bar, pill = window.command_bar, window.sidebar.url_pill
+    try:
+        window.open_command_bar("current")
+        assert not bar.in_place and not bar.foot.isVisible()  # (no top bar: the middle, as ever)
+        bar.close_bar()
+        _set(window, "top_bar", True)
+        assert wait_until(lambda: pill.isVisible() and pill.width() > 300, 2)
+        pill.click()
+        assert bar.isVisible() and bar.in_place and bar.foot.isVisible()
+        at = pill.mapTo(window, QPoint(0, 0))
+        panel = bar.panel.geometry()
+        box = bar.input.mapTo(window, bar.input.rect().center())
+        assert abs(box.y() - (at.y() + pill.height() / 2)) <= 2  # (on the address's own line)
+        begins = bar.input.mapTo(window, QPoint(bar.text_left, 0)).x()
+        assert abs(begins - (at.x() + 10)) <= 1  # (and its text where the address's was)
+        assert at.x() - panel.left() == panel.right() - (at.x() + pill.width() - 1) == 4  # (hardly wider)
+        assert bar.input.selectedText() == tab.url and not bar.list.isVisible()  # (just the address, at first)
+        QTest.keyClick(bar.input, Qt.Key.Key_Down)
+        assert bar.list.isVisible()
+        bar.close_bar()
+        window.open_command_bar("current")
+        assert not bar.list.isVisible()
+        bar.input.setText("something to look for")
+        assert bar.list.isVisible() and bar.panel.geometry().bottom() < bar.height()
+        gone = []
+        was = window.navigate_current
+        window.navigate_current = gone.append
+        try:
+            bar.go_btn.click()
+        finally:
+            window.navigate_current = was
+        assert len(gone) <= 1 and (gone or bar.answer.isVisible())
+        bar.close_bar()
+        window.open_command_bar("new")  # (a new tab's: the middle)
+        assert not bar.in_place
+        bar.close_bar()
+    finally:
+        _set(window, "top_bar", False)
+        window.close_tab(tab)

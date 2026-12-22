@@ -18,7 +18,7 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, QProcess, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
-from . import brand, crash, macos, prompts, release_update, self_update, storage
+from . import brand, crash, macos, prompts, quitting, release_update, self_update, storage
 from .features import Feature
 
 OWED = "welcome_owed"  # (moved on a first launch, before its welcome: the copy in Applications shows it)
@@ -217,6 +217,7 @@ class MoveFeature(Feature):
         QProcess.startDetached(command[0], command[1:], "/")  # (from "/": a shell in the disk would keep it busy)
 
     def _quit(self):
+        quitting.expected()
         QApplication.instance().quit()
 
     def commands(self):

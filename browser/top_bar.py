@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (QHBoxLayout, QPushButton, QSizePolicy, QSpacerItem,
                              QWidget)
 
 from . import macos
+from .address_pill import PLAIN_SETTING
 from .features import Feature
 from .sidebar_common import IconButton
 from .theme import rgba
@@ -158,6 +159,10 @@ class TopBarFeature(Feature):
             return
         on = bool(window.store.settings.get(SETTING, False))
         bar.add_btn.setVisible(bool(window.store.settings.get(ADD_SETTING, False)))
+        plain = on and bool(window.store.settings.get(PLAIN_SETTING, True))
+        if plain != sidebar.url_pill.plain:
+            sidebar.url_pill.set_plain(plain)
+            QTimer.singleShot(0, sidebar.update_nav)  # (its shield, and what room there is)
         if on == self.on:
             return
         self.on = on

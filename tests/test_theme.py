@@ -207,3 +207,17 @@ def test_a_dark_gradient_has_no_bands():
         theme._smooth_gradient(look, 2000 + n, 1500)
     assert sum(i.sizeInBytes() for i in theme._smooth.values()) <= theme.SMOOTH_BYTES
     theme._smooth.clear()
+
+
+def test_a_loading_pages_bar_is_the_spaces_colors_and_can_be_seen():
+    from PyQt6.QtGui import QColor
+    from browser.theme import contrast, make_theme, rgba, stylesheet
+    assert make_theme("#3b82f6", dark=True).loading == rgba(QColor("#3b82f6"))  # (a clear color: itself)
+    for color in ("#0b1020", "#fde68a", "#64748b", "#000000", "#ffffff"):
+        for dark, page in ((True, "#1b1b1e"), (False, "#ffffff")):
+            bar = make_theme(color, dark=dark).loading
+            shown = QColor(*[int(float(n)) for n in bar[bar.index("(") + 1:-1].split(",")[:3]])
+            assert contrast(shown, QColor(page)) >= 1.6, (color, dark, bar)
+    both = make_theme("#f43f5e", dark=True, colors=["#f43f5e", "#3b82f6"])
+    assert both.loading.startswith("qlineargradient") and both.loading.count("stop:") == 2
+    assert both.loading in stylesheet(both)

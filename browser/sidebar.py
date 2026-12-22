@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollAr
 from PyQt6 import sip
 
 from . import macos
+from .address_pill import AddressPill
 from .devmode import dev_label, is_dev_url
 from .models import PINNED, TODAY, Tab, display_host
 from .icons import is_symbol, space_icon
@@ -47,6 +48,13 @@ from .sidebar_sections import (DropGap, DropZone, FavoritesGrid, ListFade, RowRe
 
 ADDRESS_TITLE = "address_shows_title"  # (Settings → General → Top bar: the address as "site / page title")
 TOP_MARGIN = 9  # (the top row's room above it, until it lines up with the traffic lights)
+
+
+def _after_site(url: str) -> str:
+    """The rest of an address, after its site: "/owner/repo/pulls?q=1" ("" for a site's front page)."""
+    parts = QUrl.UrlFormattingOption
+    rest = QUrl(url).toString(parts.RemoveScheme | parts.RemoveAuthority)
+    return "" if rest == "/" else rest
 
 
 class Sidebar(QWidget):
@@ -108,7 +116,7 @@ class Sidebar(QWidget):
         self._row_gap = QSpacerItem(0, 6, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         layout.addItem(self._row_gap)
 
-        self.url_pill = QPushButton()
+        self.url_pill = AddressPill(self)
         self.url_pill.setObjectName("UrlPill")
         self.url_pill.setCursor(Qt.CursorShape.PointingHandCursor)
         self.url_pill.setIconSize(QSize(PILL_ICON, round(PILL_ICON + 2 * PILL_ICON_DROP)))
@@ -147,6 +155,17 @@ class Sidebar(QWidget):
         self.zoom_btn.hide()
         pill_layout.addWidget(self.zoom_btn)
         pill_layout.addWidget(self.shield_btn)
+        # The site's settings, in the top bar's plain address while it's pointed at (as Dia has it)
+        self.site_btn = QToolButton()
+        self.site_btn.setObjectName("ShieldButton")
+        self.site_btn.setIconSize(QSize(14, 14))
+        self.site_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.site_btn.setToolTip("Site Settings")
+        self.site_btn.setAccessibleName("Site Settings")
+        self.site_btn.clicked.connect(
+            lambda: browser.show_site_settings(self.site_btn.mapToGlobal(QPoint(0, self.site_btn.height()))))
+        self.site_btn.hide()
+        pill_layout.addWidget(self.site_btn)
         # The features' chips that go at the end, after the shield (extensions' puzzle piece…)
         for chip in self.feature_chips:
             if chip.property("pill_end"):
@@ -715,7 +734,7 @@ class Sidebar(QWidget):
                 self.url_pill.setIcon(pill_icon("ph.warning", color=QColor("#ef4444")))
             else:
                 self.url_pill.setIcon(pill_icon("ph.lock-simple" if secure else "ph.globe-simple",
-                                               color=_with_alpha(theme.text, 0.55)))
+                                               color=_with_alpha(theme.text, 0.55)), calm=secure)
             host = display_host(tab.url)
             title = (tab.title or "").strip()
             if host and title and self.browser.store.settings.get(ADDRESS_TITLE, False) and title != host:
@@ -764,7 +783,7 @@ class Sidebar(QWidget):
         self._pill_text = text
         self._pill_host = host
         self._pill_title = title
-        self.url_pill.setText(f"{text} / {title}" if title else text)
+        self.url_pill.set_shown(f"{text} / {title}" if title else text, len(text))
 
     def _fit_pill_text(self):
         # Long hosts are cut short with "…" instead of running under the shield and puzzle buttons
@@ -775,10 +794,10 @@ class Sidebar(QWidget):
             # inside it, where the layout has put them (estimates cut addresses that fitted)
             pill = self.url_pill
             pill.layout().activate()
-            buttons = [b for b in (*self.feature_chips, self.dev_btn, self.zoom_btn, self.shield_btn)
+            buttons = [b for b in (*self.feature_chips, self.dev_btn, self.zoom_btn, self.shield_btn, self.site_btn)
                        if b.isVisibleTo(self) and b.parentWidget() is pill]
             end = min((b.x() for b in buttons), default=pill.width() - PILL_PADDING)  # (a button's own padding's the gap)
-            return end - (PILL_PADDING + pill.iconSize().width() + 6)
+            return end - pill.text_left()
         if self.dev_btn.isVisibleTo(self):
             # A narrow sidebar: the address you're building says more than the chip's word, which shrinks to
             # a dot (or just the error count)
@@ -831,10 +850,17 @@ class Sidebar(QWidget):
         metrics = QFontMetrics(font)
         shown = metrics.elidedText(text, elide, max(room, 20))
         # (the title only after the whole of the site: "accounts.google.com.ev…" could be anyone's)
-        title, left = getattr(self, "_pill_title", ""), room - metrics.horizontalAdvance(text + " / ")
-        if host and title and shown == text and left > 30:
-            shown = f"{text} / {metrics.elidedText(title, Qt.TextElideMode.ElideRight, left)}"
-        self.url_pill.setText(shown)
+        after, between = getattr(self, "_pill_title", ""), " / "
+        tab = self.browser.current_tab
+        if host and self.url_pill.plain and self.url_pill.pointed and tab is not None:
+            after, between = _after_site(tab.url), ""  # (pointed at: the rest of the address instead)
+        left = room - metrics.horizontalAdvance(text + between)
+        ends = len(shown)
+        if host and after and shown == text and left > 30:
+            shown = f"{text}{between}{metrics.elidedText(after, Qt.TextElideMode.ElideRight, left)}"
+        elif not host and "/" in shown and tab is not None and is_dev_url(tab.url):
+            ends = shown.index("/") or ends
+        self.url_pill.set_shown(shown, ends)
 
     def paintEvent(self, event):
         """Out over the page, its own card: the Space's gradient, and a faint edge."""
@@ -947,6 +973,7 @@ class Sidebar(QWidget):
         host = QUrl(tab.url).host() if tab and tab.url else ""
         if not host or tab.url.startswith("pbext://"):  # extension pages aren't websites
             self.shield_btn.hide()
+            self.site_btn.hide()
             return
         color = _with_alpha(self.browser.theme.text, 0.55)
         if not blocker.enabled or blocker.is_allowed(host):
@@ -959,7 +986,11 @@ class Sidebar(QWidget):
             self.shield_btn.setText(str(count) if count else "")
             self.shield_btn.setToolTip(f"{count} ads and trackers blocked on {display_host(tab.url)} · click for Site "
                                        "Settings")
-        self.shield_btn.show()
+        self.site_btn.setIcon(qta.icon("ph.sliders-horizontal", color=color))
+        self.site_btn.setVisible(self.url_pill.plain and self.url_pill.pointed)
+        self.shield_btn.setToolButtonStyle(  # (no count: no room kept for one)
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon if self.shield_btn.text() else Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.shield_btn.setVisible(not self.url_pill.resting)  # (plain text, till it's pointed at)
         self._fit_pill_text()
 
     pointer_inside = False  # (the pointer's in the sidebar: the tab you're on shows its ×)

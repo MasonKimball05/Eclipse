@@ -23,7 +23,7 @@ from . import macos, screens, shortcuts, spelling
 from .command_bar import search_url, to_url
 from .content import RADIUS, Corner
 from .models import display_host
-from .theme import letter_icon, make_theme, quiet_scrollbars, rgba, stylesheet
+from .theme import LOADING_HEIGHT, letter_icon, make_theme, quiet_scrollbars, rgba, stylesheet
 
 MAC = sys.platform == "darwin"
 THEME = make_theme("#7c5cff", dark=True, colors=["#4b3a8c", "#191427"], intensity=0.55)
@@ -380,7 +380,7 @@ class PrivateWindow(QWidget):
         if value >= 100:
             self.progress.hide()
             return
-        self.progress.setGeometry(0, 0, max(int(self.card.width() * value / 100), 8), 2)
+        self.progress.setGeometry(0, 0, max(int(self.card.width() * value / 100), 8), LOADING_HEIGHT)
         self.progress.show()
         self.progress.raise_()
 

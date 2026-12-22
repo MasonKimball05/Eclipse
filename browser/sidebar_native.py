@@ -440,9 +440,9 @@ class NativeSidebarBody(QObject):
             self.sidebar.clear_marks()
             b.activate_tab(node)
         elif name == "middle" and isinstance(node, Tab):
-            b.close_tab(node)
+            b.ask_close_tab(node)
         elif name == "close" and isinstance(node, Tab):
-            b.close_tab(node)
+            b.ask_close_tab(node)
         elif name == "audio" and isinstance(node, Tab):
             b.toggle_mute(node)
         elif name == "home" and isinstance(node, Tab):
@@ -488,8 +488,10 @@ class NativeSidebarBody(QObject):
                 self.sidebar.point_at_space(space)
             if space is not None and space is not store.active_space:
                 b.switch_space(space, swiped=True)
+                b.emit("tap")
         elif name == "move" and node is not None:
             self._move(node, event)
+            b.emit("tap")
         elif name == "drag":
             # A row's being dragged: the page takes tabs too (drop one there to split), until the button's let go
             b.tab_preview.dismiss()

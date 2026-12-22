@@ -5,10 +5,10 @@
 import time
 
 from PyQt6.QtCore import QStandardPaths
-from PyQt6.QtWidgets import QApplication, QFileDialog
+from PyQt6.QtWidgets import QFileDialog
 from pathlib import Path
 
-from . import backup, brand, prompts
+from . import backup, brand, prompts, quitting
 from .timefmt import portable
 
 
@@ -65,4 +65,4 @@ class Backups:
         except (OSError, ValueError) as error:
             prompts.tell(self, "Can't Restore", str(error), warning=True)
             return
-        QApplication.instance().quit()
+        quitting.quit_now()

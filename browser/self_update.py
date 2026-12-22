@@ -25,7 +25,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QObject, QProcess, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
-from . import brand, crash, prompts, release_update, storage, verified
+from . import brand, crash, prompts, quitting, release_update, storage, verified
 from .features import Feature
 
 REPO = Path(__file__).resolve().parents[1]
@@ -419,10 +419,12 @@ class SelfUpdater(QObject):
             swap = release_update.swap_command(bundle, self._staged, os.getpid())
             self._staged = None  # (this is what puts it in, not install_on_quit as well)
             QProcess.startDetached(swap[0], swap[1:])
+            quitting.expected()
             QApplication.instance().quit()
             return
         relaunch = relaunch_after(os.getpid(), relaunch_command())
         QProcess.startDetached(relaunch[0], relaunch[1:])
+        quitting.expected()
         QApplication.instance().quit()
 
 

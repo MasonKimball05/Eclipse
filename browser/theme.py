@@ -15,6 +15,8 @@ from PyQt6.QtGui import (QBrush, QColor, QCursor, QFont, QGuiApplication, QIcon,
                          QPainterPath, QPixmap, QTransform)
 from PyQt6.QtWidgets import QComboBox, QLabel, QMenu, QStyledItemDelegate, QWidget
 
+LOADING_HEIGHT = 3  # a loading page's bar
+
 PALETTE = [
     ("Lavender", "#8b7cf6"),
     ("Ocean", "#3b82f6"),
@@ -86,6 +88,7 @@ class Theme:
     text: QColor
     dark: bool
     grain: bool = False
+    colors: tuple = ()  # the Space's own colors, as they were picked
 
     @property
     def top(self) -> QColor:
@@ -109,6 +112,25 @@ class Theme:
         """Text on an accent-colored background: white, unless the accent is too pale for white to read
         (a peach or butter Space), then near-black."""
         return QColor("white") if contrast(QColor("white"), self.accent) >= 2.6 else QColor("#1d1d22")
+
+    @property
+    def loading(self) -> str:
+        """A loading page's bar, for a stylesheet: the Space's colors, all of them, each kept from being so dark or so
+        pale that a thin line of it can't be seen over a page."""
+        low, high = (0.52, 0.72) if self.dark else (0.40, 0.58)
+        shown = []
+        for color in self.colors or (self.accent,):
+            hue, saturation, lightness, _ = color.getHslF()
+            lightness = min(max(lightness, low), high)
+            seen = QColor.fromHslF(max(hue, 0), saturation, lightness)
+            while not self.dark and contrast(seen, QColor("white")) < 1.8 and lightness > 0.2:
+                lightness -= 0.03  # (yellow: bright at any lightness)
+                seen = QColor.fromHslF(max(hue, 0), saturation, lightness)
+            shown.append(seen)
+        if len(shown) == 1:
+            return rgba(shown[0])
+        stops = ", ".join(f"stop:{i / (len(shown) - 1):.2f} {rgba(c)}" for i, c in enumerate(shown))
+        return f"qlineargradient(x1:0, y1:0, x2:1, y2:0, {stops})"
 
     @property
     def accent_text(self) -> QColor:
@@ -175,7 +197,7 @@ def make_theme(color: str, dark: bool | None = None, colors=None, intensity=0.5,
     while min(contrast(text, s) for s in stops) < 4.5 and amount < 1:
         amount = min(1.0, amount + 0.05)
         stops = stops_for(amount)
-    return Theme(colors[0], stops, text, dark, grain)
+    return Theme(colors[0], stops, text, dark, grain, tuple(colors))
 
 
 def theme_for_space(space) -> Theme:
@@ -750,7 +772,8 @@ def stylesheet(t: Theme) -> str:
         background: {tile}; color: {text}; border: none; border-radius: 10px;
         padding: 8px 10px; text-align: left; font-size: 13px; font-weight: 500;
     }}
-    QPushButton#UrlPill:hover {{ background: {hover}; }}
+    QPushButton#UrlPill[plain="true"] {{ background: transparent; }}
+    QPushButton#UrlPill:hover, QPushButton#UrlPill[plain="true"]:hover {{ background: {hover}; }}
 
     QFrame#TabRow {{ background: transparent; border-radius: 9px; }}
     QFrame#TabRow[selected="true"] {{ background: {selected}; }}
@@ -809,7 +832,7 @@ def stylesheet(t: Theme) -> str:
     /* Nothing open: no page, just the Space's colors (like Arc), a shade off so the sidebar stands apart */
     #ContentFrame[blank="true"] {{ background: {"rgba(0, 0, 0, 0.18)" if t.dark else "rgba(255, 255, 255, 0.42)"}; }}
     QLabel#PanelEmptyTitle {{ color: {panel_text}; font-size: 15px; font-weight: 600; }}
-    #ProgressBar {{ background: {rgba(t.accent)}; border-radius: 1px; }}
+    #ProgressBar {{ background: {t.loading}; border-radius: 1px; }}
     #ProgressShimmer {{ background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 rgba(255, 255, 255, 0),
                         stop: 0.5 rgba(255, 255, 255, 0.85), stop: 1 rgba(255, 255, 255, 0)); }}
 
@@ -851,6 +874,18 @@ def stylesheet(t: Theme) -> str:
         color: {panel_text};
     }}
     #PermissionPrompt QPushButton:hover {{ background: {rgba(t.accent, 0.12)}; }}
+    #PermissionPrompt QPushButton#PermissionPick {{
+        padding: 6px 10px; border: none; border-radius: 8px; text-align: left; font-weight: 500;
+        background: {rgba(t.panel_text, 0.07)};
+    }}
+    #PermissionPrompt QPushButton#PermissionPick:hover {{ background: {rgba(t.accent, 0.28)}; }}
+    #PermissionPrompt QPushButton#PermissionClose {{ padding: 0; border: none; border-radius: 6px; }}
+    #PermissionPrompt QPushButton#PermissionMore {{
+        padding: 2px 10px; border: none; border-radius: 6px; text-align: left; font-size: 11px; color: {panel_dim};
+    }}
+    #PermissionPrompt QPushButton#PermissionClose:hover, #PermissionPrompt QPushButton#PermissionMore:hover {{
+        background: {rgba(t.panel_text, 0.08)};
+    }}
     /* (a pale Space color would look like a disabled button: those get the system blue, as switches do) */
     QPushButton#PermissionAllow {{ background: {rgba(control)}; color: {rgba(on_control)}; border: none; border-radius: 9px; }}
     QPushButton#PermissionAllow:disabled {{ background: {rgba(control, 0.45)}; }}
@@ -946,6 +981,20 @@ def stylesheet(t: Theme) -> str:
         background: transparent; border: none; color: {panel_text}; font-size: 19px;
         padding: 18px 20px 18px 54px; selection-background-color: {rgba(t.accent, 0.45)}; selection-color: {panel_text};
     }}
+    #CommandInput[inplace="true"] {{ font-size: 13px; font-weight: 500; padding: 11px 14px 11px 38px; }}
+    QPushButton#CommandAdd, QPushButton#CommandMic {{
+        background: transparent; color: {panel_dim}; border: 1px solid {panel_line}; border-radius: 13px;
+        padding: 5px 12px; font-size: 12px;
+    }}
+    QPushButton#CommandMic {{ border: none; padding: 5px 7px; }}
+    QPushButton#CommandAdd:hover, QPushButton#CommandMic:hover {{
+        background: {rgba(t.panel_text, 0.08)}; color: {panel_text};
+    }}
+    QPushButton#CommandGo {{
+        background: {rgba(control)}; color: {rgba(on_control)}; border: none; border-radius: 13px;
+        padding: 6px 20px; font-size: 12px; font-weight: 600;
+    }}
+    QPushButton#CommandGo:hover {{ background: {rgba(control, 0.85)}; }}
     #SitePill {{
         background: {rgba(t.accent, 0.9)}; color: {rgba(t.on_accent)}; font-size: 14px; font-weight: 600;
         border-radius: 8px; padding: 3px 9px;

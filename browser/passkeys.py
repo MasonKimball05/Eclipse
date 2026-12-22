@@ -29,10 +29,11 @@ import secrets
 import sys
 from typing import NamedTuple
 
-from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWebEngineCore import QWebEngineScript, QWebEngineWebAuthUxRequest
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStyle,
+                             QStyleOptionButton, QStylePainter, QVBoxLayout, QWidget)
 
 import qtawesome as qta
 
@@ -336,6 +337,7 @@ def pin_problem(pin: str, confirm: str | None, minimum: int) -> str:
 
 class PageCard(QFrame):
     """A card at the top of a page, like a permission's: an icon, what it says, and buttons."""
+    WIDTH = 460
 
     def __init__(self, manager, view, host):
         super().__init__(host)
@@ -363,6 +365,7 @@ class PageCard(QFrame):
     def _text(self, html, detail=False):
         label = QLabel(html)
         label.setTextFormat(Qt.TextFormat.RichText)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)  # (a press on it drags the card)
         label.setWordWrap(True)
         if detail:
             label.setObjectName("PromptDetail")
@@ -386,14 +389,14 @@ class PageCard(QFrame):
         self.icon.setPixmap(qta.icon(name, color=self.manager.browser.theme.accent_text).pixmap(20, 20))
 
     def place(self):
-        width = min(460, self.host_widget.width() - 40)
-        self.setFixedWidth(max(width, 280))
+        width = min(self.WIDTH, self.host_widget.width() - 40)
+        self.setFixedWidth(max(width, min(self.WIDTH, 280)))
         height = self.layout().heightForWidth(self.width())
         if height > 0:
             self.setFixedHeight(height)
         else:
             self.adjustSize()
-        self.move((self.host_widget.width() - self.width()) // 2, 12)
+        self.move(self._spot())
         if self.view.isVisible() and not self.isVisible() and not getattr(self, "_shown_once", False):
             self._shown_once = True
             motion.fade(self, True, motion.NORMAL)
@@ -401,6 +404,58 @@ class PageCard(QFrame):
         else:
             self.setVisible(self.view.isVisible())
         self.raise_()
+
+    def _left(self) -> int:
+        return (self.host_widget.width() - self.width()) // 2
+
+    # Dragged by anything on it that isn't a button; a double-click puts it back. Where it's dragged to is kept as how
+    # far across and down the room it has, so it's still in the page when the window's another size
+    moved_to = None
+    _grabbed = None
+
+    def _room(self) -> tuple[int, int]:
+        return max(self.host_widget.width() - self.width(), 0), max(self.host_widget.height() - self.height(), 0)
+
+    def _spot(self) -> QPoint:
+        across, down = self._room()
+        if self.moved_to is None:
+            return QPoint(self._left(), 12)
+        return QPoint(round(across * self.moved_to[0]), round(down * self.moved_to[1]))
+
+    def _moved(self, to):
+        """Dragged somewhere (None: put back)."""
+        self.moved_to = to
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._grabbed = (event.globalPosition().toPoint(), self.pos(), False)
+        event.accept()  # (never the page's, under it)
+
+    def mouseMoveEvent(self, event):
+        if self._grabbed is None:
+            return
+        start, was, going = self._grabbed
+        by = event.globalPosition().toPoint() - start
+        if not going and by.manhattanLength() < QApplication.startDragDistance():
+            return
+        if not going:
+            self._grabbed = (start, was, True)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        across, down = self._room()
+        self.move(min(max(was.x() + by.x(), 0), across), min(max(was.y() + by.y(), 0), down))
+
+    def mouseReleaseEvent(self, event):
+        grabbed, self._grabbed = self._grabbed, None
+        if grabbed is not None and grabbed[2]:
+            self.unsetCursor()
+            across, down = self._room()
+            self._moved((self.x() / across if across else 0.0, self.y() / down if down else 0.0))
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        self._moved(None)
+        self.move(self._spot())
+        event.accept()
 
     def eventFilter(self, obj, event):
         # (getattr: the page area can still be resizing while this card is being taken down)
@@ -411,10 +466,113 @@ class PageCard(QFrame):
     def arm(self):
         """A moment before its main buttons can be clicked, so a page can't put it up under a click meant for
         the page."""
-        buttons = [b for b in self.findChildren(QPushButton) if b.objectName() == "PermissionAllow"]
+        buttons = [b for b in self.findChildren(QPushButton) if b.objectName() in ("PermissionAllow", "PermissionPick")]
         for button in buttons:
             button.setEnabled(False)
         QTimer.singleShot(ARM_MS, lambda: [b.setEnabled(True) for b in buttons if not _gone(b)])
+
+
+class _Pick(QPushButton):
+    """One of a PickCard's choices: a quiet row, its text cut short with "…" where it doesn't fit."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.setObjectName("PermissionPick")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(text)
+
+    def minimumSizeHint(self):
+        return QSize(40, super().minimumSizeHint().height())  # (never as wide as its text: the card's width holds)
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = self.fontMetrics().elidedText(option.text, Qt.TextElideMode.ElideRight, self.width() - 20)
+        QStylePainter(self).drawControl(QStyle.ControlElement.CE_PushButton, option)
+
+
+class PickCard(PageCard):
+    """Something of yours a page could be filled in with (an account, a card, an address). It's an offer, not a
+    question that needs an answer: small, in the page's top corner, the likeliest one there and the rest a click away."""
+    WIDTH = 290
+    SHOWN = 2  # (more than this: the first alone, then "3 more")
+    PLACE_SETTING = "offer_card_place"  # (where you dragged one to: the next comes up there)
+
+    def __init__(self, manager, view, host, icon, says, picks, frame=None, detail=""):
+        """picks: (what it says, what to do) for each, the likeliest first."""
+        super().__init__(manager, view, host)
+        self.frame = frame
+        self.icon.hide()  # (in a row with what it says instead: the choices go the card's whole width)
+        self.layout().setContentsMargins(10, 8, 10, 10)
+        self.layout().setSpacing(0)
+        self.body.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(7)
+        mark = QLabel()
+        mark.setPixmap(qta.icon(icon, color=manager.browser.theme.accent_text).pixmap(15, 15))
+        label = QLabel(says)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)  # (a press on it drags the card)
+        label.setWordWrap(True)
+        away = QPushButton()
+        away.setObjectName("PermissionClose")
+        away.setIcon(qta.icon("ph.x", color=manager.browser.theme.panel_text))
+        away.setIconSize(QSize(11, 11))
+        away.setFixedSize(20, 20)
+        away.setToolTip("Not now")
+        away.setAccessibleName("Not now")
+        away.clicked.connect(lambda: getattr(manager, "put_away", manager.close)(self))
+        head.addWidget(mark)
+        head.addWidget(label, 1)
+        head.addWidget(away)
+        self.body.addLayout(head)
+        if detail:
+            self._text(detail, detail=True)
+        rows = []
+        for text, action in picks:
+            button = _Pick(text)
+            button.clicked.connect(lambda _=False, do=action: do())
+            self.body.addWidget(button)
+            rows.append(button)
+        for grip in (mark, label):
+            grip.setCursor(Qt.CursorShape.OpenHandCursor)
+        away.setCursor(Qt.CursorShape.PointingHandCursor)
+        kept = manager.browser.store.settings.get(self.PLACE_SETTING)
+        if isinstance(kept, list) and len(kept) == 2 and all(isinstance(n, (int, float)) and 0 <= n <= 1 for n in kept):
+            self.moved_to = tuple(kept)
+        self.rest = rows[1:] if len(rows) > self.SHOWN else []
+        for button in self.rest:
+            button.hide()
+        self.more = None
+        if self.rest:
+            self.more = QPushButton(f"{len(self.rest)} more")
+            self.more.setObjectName("PermissionMore")
+            self.more.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.more.clicked.connect(self.show_rest)
+            self.body.addWidget(self.more)
+        self.arm()
+        self.place()
+
+    def show_rest(self):
+        top = self.y()
+        self.more.hide()
+        for button in self.rest:
+            button.show()
+        self.layout().invalidate()
+        self.place()
+        self.move(self.x(), min(top, self._room()[1]))  # (it grows downward, where it is, while there's room)
+
+    def _moved(self, to):
+        super()._moved(to)
+        store = self.manager.browser.store
+        if to is None:
+            store.settings.pop(self.PLACE_SETTING, None)
+        else:
+            store.settings[self.PLACE_SETTING] = [round(n, 4) for n in to]
+        store.schedule_save()
+
+    def _left(self) -> int:
+        return max(self.host_widget.width() - self.width() - 12, 0)
 
 
 class PasskeyCard(PageCard):

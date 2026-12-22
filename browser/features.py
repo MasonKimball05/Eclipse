@@ -21,6 +21,7 @@ FEATURE_MODULES = [
     "integrations_ui", "github_status", "live_folder_dialog", "boosts", "claude_feature", "page_chat",
     "handoff", "sync", "scripting", "spotlight", "power_saver", "memory_saver", "privacy_report", "space_rules", "focus", "recipes",
     "page_watch", "site_mute", "download_arc", "web_panel", "pdf_markup", "ext.ui", "top_bar", "space_name", "search_panel",
+    "advanced",
 ]
 CORE_ONLY = "ECLIPSE_CORE_ONLY"
 
@@ -128,8 +129,18 @@ class Feature:
     def tab_closed(self, tab):
         """A tab's going for good (closed, archived, deleted)."""
 
+    def hold_close(self, tab, sure):
+        """You're closing a tab (⌘W, its ×): True to hold it (sure() closes it after all)."""
+        return None
+
     def view_destroyed(self, tab):
         """A tab's page was let go (closed, or put to sleep)."""
+
+    def tap(self):
+        """Something came into place under your fingers (a tab dropped, another Space): a tap from the trackpad."""
+
+    def answered(self):
+        """Ask About This Page has its answer."""
 
     def audible_changed(self, tab):
         """A tab started or stopped playing sound."""

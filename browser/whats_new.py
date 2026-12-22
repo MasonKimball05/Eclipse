@@ -29,7 +29,7 @@ NOTES = """
 - **Updates that get through**: a download that stalls reconnects and carries on from where it stopped. It says how
   fast it's going, how long is left, and why it's slow or stopped, and you can pause or cancel it.
 - **Updates that wait for you**: *Install When I Quit* downloads an update while you browse and puts it in when you quit.
-  Settings → General can do that for every new version. (On a Mac.)
+  Settings → Advanced can do that for every new version. (On a Mac.)
 - **Fewer "ad blockers aren't allowed" messages on YouTube**: its checks for a blocker no longer find one.
 - **Ask about more than one page**: in Ask About This Page (⇧⌘A), *+ Add tabs or files* brings other tabs and files
   into the conversation, Word, Excel and PowerPoint files too. Type a follow-up while it's still answering and it's

@@ -103,7 +103,7 @@ def read_file(path) -> str:
     data = path.read_bytes()
     if b"\0" in data[:4096]:
         raise ValueError("it isn't a text file")
-    return data.decode("utf-8", errors="replace")
+    return data.decode("utf-8", errors="replace").replace("\r\n", "\n")  # (Windows's line ends)
 
 
 def saved_prompts(store) -> list[dict]:
@@ -828,6 +828,7 @@ class PageChat(QFrame):
             return  # (an earlier question's)
         row[1] = answer
         if done:
+            self.browser.emit("answered")
             self.request = None
             self._asking_tab = self._asking_row = None
             QTimer.singleShot(0, lambda: None if sip.isdeleted(self) else self._ask_next())  # (once this one's over)

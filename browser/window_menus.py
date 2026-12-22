@@ -199,7 +199,7 @@ class Menus:
                                                         ("little" if a.text() == "Little Window" else "tab"))
                                            for a in links.actions()])
         file.addSeparator()
-        add(file, "Close Tab", "Ctrl+W", self.close_tab)
+        add(file, "Close Tab", "Ctrl+W", self.ask_close_tab)
 
         edit = bar.addMenu("Edit")
         add(edit, "Copy URL", "Ctrl+Shift+C", self.copy_url)

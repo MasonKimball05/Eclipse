@@ -3980,6 +3980,9 @@ def test_a_space_slide_cut_short_still_switches_the_window_or_gives_way_to_a_cli
     def ready():
         assert wait_until(lambda: not any(c.isVisible() for c in window.findChildren(SpaceSlide)), 3)
         pictures = space_pictures(window)
+        assert wait_until(pictures._quiet, 3), (  # (it puts them off while anything's going on)
+            window.isVisible(), window.sidebar.isVisible(), QApplication.mouseButtons(), window.sidebar.marked,
+            window.tab_preview.isVisible())
         pictures.kept.clear()
         store.settings[space_slide.PREPARE] = True
         try:

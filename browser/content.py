@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton
 
 from . import macos, motion, shortcuts
 from .models import display_host
+from .theme import LOADING_HEIGHT
 
 RADIUS = 10
 ANSWER_MAX_HEIGHT = 340
@@ -255,6 +256,7 @@ class FindBar(QFrame):
 
 TOAST_ACTION_MS = 8000  # (a toast with a button, Undo say: time to read it and decide; held while you're on it)
 SLOW_LOAD_MS = 2500  # (a page still loading after this long gets the sweeping highlight)
+LOADING_INSET = 10  # the loading bar in the top bar's address: in from each end
 SWEEP_MS = 1300
 PREVIEW_IMAGE_BYTES = 3_000_000  # (a page's preview picture: anything bigger isn't one)
 PREVIEW_IMAGE_HEIGHT = 170
@@ -462,12 +464,17 @@ class ContentFrame(QFrame):
         self.empty = StartView(browser)  # (with no tab open: start_view.py)
         self.stack.addWidget(self.empty)
 
-        self.progress = QFrame(self)
+        # Where a page's loading shows: along the top of the page, or the foot of the address in the top bar, while
+        # that's on (_place_loading)
+        self.loading = QWidget(self)
+        self.loading.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.loading.hide()
+        self.progress = QFrame(self.loading)
         self.progress.setObjectName("ProgressBar")
         self.progress.hide()
         # A page still loading after a while: a highlight sweeps along the bar, so it's plainly still working
         # (Zen's idea), until it's done
-        self.shimmer = QFrame(self)
+        self.shimmer = QFrame(self.loading)
         self.shimmer.setObjectName("ProgressShimmer")
         self.shimmer.hide()
         self._slow = QTimer(self, singleShot=True, interval=SLOW_LOAD_MS, timeout=self._start_shimmer)
@@ -564,14 +571,31 @@ class ContentFrame(QFrame):
         self.split_view.forget(view)
         self.stack.removeWidget(view)
 
+    def _place_loading(self):
+        """In the top bar's address while there is one on screen; over the page otherwise."""
+        pill = self.browser.sidebar.url_pill
+        inside = getattr(self.browser, "top_bar_on", False) and pill.isVisible()
+        host = pill if inside else self
+        if self.loading.parentWidget() is not host:
+            self.loading.setParent(host)
+        if inside:  # (in from its rounded corners)
+            self.loading.setGeometry(LOADING_INSET, pill.height() - LOADING_HEIGHT,
+                                     max(pill.width() - 2 * LOADING_INSET, 1), LOADING_HEIGHT)
+        else:
+            self.loading.setGeometry(0, 0, self.width(), LOADING_HEIGHT)
+        self.loading.show()
+        self.loading.raise_()
+
     def set_progress(self, value):
         if value >= 100:
             self.progress.hide()
+            self.loading.hide()
             self._stop_shimmer()
             return
         if self.progress.isHidden():  # (a load just started)
             self._slow.start()
-        self.progress.setGeometry(0, 0, max(int(self.width() * value / 100), 8), 2)
+        self._place_loading()
+        self.progress.setGeometry(0, 0, max(int(self.loading.width() * value / 100), 8), LOADING_HEIGHT)
         self.progress.show()
         self.progress.raise_()
         if self.shimmer.isVisible():
@@ -580,11 +604,11 @@ class ContentFrame(QFrame):
     def _start_shimmer(self):
         if self.progress.isHidden() or motion.reduced():
             return
-        width = max(self.width() // 4, 60)
-        self.shimmer.setGeometry(-width, 0, width, 2)
+        width = max(self.loading.width() // 4, 60)
+        self.shimmer.setGeometry(-width, 0, width, LOADING_HEIGHT)
         self.shimmer.show()
         self.shimmer.raise_()
-        self._sweep = QVariantAnimation(self, startValue=-width, endValue=self.width(), duration=SWEEP_MS,
+        self._sweep = QVariantAnimation(self, startValue=-width, endValue=self.loading.width(), duration=SWEEP_MS,
                                         loopCount=-1)
         self._sweep.setEasingCurve(QEasingCurve.Type.InOutSine)
         self._sweep.valueChanged.connect(lambda x: self.shimmer.move(int(x), 0))
@@ -706,7 +730,7 @@ class ContentFrame(QFrame):
         self._raise_overlays()
 
     def _raise_overlays(self):
-        for widget in (self.progress, self.link_label, self.find_bar, self.preview_card, self.toast, *self.corners):
+        for widget in (self.loading, self.link_label, self.find_bar, self.preview_card, self.toast, *self.corners):
             widget.raise_()
 
     def veil(self, picture, view):

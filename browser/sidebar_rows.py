@@ -138,7 +138,7 @@ class DraggableTab:
             self.browser.sidebar.clear_marks()
             self.browser.activate_tab(self.tab)
         elif event.button() == Qt.MouseButton.MiddleButton:
-            self.browser.close_tab(self.tab)
+            self.browser.ask_close_tab(self.tab)
 
     def mouseMoveEvent(self, event):
         if self._press_pos is None or not (event.buttons() & Qt.MouseButton.LeftButton):
@@ -399,7 +399,7 @@ class TabRow(HoverFade, DraggableTab, QFrame):
         if pressed:
             self.update()
             if event.button() == Qt.MouseButton.LeftButton and self._part_at(event.position().toPoint()) == pressed:
-                {"close": lambda: self.browser.close_tab(self.tab),
+                {"close": lambda: self.browser.ask_close_tab(self.tab),
                  "audio": lambda: self.browser.toggle_mute(self.tab),
                  "home": lambda: self.browser.go_home(self.tab)}[pressed]()
             return

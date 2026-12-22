@@ -91,8 +91,11 @@ class SwipeArrow(QWidget):
         self.hide()
 
     def show_progress(self, back: bool, progress: float):
+        was = self.progress if self.isVisible() else 0.0
         self.back, self.progress = back, max(0.0, min(progress, 1.0))
         host = self.parentWidget()
+        if self.progress >= 1.0 > was and hasattr(self.window(), "emit"):  # (far enough: let go, and it goes)
+            self.window().emit("tap")
         travel = (ARROW + 30) * min(self.progress, 1.0)
         x = -ARROW - 12 + travel if back else host.width() - travel - 12
         self.move(int(x), (host.height() - self.height()) // 2)

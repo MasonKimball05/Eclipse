@@ -88,6 +88,9 @@ NOTES = """
 + Schedule a question to be asked about a page every day, with each answer sent to you.
 
 ## Passkeys
+~ The card offering your saved accounts is small, in the page's corner, and shows the one you used last first. Saved
+  cards and addresses are offered the same way. Drag it wherever you like, and the next one comes up there.
+! It no longer comes up for sign-up and newsletter boxes. Its × keeps it away in that tab until you click the field.
 + Sync your passkeys between your computers: with Sync on and a recovery PIN set, turn it on in Settings → Passwords &
   Passkeys on each one. They're locked with your PIN before they leave.
 + They work in sign-in forms embedded in a page, on a company's other domains, and with sites that lock your data with
@@ -102,8 +105,8 @@ NOTES = """
   file.
 
 ## Updates
-+ *Install When I Quit* downloads an update while you browse, and installs it when you quit. Settings → General can do
-  that for every new version. (On a Mac.)
++ *Install When I Quit* downloads an update while you browse, and installs it when you quit. Settings → Advanced can
+  do that for every new version. (On a Mac.)
 + Pause or cancel an update's download, and see its speed, how long is left, and why it's slow or stopped.
 + These release notes, by the part of Eclipse each is about.
 ! A download that stalls reconnects and carries on from where it stopped.
@@ -116,6 +119,14 @@ NOTES = """
 + A bar across the top, as Dia has: the window's buttons and the address in one row, with an Add button, the page's
   title after its site, and every extension's icon. Each is off until you turn it on in Settings → General.
 ~ Switches and menus in Settings sit in the middle of their rows.
++ Settings → Advanced: ask before quitting or closing the last tab, archive Today's tabs when you quit, choose whether a
+  typed question goes to Claude or a search, a sound when an answer is ready, and your tabs as a bookmarks file.
++ A light tap from the trackpad as a tab drops into place, you reach another Space, or a swipe has gone far enough to go
+  back. Settings → Advanced turns it off.
+~ The top bar's address is plain text, and becomes a box with the whole address when you point at it, with a button for
+  Site Settings.
+~ Click the top bar's address and it opens right there, with Go, the microphone and *Add tabs or files* under it.
+~ A page's loading bar is in your Space's colors. With the top bar on, it runs along the address.
 ! Your Space's colors fade smoothly. Dark ones showed faint diagonal lines where one shade met the next.
 ! Rows in Settings no longer show through the page's title as you scroll.
 """

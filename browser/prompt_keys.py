@@ -44,7 +44,7 @@ def focus_card(window) -> bool:
     buttons = [b for b in card.findChildren(QPushButton) if b.isVisible() and b.isEnabled()]
     if not buttons:
         return False
-    main = next((b for b in buttons if b.objectName() == "PermissionAllow"), None)
+    main = next((b for b in buttons if b.objectName() in ("PermissionAllow", "PermissionPick")), None)
     keys = getattr(card, "_prompt_keys", None)
     if keys is None:
         keys = card._prompt_keys = _CardKeys(card, window)

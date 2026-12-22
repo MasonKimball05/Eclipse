@@ -111,6 +111,39 @@ def is_ours(bundle_id) -> bool:
     return (bundle_id or "").lower() in (APP_BUNDLE_ID, DEV_BUNDLE_ID)
 
 
+def haptic():
+    """A light tap from the trackpad, where it can (NSHapticFeedbackManager: an alignment, now)."""
+    if not _cocoa():
+        return
+    performer = _send(_objc.objc_getClass(b"NSHapticFeedbackManager"), "defaultPerformer")
+    if performer:
+        _send(performer, "performFeedbackPattern:performanceTime:", 1, 1, restype=None,
+              argtypes=(ctypes.c_long, ctypes.c_ulong))
+
+
+def play_sound(name: str):
+    """One of macOS's own alert sounds, by its name ("Pop")."""
+    if not _cocoa():
+        return
+    text = _send(_objc.objc_getClass(b"NSString"), "stringWithUTF8String:", name.encode(), argtypes=(ctypes.c_char_p,))
+    sound = _send(_objc.objc_getClass(b"NSSound"), "soundNamed:", text, argtypes=(ctypes.c_void_p,))
+    if sound:
+        _send(sound, "play", restype=ctypes.c_bool)
+
+
+def system_is_quitting() -> bool:
+    """While being asked to quit: whether it's macOS shutting down, restarting or logging out (its quit event says
+    why; ⌘Q's and the Dock's don't)."""
+    if not _cocoa():
+        return False
+    manager = _send(_objc.objc_getClass(b"NSAppleEventManager"), "sharedAppleEventManager")
+    event = _send(manager, "currentAppleEvent") if manager else None
+    if not event:
+        return False
+    return bool(_send(event, "attributeDescriptorForKeyword:", int.from_bytes(b"why?", "big"),
+                      argtypes=(ctypes.c_uint32,)))
+
+
 def start_dictation() -> bool:
     """macOS's Dictation, into the text box that has the focus (as Edit → Start Dictation, or pressing 🎤 twice). False
     off macOS, or where nothing took it."""

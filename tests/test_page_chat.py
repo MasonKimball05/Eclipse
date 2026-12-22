@@ -50,7 +50,7 @@ def test_a_file_is_read_as_text_and_a_binary_one_is_refused(tmp_path):
     import pytest
     from browser.page_chat import read_file
     notes = tmp_path / "notes.md"
-    notes.write_text("# Plan\nShip it.")
+    notes.write_bytes(b"# Plan\r\nShip it.")  # (as Windows ends its lines)
     assert read_file(notes) == "# Plan\nShip it."
     binary = tmp_path / "picture.png"
     binary.write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0")

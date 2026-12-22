@@ -17,7 +17,7 @@ from .content import RADIUS, Corner
 from .models import display_host
 from .webview import open_in
 from .sidebar import IconButton, _with_alpha
-from .theme import ThemedBackground, letter_icon, stylesheet
+from .theme import LOADING_HEIGHT, ThemedBackground, letter_icon, stylesheet
 
 MAC = sys.platform == "darwin"
 
@@ -244,7 +244,7 @@ class LittleWindow(QWidget):
             self.progress.hide()
             self._update_header()
             return
-        self.progress.setGeometry(0, 0, max(int(self.card.width() * value / 100), 8), 2)
+        self.progress.setGeometry(0, 0, max(int(self.card.width() * value / 100), 8), LOADING_HEIGHT)
         self.progress.show()
         self.progress.raise_()
 

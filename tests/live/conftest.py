@@ -102,6 +102,20 @@ def no_slot_errors():
         pytest.fail("An error in a Qt callback during this test: " + "; ".join(_slot_errors))
 
 
+@pytest.fixture(autouse=True)
+def no_button_left_down(qapp):
+    """QTest's double-click can leave Qt believing the mouse button's still held, for every test after it (what waits
+    for a quiet window then waits for good): let go of."""
+    yield
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication, QWidget
+    if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+        spare = QWidget()
+        QTest.mouseRelease(spare, Qt.MouseButton.LeftButton)
+        spare.deleteLater()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def in_the_background(qapp):
     from PyQt6.QtCore import QEvent, QObject, QTimer

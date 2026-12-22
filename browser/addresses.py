@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import QPushButton
 
 from . import prompts, storage
 from .features import Feature
-from .passkeys import PageCard, _escape, _gone
+from .passkeys import PickCard, _escape, _gone
 from .webview import ADDRESS_CALL
 
 SCRIPT_NAME = "eclipse-addresses"
@@ -202,22 +202,14 @@ def _fillable(url) -> bool:
     return url.scheme() == "https" or (url.scheme() == "http" and (host == "localhost" or host.endswith(".localhost")))
 
 
-class AddressCard(PageCard):
+class AddressCard(PickCard):
     """A form asking for your details: your saved addresses, to fill it with one."""
 
     def __init__(self, manager, view, host, addresses):
-        super().__init__(manager, view, host)
         site = view.url().host().removeprefix("www.")
-        self._set_icon("ph.address-book")
-        self._text(f"Fill in your details on <b>{_escape(site)}</b>?")
-        for address in addresses[:5]:
-            button = QPushButton(summary(address))
-            button.setObjectName("PermissionAllow")
-            button.clicked.connect(lambda _=False, chosen=address: manager.fill(self, chosen))
-            self.body.addWidget(button)
-        self._buttons(("Not Now", lambda: manager.close(self), False))
-        self.arm()
-        self.place()
+        super().__init__(manager, view, host, "ph.address-book", f"Your details for <b>{_escape(site)}</b>",
+                         [(summary(address), lambda chosen=address: manager.fill(self, chosen))
+                          for address in addresses[:8]])
 
 
 class Addresses(QObject):
