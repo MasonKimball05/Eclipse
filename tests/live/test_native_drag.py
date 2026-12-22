@@ -306,15 +306,60 @@ def test_the_last_pinned_tab_dragged_just_below_itself_leaves_pinned(window, mon
     body.page.update({"dragging": pinned[2].id})
     x = last[0] + last[2] / 2
     size = body.container.size()
-    # Over itself: nowhere to put it
+    # Over itself: it'd stay where it is, and its own row says so
     over = _ask(body, {"hover_only": True, "x": x, "y": last[1] + last[3] * 0.7, "width": size.width(),
                        "height": size.height()})
-    assert over["over"] is False
+    assert over["over"] is True
+    room = _ask(body, {"room": True})
+    assert room["y"] == -1 and room["home"] == f"row {space.id} {pinned[2].id}"
     # A few points below itself (the divider): out of Pinned, first in Today
     result = _drag(body, pinned[2].id, (x, last[1] + last[3] / 2), (x, last[1] + last[3] + 4))
     assert result["performed"] is True, result
     assert wait_until(lambda: space.today == [pinned[2]] and space.pinned == pinned[:2], 2), \
         ([t.title for t in space.pinned], [t.title for t in space.today])
+
+
+def test_where_it_already_is_a_tabs_own_row_lights_up(window, monkeypatch):
+    """Held just above or below where it already was, a tab had room made for it there, as if it would move."""
+    from browser.models import Folder, Tab
+    store = window.store
+    space = store.active_space
+    tabs = [Tab(f"about:blank#{n}", f"Tab {n}") for n in range(4)]
+    inside = [Tab(f"about:blank#in{n}", f"Inside {n}") for n in range(2)]
+    space.pinned, space.today = [Folder("F", inside, expanded=True)], list(tabs)
+    store._changed()
+    body = _native(window, monkeypatch)
+    wait_until(lambda: False, 1.0)
+    s = _ask(body, {"spots": True})["spots"]
+    size = body.container.size()
+    row = lambda tab: f"row {space.id} {tab.id}"  # noqa: E731
+
+    def hover(tab, key, at):
+        body.page.update({"dragging": tab.id})
+        x, y, w, h = s[key]
+        _ask(body, {"hover_only": True, "x": x + w / 2, "y": y + h * at, "width": size.width(),
+                    "height": size.height()})
+        shown = _ask(body, {"room": True})
+        _ask(body, {"hover_only": True, "x": -50, "y": -50, "width": size.width(), "height": size.height()})
+        return shown["home"] if shown["y"] == -1 else shown["y"]
+    # The one in the middle: the bottom of the row above, itself, the top of the row below
+    for key, at in ((row(tabs[0]), 0.8), (row(tabs[1]), 0.2), (row(tabs[1]), 0.8), (row(tabs[2]), 0.2)):
+        assert hover(tabs[1], key, at) == row(tabs[1]), (key, at)
+    # Further off, room's made as ever
+    assert abs(hover(tabs[1], row(tabs[0]), 0.2) - s[row(tabs[0])][1]) < 1
+    assert abs(hover(tabs[1], row(tabs[2]), 0.8) - s[row(tabs[3])][1]) < 1
+    # The first in Today over New Tab, the last over the empty end of it; and one in a folder, beside the other there
+    assert hover(tabs[0], f"at {space.id} new tab", 0.5) == row(tabs[0])
+    assert hover(tabs[3], f"at {space.id} end", 0.5) == row(tabs[3])
+    assert hover(inside[1], row(inside[0]), 0.8) == row(inside[1])
+    assert isinstance(hover(inside[1], f"at {space.id} new tab", 0.5), (int, float))
+    # Let go there, it's taken, and nothing moves
+    moved = []
+    monkeypatch.setattr(window, "move_tab", lambda *a, **k: moved.append(a))
+    x, y, w, h = s[row(tabs[2])]
+    result = _drag(body, tabs[1].id, (x + w / 2, s[row(tabs[1])][1] + h / 2), (x + w / 2, y + h * 0.2))
+    assert result["performed"] is True and not moved
+    assert _ask(body, {"room": True})["home"] == ""  # (and it's dark again)
 
 
 def test_past_an_open_folder_and_beside_a_live_one(window, monkeypatch):

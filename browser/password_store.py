@@ -22,6 +22,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -35,17 +36,48 @@ from .passkey_store import PUBLIC_SUFFIXES
 
 KEY_ACCOUNT = "passwords-key"
 SEAL, KEY_SEAL = b"eclipse-passwords-v1", b"eclipse-passwords-key"
-_SUPPORT = Path.home() / "Library" / "Application Support"
-# Browsers built on Chromium keep passwords the same way on a Mac: a "Login Data" database in each profile,
-# encrypted with a key in the Keychain under "<name> Safe Storage". (name → its profiles folder, that key)
-CHROMIUM_BROWSERS = {
-    "Arc": (_SUPPORT / "Arc" / "User Data", "Arc Safe Storage"),
-    "Chrome": (_SUPPORT / "Google" / "Chrome", "Chrome Safe Storage"),
-    "Brave": (_SUPPORT / "BraveSoftware" / "Brave-Browser", "Brave Safe Storage"),
-    "Edge": (_SUPPORT / "Microsoft Edge", "Microsoft Edge Safe Storage"),
-    "Vivaldi": (_SUPPORT / "Vivaldi", "Vivaldi Safe Storage"),
-    "Chromium": (_SUPPORT / "Chromium", "Chromium Safe Storage"),
-}
+WINDOWS = sys.platform == "win32"
+
+
+def data_folders(windows=WINDOWS, env=os.environ, home=None) -> dict[str, tuple[Path, str]]:
+    """Browsers built on Chromium: name → (its profiles' folder, its passwords' key).
+
+    On a Mac they all keep passwords the same way: a "Login Data" database in each profile, encrypted with a key in the
+    Keychain under "<name> Safe Storage". On Windows there's no key to ask for ("")."""
+    home = home or Path.home()
+    if windows:
+        local = Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        roaming = Path(env.get("APPDATA") or home / "AppData" / "Roaming")
+        return {name: (folder, "") for name, folder in {
+            "Chrome": local / "Google" / "Chrome" / "User Data",
+            "Brave": local / "BraveSoftware" / "Brave-Browser" / "User Data",
+            "Edge": local / "Microsoft" / "Edge" / "User Data",
+            "Vivaldi": local / "Vivaldi" / "User Data",
+            "Chromium": local / "Chromium" / "User Data",
+            "Opera": roaming / "Opera Software" / "Opera Stable",
+            "Opera GX": roaming / "Opera Software" / "Opera GX Stable",
+            "Comet": local / "Perplexity" / "Comet" / "User Data"}.items()}
+    support = home / "Library" / "Application Support"
+    return {
+        "Arc": (support / "Arc" / "User Data", "Arc Safe Storage"),
+        "Chrome": (support / "Google" / "Chrome", "Chrome Safe Storage"),
+        "Brave": (support / "BraveSoftware" / "Brave-Browser", "Brave Safe Storage"),
+        "Edge": (support / "Microsoft Edge", "Microsoft Edge Safe Storage"),
+        "Vivaldi": (support / "Vivaldi", "Vivaldi Safe Storage"),
+        "Chromium": (support / "Chromium", "Chromium Safe Storage"),
+        "Dia": (support / "Dia" / "User Data", "Dia Safe Storage"),
+        "Opera": (support / "com.operasoftware.Opera", "Opera Safe Storage"),
+        "Opera GX": (support / "com.operasoftware.OperaGX", "Opera Safe Storage"),
+        "Comet": (support / "Comet", "Comet Safe Storage"),
+    }
+
+
+CHROMIUM_BROWSERS = data_folders()
+
+
+def profile_folders(folder: Path) -> list[Path]:
+    """A Chromium browser's profiles: the folders in its own, and that one itself (Opera's first profile is)."""
+    return [folder, *sorted(p for p in folder.iterdir() if p.is_dir())]
 
 
 class Locked(Exception):
@@ -482,11 +514,12 @@ def import_rows(rows: list[dict], source: str) -> tuple[int, int, int]:
 
 
 def browsers_installed() -> list[str]:
-    """The browsers here with saved passwords to import (in CHROMIUM_BROWSERS' order)."""
+    """The browsers here with saved passwords to import (in CHROMIUM_BROWSERS' order). None on Windows, where they lock
+    them so only they can read them: they come from the file each can export."""
     found = []
-    for name, (folder, _service) in CHROMIUM_BROWSERS.items():
+    for name, (folder, service) in CHROMIUM_BROWSERS.items():
         try:
-            if any((p / "Login Data").exists() for p in folder.iterdir()):
+            if service and any((p / "Login Data").exists() for p in profile_folders(folder)):
                 found.append(name)
         except OSError:
             pass
@@ -524,7 +557,7 @@ def read_browser(name: str, secret: bytes, folder: Path | None = None) -> list[d
     folder = folder or CHROMIUM_BROWSERS[name][0]
     rows, seen = [], set()
     with tempfile.TemporaryDirectory() as scratch:
-        for profile in sorted(p for p in folder.iterdir() if p.is_dir()):
+        for profile in profile_folders(folder):
             for name in ("Login Data", "Login Data For Account"):
                 if not (profile / name).exists():
                     continue

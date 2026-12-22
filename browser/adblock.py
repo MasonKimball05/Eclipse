@@ -10,6 +10,9 @@
 #      schedules its ads is taken out (as uBlock Origin does), so none are planned; the ad
 #      slots in the feed, banners and overlays are hidden; and should an ad play anyway, a
 #      small script skips it (mutes it, jumps to its end or plays it at 16×, clicks Skip).
+#      Kept out of YouTube's sight: its checks for a blocker (bait requests, native-looking
+#      functions) find nothing, and its "ad blockers aren't allowed" message is taken out
+#      of what it sends, or put away should it show.
 #
 # Block lists are downloaded in the background and refreshed weekly; a short built-in
 # list covers the biggest ad networks until the first download finishes.
@@ -57,7 +60,25 @@ COSMETIC_CSS = (
 YOUTUBE_SKIPPER = """
 // (four times a second, one look for a player showing an ad: ten, in every YouTube tab all day, was more than it
 // needed, and an ad's still gone within a quarter of a second)
+let putAway = [], from = '';
+const hide = (el) => { el.style.setProperty('display', 'none', 'important'); putAway.push(el); };
 setInterval(() => {
+  // (YouTube's "ad blockers violate YouTube's Terms" message, should one get past the pruner: put away, and the
+  // video it paused carries on. Once for each video: it uses the same message, and the same shade behind it, again,
+  // and that shade is its other dialogs' too, so it's let go of once the message has gone)
+  const notice = document.querySelector('ytd-enforcement-message-view-model');
+  if (!notice && putAway.length) {
+    putAway.forEach(el => el.style.removeProperty('display'));
+    putAway = []; from = '';
+  }
+  if (notice && from !== location.href) {
+    from = location.href;
+    const dialog = notice.closest('tp-yt-paper-dialog');
+    if (dialog) hide(dialog);
+    document.querySelectorAll('tp-yt-iron-overlay-backdrop').forEach(hide);
+    const paused = document.querySelector('#movie_player video');
+    if (paused && paused.paused) paused.play().catch(() => {});
+  }
   const player = document.querySelector('.html5-video-player.ad-showing');
   if (!player) return;
   const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
@@ -76,34 +97,56 @@ YOUTUBE_CSS = (
     "ytd-promoted-video-renderer, ytd-display-ad-renderer, ytd-banner-promo-renderer, ytd-statement-banner-renderer, "
     "ytd-compact-promoted-video-renderer, ytd-player-legacy-desktop-watch-ads-renderer, #masthead-ad, #player-ads, "
     ".ytp-ad-overlay-container, .ytp-ad-image-overlay, ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer), "
-    "ytd-rich-section-renderer:has(ytd-statement-banner-renderer)"
+    "ytd-rich-section-renderer:has(ytd-statement-banner-renderer), ytd-enforcement-message-view-model, "
+    "tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)"
     " { display: none !important; }"
 )
 
 # In the page's own world, before YouTube's scripts: the details of a video (the page's first, and each one
-# fetched as you go to the next) lose the parts that plan its ads. Everything else in them is left alone.
+# fetched as you go to the next) lose the parts that plan its ads, and the "ad blockers aren't allowed" message
+# YouTube sends along with them when it thinks one is here. Everything else in them is left alone.
+# JSON.parse and Response.json are wrapped in Proxies, as uBlock Origin does: a wrapper of our own was a function
+# whose source anyone could read (Function.prototype.toString showed it, whatever its own toString said), which
+# is one of the ways YouTube tells a blocker is here; a Proxy of a native function reads as native.
 YOUTUBE_PRUNER = r"""
 (() => {
-  if (!/(^|\.)youtube\.com$/.test(location.hostname) || window.__eclipseNoAds) return;
-  Object.defineProperty(window, '__eclipseNoAds', {value: true});
+  if (!/(^|\.)youtube\.com$/.test(location.hostname)) return;
+  const done = Symbol.for('eclipse.noads');
+  if (JSON.parse[done]) return;
   const KEYS = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
-  const prune = data => {
-    if (data && typeof data === 'object') {
-      for (const key of KEYS) if (key in data) delete data[key];
-      if (data.playerResponse && typeof data.playerResponse === 'object') prune(data.playerResponse);
-    }
+  const prune = (data, depth) => {
+    if (!data || typeof data !== 'object' || depth > 3) return data;
+    if (Array.isArray(data)) { for (const item of data) prune(item, depth + 1); return data; }
+    for (const key of KEYS) if (key in data) delete data[key];
+    const messages = data.auxiliaryUi && data.auxiliaryUi.messageRenderers;
+    if (messages && typeof messages === 'object' && 'enforcementMessageViewModel' in messages)
+      delete messages.enforcementMessageViewModel;
+    if (data.playerResponse) prune(data.playerResponse, depth + 1);
     return data;
   };
-  const native = (fake, real) => { fake.toString = real.toString.bind(real); return fake; };
-  const parse = JSON.parse;
-  JSON.parse = native(function () { return prune(parse.apply(this, arguments)); }, parse);
-  const json = Response.prototype.json;
-  Response.prototype.json = native(function () { return json.apply(this, arguments).then(prune); }, json);
+  const wrap = (real, after) => new Proxy(real, {
+    apply: (target, self, args) => after(Reflect.apply(target, self, args)),
+    get: (target, key, receiver) => key === done || Reflect.get(target, key, receiver),
+  });
+  JSON.parse = wrap(JSON.parse, data => prune(data, 0));
+  Response.prototype.json = wrap(Response.prototype.json, promise => promise.then(data => prune(data, 0)));
   let initial;
   Object.defineProperty(window, 'ytInitialPlayerResponse', {configurable: true,
-    get: () => initial, set: value => { initial = prune(value); }});
+    get: () => initial, set: value => { initial = prune(value, 0); }});
 })();
 """
+
+# Requests YouTube makes to see whether a blocker is here: a script that only sets a variable, an id. Blocked (as
+# everything on doubleclick.net is, from the lists), they told it one was, and the "ad blockers violate YouTube's
+# Terms" message followed: let through from YouTube alone. They show no ad.
+YOUTUBE_BAIT = ("static.doubleclick.net/instream/ad_status.js", "googleads.g.doubleclick.net/pagead/id")
+
+
+def youtube_bait(url: QUrl, first_party_host: str) -> bool:
+    if _site(first_party_host) != "youtube.com":
+        return False
+    where = _ace(url.host()) + url.path()
+    return any(where.startswith(bait) for bait in YOUTUBE_BAIT)
 
 
 from .passkey_store import PUBLIC_SUFFIXES  # noqa: E402 (names anyone can have one under)
@@ -290,6 +333,8 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         if not self.enabled or info.resourceType() in _SKIPPED_TYPES:
             return
         first_party_host = info.firstPartyUrl().host()
+        if youtube_bait(info.requestUrl(), first_party_host):
+            return
         if should_block(info.requestUrl().host(), first_party_host, self.domains, self.allowed_sites):
             info.block(True)
             first_party = _site(first_party_host)

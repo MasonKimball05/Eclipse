@@ -1,60 +1,24 @@
 # The welcome, on a first launch: bring your things over from the browser you used before (bookmarks, history,
 # passwords; Arc's Spaces and tabs), make Eclipse your own (default browser, your Space's color), answer what macOS
 # asks before websites can use the camera and the like, and see how it's laid out: the sidebar, Spaces, the command
-# bar. Again any time: Help → Welcome Tour. Only the importing: ⌘T or File → Import from Another Browser…
+# bar. Again any time: Help → Welcome Tour. Only the importing (import_screen.py): Settings → General → Import…, ⌘T,
+# or File → Import from Another Browser…
 #
 # Nothing is brought over unless you tick it, and passwords only after macOS asks you about that browser's key.
 # Nothing is asked of macOS unless you click for it.
 
-import os
-import threading
-from pathlib import Path
-
 from PyQt6 import sip
-from PyQt6.QtCore import QFileInfo, QObject, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import (QApplication, QFileDialog, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                             QPushButton, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QToolButton, QVBoxLayout,
+                             QWidget)
 import qtawesome as qta
 
-from . import brand, browser_import, mac_permissions, macos, password_store, shortcuts, storage
-from .browser_import import SAFARI
+from . import brand, mac_permissions, macos, shortcuts, storage
 from .features import Feature
+from .import_screen import ImportScreen, sources
 from .motion import FadesIn
 from .theme import PALETTE, rgba, stylesheet
 from .welcome_scenes import Scene
-
-
-def _count(n, word):
-    return f"{n:,} {word}{'' if n == 1 else 's'}"
-
-
-class _Secret(QObject):
-    got = pyqtSignal(object)
-
-
-def sources(window) -> list[dict]:
-    """What could come over from this Mac: {name, what, passwords, kind, file}."""
-    with_passwords = set(password_store.browsers_installed())
-    found = []
-    arc = window.feature("arc_import")
-    if arc is not None:
-        from .arc_import import arc_installed
-        if arc_installed():
-            found.append({"name": "Arc", "what": "Spaces, tabs, Favorites and history", "kind": "arc",
-                          "passwords": "Arc" in with_passwords})
-    for name in browser_import.chromium_installed():
-        found.append({"name": name, "what": "Bookmarks and history", "kind": "chromium",
-                      "passwords": name in with_passwords})
-    if browser_import.safari_installed():
-        readable = os.access(SAFARI / "Bookmarks.plist", os.R_OK)
-        try:
-            readable = readable and bool((SAFARI / "Bookmarks.plist").read_bytes()[:1])
-        except OSError:
-            readable = False  # (macOS's Full Disk Access: Safari's own files aren't Eclipse's to read)
-        found.append({"name": "Safari", "kind": "safari" if readable else "safari-file", "passwords": False,
-                      "what": "Bookmarks and history" if readable else
-                      "Bookmarks, from the file Safari makes: File → Export → Bookmarks…"})
-    return found
 
 
 def keys_of(window, menu, name) -> str:
@@ -63,78 +27,41 @@ def keys_of(window, menu, name) -> str:
                  in shortcuts.menu_items(window.menuBar()) if (group, text) == (menu, name)), "")
 
 
-CARDS_HEIGHT = 290  # (the most the import page's browsers take before they scroll)
-# A Mac app's name, where it isn't the browser's
-APP_NAMES = {"Chrome": "Google Chrome", "Brave": "Brave Browser", "Edge": "Microsoft Edge"}
-
-
-def browser_icon(name, theme):
-    """A browser's own icon, from its app; a globe if the app isn't here (its files can outlive it)."""
-    for folder in (Path("/Applications"), Path.home() / "Applications", Path("/System/Cryptexes/App/System/Applications")):
-        app = folder / f"{APP_NAMES.get(name, name)}.app"
-        if app.exists():
-            return QFileIconProvider().icon(QFileInfo(str(app)))
-    return qta.icon("ph.globe", color=theme.accent_text)
-
-
-class Chip(QPushButton):
-    """Something to pick: filled in with a check while it is, an outline with a plus while it isn't."""
-
-    def __init__(self, text, theme):
-        super().__init__(text)
-        self.theme = theme
-        self.setCheckable(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setIconSize(QSize(13, 13))
-        self.setFixedHeight(27)
-        self.toggled.connect(lambda _: self._look())
-        self._look()
-
-    def _look(self):
-        theme, on = self.theme, self.isChecked()
-        self.setIcon(qta.icon("ph.check-bold" if on else "ph.plus", color=theme.accent_text if on else theme.panel_text))
-        fill = rgba(theme.accent, 0.24) if on else "transparent"
-        self.setStyleSheet(
-            f"QPushButton {{ background: {fill}; color: {rgba(theme.panel_text)}; border-radius: 13px; "
-            f"padding: 4px 12px 4px 9px; border: 1px solid {'transparent' if on else rgba(theme.panel_text, 0.22)}; }}"
-            f"QPushButton:hover, QPushButton:focus {{ border: 1px solid {rgba(theme.accent_text)}; }}")
-
-
 class Welcome(FadesIn, QWidget):
-    """tour=True: all of it (a first launch, Help → Welcome Tour). Else only the importing, and making it yours."""
+    """tour=True: all of it (a first launch, Help → Welcome Tour). Else only the importing."""
 
     def __init__(self, window, tour=False):
         super().__init__(None, Qt.WindowType.Window)
         self.window_ = window
-        self.setWindowTitle(f"Welcome to {brand.NAME}")
+        self.setWindowTitle(f"Welcome to {brand.NAME}" if tour else "Import from Another Browser")
         self.setProperty("panel", True)
         self.setStyleSheet(stylesheet(window.theme))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setFixedWidth(580 if tour else 540)
         self.tour = tour
         self.found = sources(window)
-        self.picks = []  # (source, its checkbox, its passwords' checkbox or None)
-        self.summary = []
-        self._queue = []
-        self._importing = False
+        self.importing = None  # (the import step: import_screen.py)
         self.permission_rows = {}  # kind: (its status, its button)
-        steps = ["import", "yours"]
+        steps = ["import"]
         if tour:
-            steps = ["hello", *steps, *(["permissions"] if mac_permissions.available() else []),
-                     "sidebar", "spaces", "command", "more"]
-        if not self.found:
-            steps.remove("import")
+            # (no browser here to come from: straight on)
+            self.found_one = any(source["kind"] != "file" for source in self.found)
+            steps = ["hello", *(steps if self.found_one else []), "yours",
+                     *(["permissions"] if mac_permissions.available() else []), "sidebar", "spaces", "command", "more"]
         self.steps = steps
         self.pages = QStackedWidget()
         self.scenes = []
-        self.result = self.space_label = None
+        self.space_label = None
         for step in steps:
             self.pages.addWidget(getattr(self, f"_{step}_page")())
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 20)
         layout.setSpacing(14)
         layout.addWidget(self.pages, 1)
-        layout.addLayout(self._footer(tour))
+        foot = QWidget()
+        foot.setFixedHeight(34)  # (as tall with no buttons, on the grid of browsers)
+        foot.setLayout(self._footer(tour))
+        layout.addWidget(foot)
         if tour:
             self.setMinimumHeight(540)  # (the same for each page, so the buttons stay where they are)
         # (macOS's answer is given in its own window, or in System Settings: looked at again while that page shows)
@@ -155,8 +82,9 @@ class Welcome(FadesIn, QWidget):
     def _footer(self, tour):
         row = QHBoxLayout()
         self.back = QPushButton("Back")
-        self.back.clicked.connect(lambda: self.pages.setCurrentIndex(self.pages.currentIndex() - 1))
+        self.back.clicked.connect(self._back)
         self.dots = []
+        row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.back)
         row.addStretch(1)
         if tour:
@@ -170,12 +98,21 @@ class Welcome(FadesIn, QWidget):
         self.skip.clicked.connect(self._next)
         self.go = QPushButton()
         self.go.setObjectName("PermissionAllow")
-        self.go.clicked.connect(lambda: self.bring_over() if self.step == "import" else self._next())
+        self.go.clicked.connect(self._go_on)
         for button in (self.skip, self.go):
             row.addWidget(button)
         for button in (self.back, self.skip, self.go):
             button.setMinimumHeight(32)
         return row
+
+    def _back(self):
+        if self.step == "import" and self.importing.stage != "pick":
+            self.importing.start_over()
+        else:
+            self.pages.setCurrentIndex(self.pages.currentIndex() - 1)
+
+    def _go_on(self):
+        self.importing.bring_over() if self.step == "import" and self.importing.stage == "choose" else self._next()
 
     def _next(self):
         if self.pages.currentIndex() + 1 < len(self.steps):
@@ -185,12 +122,20 @@ class Welcome(FadesIn, QWidget):
 
     def _stepped(self, *_):
         step, last = self.step, self.pages.currentIndex() == len(self.steps) - 1
-        self.back.setVisible(bool(self.dots))
-        self.back.setEnabled(self.pages.currentIndex() > 0)
-        self.skip.setVisible(step == "import")
-        self.go.setText(("Importing…" if self._importing else "Import") if step == "import" else "Get Started" if step == "hello" else
-                        "Start Browsing" if last else "Continue")
-        self.go.setEnabled(not (step == "import" and self._importing))
+        stage = self.importing.stage if step == "import" else None
+        self.back.setVisible(bool(self.dots) or stage == "choose")
+        self.back.setEnabled(stage != "going" and (self.pages.currentIndex() > 0 or stage == "choose"))
+        self.skip.setVisible(bool(self.dots) and stage in ("pick", "choose", "going"))
+        self.go.setVisible(stage != "pick")
+        self.go.setText({"choose": "Import", "going": "Importing…"}.get(stage) or
+                        ("Get Started" if step == "hello" else "Done" if last and not self.dots else
+                         "Start Browsing" if last else "Continue"))
+        self.go.setEnabled(stage != "going" and (stage != "choose" or self.importing.can_import))
+        if step == "yours":  # (the Space an import has made yours: the starter one may have made way)
+            space = self.window_.store.active_space
+            self.space_label.setText(f"Your Space's color ({space.name}):")
+            for swatch, (_name, color) in zip(self.swatches, PALETTE):
+                swatch.setChecked(color == space.color)
         self._color_dots()
         if step == "permissions":
             self._show_permissions()
@@ -207,7 +152,7 @@ class Welcome(FadesIn, QWidget):
                               f"{rgba(theme.accent_text) if here else rgba(theme.panel_text, 0.2)};")
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.go.isVisible():
             self.go.click()
         else:
             super().keyPressEvent(event)
@@ -233,202 +178,9 @@ class Welcome(FadesIn, QWidget):
         return title, about
 
     def _import_page(self):
-        page = QWidget()
-        v = QVBoxLayout(page)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(10)
-        for widget in self._heading("Bring your things over",
-                                    f"Pick what comes with you. {brand.NAME} only copies: your old browser stays as "
-                                    "it is. You can do this again any time from the File menu."):
-            v.addWidget(widget)
-        v.addSpacing(6)
-        cards = QWidget()
-        cards.setObjectName("BrowserCards")
-        cards.setStyleSheet("#BrowserCards { background: transparent; }")
-        column = QVBoxLayout(cards)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(10)
-        for source in self.found:
-            column.addWidget(self._browser_card(source))
-        column.addStretch(1)
-        # (with more browsers than fit, the list scrolls: the window squeezed them to fit the screen)
-        self.cards = QScrollArea()
-        self.cards.setFrameShape(QFrame.Shape.NoFrame)
-        self.cards.setStyleSheet("QScrollArea { background: transparent; }")
-        self.cards.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.cards.setWidgetResizable(True)
-        self.cards.setWidget(cards)
-        self.cards.viewport().setAutoFillBackground(False)
-        self.cards.setFixedHeight(min(cards.sizeHint().height(), CARDS_HEIGHT))
-        v.addWidget(self.cards)
-        notes = []
-        if any(passwords is not None for _source, _box, passwords in self.picks):
-            notes.append("For passwords, macOS asks about each browser's key: choose Allow.")
-        if any(source["kind"] == "safari-file" for source in self.found):
-            notes.append("Safari's passwords: in the Passwords app, File → Export All Passwords, then Settings → "
-                         "Passwords & Passkeys → Import.")
-        note = QLabel(shortcuts.for_here("\n".join(notes)))
-        note.setObjectName("Hint")
-        note.setWordWrap(True)
-        note.setVisible(bool(notes))
-        v.addSpacing(2)
-        v.addWidget(note)
-        v.addStretch(1)
-        return page
-
-    def _browser_card(self, source):
-        """A browser's card: its own icon, its name, and a chip to pick for each thing that could come over."""
-        name, from_file = source["name"], source["kind"] == "safari-file"
-        card = QFrame()
-        card.setObjectName("BrowserCard")
-        row = QHBoxLayout(card)
-        row.setContentsMargins(14, 11, 14, 12)
-        row.setSpacing(14)
-        picture = QLabel()
-        picture.setPixmap(browser_icon(name, self.window_.theme).pixmap(44, 44))
-        row.addWidget(picture)
-        column = QVBoxLayout()
-        column.setSpacing(7)
-        title = QLabel(name)
-        title.setStyleSheet("font-size: 14px; font-weight: 600;")
-        column.addWidget(title)
-        chips = QHBoxLayout()
-        chips.setSpacing(8)
-        box = Chip("Choose its exported bookmarks…" if from_file else
-                   "Spaces, tabs and history" if source["kind"] == "arc" else "Bookmarks and history",
-                   self.window_.theme)
-        box.setAccessibleName(f"{name}: {source['what']}")
-        chips.addWidget(box)
-        passwords = None
-        if source["passwords"]:
-            passwords = Chip("Passwords", self.window_.theme)
-            passwords.setAccessibleName(f"{name}'s saved passwords")
-            chips.addWidget(passwords)
-        chips.addStretch(1)
-        column.addLayout(chips)
-        if from_file:
-            box.setToolTip("In Safari: File → Export → Bookmarks…")
-            hint = QLabel("First, in Safari: File → Export → Bookmarks…")
-            hint.setObjectName("Hint")
-            column.addWidget(hint)
-            box.clicked.connect(lambda on: self._choose_file(source, box) if on else None)
-        row.addLayout(column, 1)
-        self.picks.append((source, box, passwords))
-
-        def picked(_=None):
-            theme = self.window_.theme
-            on = box.isChecked() or (passwords is not None and passwords.isChecked())
-            card.setStyleSheet(f"#BrowserCard {{ background: {rgba(theme.panel_text, 0.05)}; border-radius: 12px; "
-                               f"border: 1px solid {rgba(theme.accent_text, 0.55) if on else 'transparent'}; }}")
-        for chip in (box, passwords):
-            if chip is not None:
-                chip.toggled.connect(picked)
-                chip.setChecked(not from_file)
-        picked()
-        return card
-
-    def _choose_file(self, source, box):
-        path, _ = QFileDialog.getOpenFileName(self, "Safari's Bookmarks", os.path.expanduser("~/Downloads"),
-                                              "Exported bookmarks (*.html *.htm)")
-        if path:
-            source["file"] = path
-            box.setText(Path(path).name)
-        box.setChecked(bool(source.get("file")))
-
-    def bring_over(self):
-        """Everything ticked: bookmarks, history and Arc's setup straight away, then each browser's passwords in
-        turn (each asks macOS for that browser's key first)."""
-        if self._importing:
-            return
-        window = self.window_
-        self._importing, self.summary = True, []
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            for source, box, passwords in self.picks:
-                if box.isChecked():
-                    try:
-                        self._bring(source)
-                    except Exception as error:  # (Arc's import, say: the rest still come)
-                        self.summary.append(f"{source['name']}: couldn't be brought over ({error})")
-                if passwords is not None and passwords.isChecked():
-                    self._queue.append(source["name"])
-        finally:
-            QApplication.restoreOverrideCursor()
-        window.apply_theme()
-        window._restore_space_tab()
-        self._stepped()
-        self._next_passwords()
-
-    def _bring(self, source):
-        window = self.window_
-        try:
-            if source["kind"] == "arc":
-                from .arc_import import read_arc
-                arc = read_arc()
-                window.feature("arc_import").bring_in(arc)
-                self.summary.append(f"Arc: {_count(len(arc.spaces), 'Space')} and {_count(arc.tab_count, 'tab')}")
-                return
-            if source["kind"] == "chromium":
-                found = browser_import.read_chromium(source["name"])
-            elif source["kind"] == "safari":
-                found = browser_import.read_safari()
-            elif source.get("file"):
-                found = browser_import.read_bookmarks_file(Path(source["file"]))
-            else:
-                return  # (Safari, without its file chosen)
-        except Exception as error:  # (a damaged file must not stop the rest coming over)
-            self.summary.append(f"{source['name']}: couldn't be read ({error})")
-            return
-        before = list(window.store.all_tabs())
-        browser_import.apply(window.store, found)
-        remaining = set(map(id, window.store.all_tabs()))
-        for tab in before:  # (bookmarks imported again: the old ones' pages go)
-            if id(tab) not in remaining:
-                window._remove_view(tab)
-        if window.current_tab is not None and id(window.current_tab) not in remaining:
-            window.current_tab = None
-        parts = [_count(found.bookmark_count, "bookmark") if found.bookmark_count else "",
-                 _count(len(found.history), "page") + " of history" if found.history else ""]
-        self.summary.append(f"{source['name']}: " + (" and ".join(p for p in parts if p) or "nothing to bring"))
-
-    def _next_passwords(self):
-        if not self._queue:
-            self._finished()
-            return
-        name = self._queue.pop(0)
-        # (not the window's: closed while macOS asked for the browser's key, it went with the window, and the answer,
-        # Allow, came to nothing: no passwords brought over, the browsers after it skipped, and nothing said)
-        secret = self._secret = _Secret(QApplication.instance())
-        secret.got.connect(lambda key, n=name: self._passwords(n, key))
-        threading.Thread(target=lambda: secret.got.emit(password_store.browser_secret(name)), daemon=True).start()
-
-    def _passwords(self, name, key):
-        try:
-            if key is None:
-                self.summary.append(f"{name}'s passwords: not brought over (macOS wasn't allowed to share its key)")
-            else:
-                added, changed, _same = password_store.import_rows(password_store.read_browser(name, key), name)
-                self.summary.append(f"{name}'s passwords: {added + changed} saved")
-        except Exception as error:  # (locked, a damaged database: say so, and go on to the next)
-            self.summary.append(f"{name}'s passwords: couldn't be brought over ({error or 'locked'})")
-        finally:
-            self._secret.deleteLater()
-            self._next_passwords()
-
-    def _finished(self):
-        if sip.isdeleted(self):
-            return  # (closed meanwhile: what came over came, with no window to say so)
-        self._importing = False
-        # (the Space an import has made yours: the starter one it was built for may have made way)
-        space = self.window_.store.active_space
-        self.space_label.setText(f"Your Space's color ({space.name}):")
-        for swatch, (_name, color) in zip(self.swatches, PALETTE):
-            swatch.setChecked(color == space.color)
-        self.result.setText("Brought over: " + "; ".join(self.summary) + "." if self.summary else "")
-        self.result.setVisible(bool(self.summary))
-        if self.step == "import":  # (skipped ahead while macOS asked for a browser's key: left where you are)
-            self.go_to("yours")
-        self._stepped()
+        self.importing = ImportScreen(self.window_, self.found)
+        self.importing.changed.connect(self._stepped)
+        return self.importing
 
     # --- Make it yours ------------------------------------------------------------------------------------
 
@@ -445,11 +197,6 @@ class Welcome(FadesIn, QWidget):
             v.addSpacing(6)
         for widget in self._heading("Make it yours", "Two quick things. Both are in Settings later, too."):
             v.addWidget(widget)
-        self.result = QLabel()
-        self.result.setObjectName("Hint")
-        self.result.setWordWrap(True)
-        self.result.hide()
-        v.addWidget(self.result)
         v.addSpacing(8)
         default = QHBoxLayout()
         already = macos.is_ours(macos.default_browser())
@@ -594,7 +341,7 @@ class Welcome(FadesIn, QWidget):
         return self._scene_page(
             "hello", f"{brand.NAME}'s icon", f"Welcome to {brand.NAME}",
             "A calmer browser: your tabs down the side, the page with the window to itself.",
-            [("ph.arrow-square-in", "Bring over what you had", "") if self.found else
+            [("ph.arrow-square-in", "Bring over what you had", "") if self.found_one else
              ("ph.palette", "Make it yours", ""),
              ("ph.compass", "See how it's laid out", ""),
              ("ph.lock-simple", f"No account to make, and {brand.NAME} doesn't track you", "")])

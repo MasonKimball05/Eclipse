@@ -143,3 +143,54 @@ def test_a_passkeys_list_that_cant_be_read_is_left_alone_not_started_over(keycha
     assert path.read_text() == '{"version": 1, "passkeys": ['  # (still there, as it was)
     assert recovery.set_pin("another pin 2")  # (and the copy keeps both keys)
     assert set(ps._open_vault(recovery.key())) == {first["id"], second["id"]}
+
+
+# --- Frames, related domains and PRF ------------------------------------------------------------------------
+
+def test_what_a_frame_in_another_sites_page_gets_says_so():
+    said = ps.client_data("get", "eA", "https://login.example.com", "https://shop.example")
+    assert said == (b'{"type":"webauthn.get","challenge":"eA","origin":"https://login.example.com",'
+                    b'"crossOrigin":true,"topOrigin":"https://shop.example"}')
+    assert b'"crossOrigin":false}' in ps.client_data("get", "eA", "https://example.com")
+    assert ps.origin_of(QUrl("https://b\u00fccher.example:443/x")) == "https://xn--bcher-kva.example"
+
+
+def test_a_passkeys_secrets_never_change(keychain):
+    """What a site locked with one stays locked if it ever came out differently: this very answer, for good."""
+    private = ec.derive_private_key(12345, ec.SECP256R1())
+    got = ps.prf(private, "AAAAAAAAAAAAAAAAAAAAAA", {"first": "AQ", "second": "Ag"})
+    assert got == {"first": "3-14LMzYvAwnZE4Nmkm5wcBgTj85CKibrxPcTxsdbKw", "second": "VyeS_6lMjmJNCUIECAHQE0CI1LYIYJU2GXqabQ75Gl4"}
+    assert ps.prf(private, "BBBBBBBBBBBBBBBBBBBBBB", {"first": "AQ"})["first"] != got["first"]
+
+
+def test_a_passkeys_secrets_are_only_for_someone_checked(keychain):
+    made = ps.create("example.com", "E", "dQ", "a", "A", "Y2g", "https://example.com", False, prf_asked={"first": "AQ"})
+    assert "prf" not in made
+    assert "prf" not in ps.sign_in(made["id"], "eA", "https://example.com", False, prf_asked={"first": "AQ"})
+    got = ps.sign_in(made["id"], "eA", "https://example.com", True, prf_asked={"first": "AQ"})["prf"]
+    recovery.set_pin("correct horse")
+    keychain.clear()  # (another Mac, from a backup)
+    recovery.unlock("correct horse")
+    assert ps.sign_in(made["id"], "eA", "https://example.com", True, prf_asked={"first": "AQ"})["prf"] == got
+
+
+def test_only_the_domains_a_site_lists_may_use_its_passkeys():
+    def listed(*origins, asking="https://shop.app"):
+        return ps.related(json.dumps({"origins": list(origins)}).encode(), asking)
+    assert listed("https://shop.app", "https://shop.com") and listed("https://shop.com", "https://shop.app/")
+    assert not listed("https://shop.com") and not listed("https://www.shop.app") and not listed("http://shop.app")
+    assert not listed("https://shop.app:8443") and not listed("https://shop.app.evil.example")
+    assert not listed("https://shop.app", 5) and not listed("nonsense", "")
+    # (five names at most: ones past that don't count, but more domains of a name already seen do)
+    many = [f"https://site{i}.example.com".replace("example", f"name{i}") for i in range(5)]
+    assert not listed(*many, "https://shop.app") and listed(*many[:4], "https://shop.app")
+    assert listed(*many, "https://name1.co.uk", asking="https://name1.co.uk")
+    for body in (b"", b"[]", b"{}", b'"x"', b"\xff", b'{"origins": "https://shop.app"}', b"[" * 100000):
+        assert not ps.related(body, "https://shop.app")
+
+
+def test_a_page_only_ever_has_a_plain_domain_asked():
+    assert ps.related_address("shopify.com") == "https://shopify.com/.well-known/webauthn"
+    for bad in ("localhost", "127.0.0.1", "example.com/x", "a@example.com", "example.com:22", "example.com#", "co.uk",
+                "", ".com", "ex ample.com", "github.io", "[::1]", "example.com?x", "-a.com"):
+        assert ps.related_address(bad) is None, bad

@@ -578,6 +578,52 @@ def test_the_sidebar_resize_handle_is_on_the_page_edge(window, site):
     assert window.sidebar.width() == 250
 
 
+@pytest.mark.parametrize("right", [False, True])
+def test_the_floating_sidebar_is_resized_by_its_edge_too(window, site, right):
+    """Out over the page, the hidden sidebar had no edge to drag."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    open_page(window, f"{site}/index.html")
+    window.resize(1000, 640)
+    if right:
+        window.set_sidebar_side("right")
+    window.toggle_sidebar()
+    assert wait_until(lambda: window.sidebar.isHidden(), 2)
+    grip, floating, sidebar = window.sidebar_edge, window.floating_sidebar, window.sidebar
+    floating.keep(True)
+    try:
+        assert wait_until(lambda: floating.at_rest and grip.isVisible(), 3)
+
+        def edge():  # (its side over the page)
+            return sidebar.geometry().left() if right else sidebar.geometry().right()
+        assert grip.geometry().left() <= edge() <= grip.geometry().right()
+        assert window.centralWidget().childAt(edge(), 300) is grip
+        width, out = sidebar.width(), -1 if right else 1
+        at = QPoint(grip.width() // 2, grip.height() // 2)
+        QTest.mousePress(grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+        floating.kept = False  # (the pointer isn't really there: only the drag keeps it out)
+        QTest.mouseMove(grip, at + QPoint(60 * out, 0))
+        pause(0.6)
+        assert floating.state == "in"
+        QTest.mouseRelease(grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+        floating.kept = True
+        assert abs(sidebar.width() - (width + 60)) <= 1 and window.store.settings["sidebar_width"] == sidebar.width()
+        assert grip.geometry().left() <= edge() <= grip.geometry().right()  # (it went with the edge)
+        margin = window.centralWidget().width() - sidebar.geometry().right() - 1 if right else sidebar.x()
+        assert margin == 6  # (its other side stayed put)
+        QTest.mouseDClick(grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+        assert sidebar.width() == 250
+        floating.keep(False)
+        floating.slide_away()
+        assert not grip.isVisible()  # (gone with it)
+        assert wait_until(lambda: floating.state is None, 2)
+        window.toggle_sidebar()
+        assert wait_until(lambda: grip.isVisible() and sidebar.width() == 250, 2)  # (docked: the docked one's)
+    finally:
+        if right:
+            window.set_sidebar_side("left")
+
+
 def test_peek_eases_in_and_out(window, site, monkeypatch):
     from browser import peek as peek_module
     peek = window.peek
@@ -1405,10 +1451,36 @@ def test_the_top_row_never_runs_into_the_traffic_lights(window, site):
         pause(0.3)
         lights_end, _ = macos.traffic_lights(window)
         bar = window.sidebar
-        toggle = bar.toggle_btn.mapTo(window, QPoint(0, 0)).x()
-        reload_end = bar.reload_btn.mapTo(window, QPoint(bar.reload_btn.width(), 0)).x()
+        row = [w for i in range(bar.top_row.count()) if (w := bar.top_row.itemAt(i).widget()) and w.isVisible()]
+        toggle = row[0].mapTo(window, QPoint(0, 0)).x()  # (the Space's name, when it's narrow)
+        reload_end = row[-1].mapTo(window, QPoint(row[-1].width(), 0)).x()
         assert toggle >= lights_end + 8, (width, toggle, lights_end)
         assert reload_end <= bar.mapTo(window, QPoint(bar.width(), 0)).x(), width  # (and nothing falls off the end)
+
+
+def test_the_top_row_lines_up_with_the_lights_you_see(window, site):
+    """macOS puts its hidden buttons back where it keeps them now and then: lined up in that moment, the row stayed
+    5 points above the circles."""
+    from browser import macos
+    if not macos._cocoa():
+        pytest.skip("macOS's own window buttons")
+    open_page(window, f"{site}/index.html")
+    window.place_traffic_lights()
+    pause(0.5)
+    bar, name = window.sidebar, window.feature("space_name").in_sidebar
+    native = macos._send(ctypes.c_void_p(int(window.winId())), "window")
+
+    def off(widget):
+        overlay = window.traffic_lights.overlay
+        circles = overlay.y() + overlay.centers[0].y()
+        return abs(widget.mapTo(window, QPoint(0, 0)).y() + widget.height() / 2 - circles)
+    assert off(bar.back_btn) <= 1 and off(name) <= 1
+    for i, (x, y) in enumerate(macos._lights_home[int(native)]):
+        button = macos._send(native, "standardWindowButton:", i, argtypes=(ctypes.c_long,))
+        macos._send(button, "setFrameOrigin:", macos._NSPoint(x, y), restype=None, argtypes=(macos._NSPoint,))
+    bar.align_with_traffic_lights()
+    pause(0.1)
+    assert off(bar.back_btn) <= 1 and off(name) <= 1
 
 
 def test_full_screen_keeps_the_top_row_at_the_top(window, site, monkeypatch):
@@ -1433,11 +1505,14 @@ def test_full_screen_keeps_the_top_row_at_the_top(window, site, monkeypatch):
     monkeypatch.setattr(window, "isFullScreen", lambda: True)
     monkeypatch.setattr(macos, "traffic_lights", lambda w: (80, w.window().height() - 14))
     bar = window.sidebar
+
+    def first():  # (what's first in the row: the Space's name, or the sidebar's button in a wide one)
+        return next(w for i in range(bar.top_row.count()) if (w := bar.top_row.itemAt(i).widget()) and w.isVisible())
     bar.align_with_traffic_lights()
     QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
     pause(0.2)
-    assert bar.toggle_btn.mapTo(bar, QPoint(0, 0)).y() < 40, bar.layout().contentsMargins().top()
-    assert bar.toggle_btn.mapTo(bar, QPoint(0, 0)).x() < 30  # (no room left for lights that aren't there)
+    assert first().mapTo(bar, QPoint(0, 0)).y() < 40, bar.layout().contentsMargins().top()
+    assert first().mapTo(bar, QPoint(0, 0)).x() < 30  # (no room left for lights that aren't there)
     # Out of full screen, the row goes back beside them
     monkeypatch.setattr(window, "isFullScreen", lambda: False)
     monkeypatch.undo()
@@ -1445,8 +1520,8 @@ def test_full_screen_keeps_the_top_row_at_the_top(window, site, monkeypatch):
     QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
     pause(0.2)
     lights_end, center = macos.traffic_lights(window)
-    toggle = bar.toggle_btn.mapTo(window, QPoint(0, 0))
-    assert toggle.x() >= lights_end + 8 and abs(toggle.y() + bar.toggle_btn.height() / 2 - center) <= 1
+    toggle = first().mapTo(window, QPoint(0, 0))
+    assert toggle.x() >= lights_end + 8 and abs(toggle.y() + first().height() / 2 - center) <= 1
 
 
 def test_the_top_row_sits_as_far_from_the_top_as_the_bottom_bar_from_the_bottom(window, site):
@@ -1463,8 +1538,8 @@ def test_the_top_row_sits_as_far_from_the_top_as_the_bottom_bar_from_the_bottom(
 
     def centers():
         _, lights = macos.traffic_lights(window)
-        toggle = bar.toggle_btn.mapTo(window, QPoint(0, 0)).y() + bar.toggle_btn.height() / 2
-        bottom = window.height() - (bar.archive_btn.mapTo(window, QPoint(0, 0)).y() + bar.archive_btn.height() / 2)
+        toggle = bar.back_btn.mapTo(window, QPoint(0, 0)).y() + bar.back_btn.height() / 2
+        bottom = window.height() - (bar.new_space_btn.mapTo(window, QPoint(0, 0)).y() + bar.new_space_btn.height() / 2)
         return lights, toggle, bottom
     lights, toggle, bottom = centers()
     assert window.traffic_lights.offset == (0, traffic_lights.DROP)
@@ -1474,7 +1549,6 @@ def test_the_top_row_sits_as_far_from_the_top_as_the_bottom_bar_from_the_bottom(
     for i, (x, y) in enumerate(macos._lights_home[int(native)]):
         button = macos._send(native, "standardWindowButton:", i, argtypes=(ctypes.c_long,))
         macos._send(button, "setFrameOrigin:", macos._NSPoint(x, y), restype=None, argtypes=(macos._NSPoint,))
-    bar.align_with_traffic_lights()
     assert centers()[0] < lights - 3
     window.traffic_lights.keep()
     pause(0.1)
@@ -1571,7 +1645,8 @@ def test_favorites_fill_the_row_however_many_there_are(window):
         pause(0.2)
         tiles = [t for t in grid.tiles if t.isVisible()]
         assert len(tiles) == n
-        assert abs(tiles[-1].geometry().right() - (full - 1)) <= 1, n  # out to the end of the row
+        first_row = tiles[:3]  # (three to a row, as Dia: a fourth starts the next, the same size as the rest)
+        assert abs(first_row[-1].geometry().right() - (full - 1)) <= 1, n  # out to the end of the row
         assert max(widths()) - min(widths()) <= 1  # all the same width
     window.store.favorites[:] = favorites
     window.store._changed()
@@ -2390,7 +2465,9 @@ def test_no_passkey_answers_a_page_whose_certificate_you_trusted_anyway(window, 
     answers = []
     monkeypatch.setattr(window.passkeys, "_answer", lambda view, request_id, answer: answers.append(answer))
     monkeypatch.setattr(window.certificates, "overridden", lambda url, profile=None: True)
-    window.passkeys._asked(tab.view, 1, "get", {"rpId": "localhost"})
+    from browser import passkey_store
+    from browser.passkeys import Asker
+    window.passkeys._asked(tab.view, Asker("1", passkey_store.origin_of(tab.view.url())), "get", {"rpId": "localhost"})
     assert answers == [{"use": "key"}]
 
 
@@ -2636,3 +2713,11 @@ def test_a_panes_close_button_leaves_the_others_and_a_full_split_makes_no_stray_
     window.store.remove_from_split(tabs[0])
     for tab in tabs:
         window.close_tab(tab)
+
+
+def test_the_app_menu_says_settings_not_preferences(window):
+    from PyQt6.QtGui import QAction
+    settings = next(a for a in window.actions() if a.text() == "Settings…")
+    # (PreferencesRole would have Qt title it "Preferences…" in the app menu, whatever its text)
+    assert settings.menuRole() == QAction.MenuRole.ApplicationSpecificRole
+    assert settings.shortcut().toString() == "Ctrl+,"

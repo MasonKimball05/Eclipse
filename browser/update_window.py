@@ -40,15 +40,24 @@ def about_text(found: dict, current: str) -> str:
 
 def status_view(status: dict) -> dict:
     """What the window shows for the updater's status: the progress bar (a percent, or None), the line under it,
-    and whether its buttons can be used. {} for a status it shows nothing new for."""
-    state = status.get("state")
+    whether its buttons can be used, and which there are. {} for a status it shows nothing new for."""
+    state, percent = status.get("state"), status.get("percent", 0)
+    shown = {"progress": None, "busy": False, "can_cancel": False, "can_pause": False, "pause_label": "Pause",
+             "can_wait": "build" in status and not status.get("on_quit")}
     if state == "downloading":
-        percent = status.get("percent", 0)
-        return {"progress": percent, "busy": True,
-                "status": f"Downloading… {percent}%. {brand.NAME} restarts when it's checked and ready."}
+        after = (f"It goes in when you quit {brand.NAME}. You can close this window." if status.get("on_quit") else
+                 f"{brand.NAME} restarts when it's checked and ready.")
+        return {**shown, "progress": percent, "busy": True, "can_cancel": True, "can_wait": False,
+                "can_pause": bool(status.get("can_pause")), "pause_label": "Resume" if status.get("paused") else "Pause",
+                "status": "\n".join(filter(None, [status.get("title") or f"Downloading… {percent}%",
+                                                  status.get("detail"), after]))}
+    if state == "ready":
+        return {**shown, "can_wait": False, "go_label": "Restart Now",
+                "status": f"It's ready, and goes in when you quit {brand.NAME}."}
     if state == "failed":
-        return {"progress": None, "busy": False, "go_label": "Try Again",
-                "status": f"The update didn't work: {status.get('reason', '')}"}
+        return {**shown, "go_label": "Try Again", "status": f"The update didn't work: {status.get('reason', '')}"}
+    if status.get("canceled"):
+        return {**shown, "go_label": "Update & Restart", "status": "Download canceled. Nothing was changed."}
     return {}
 
 
@@ -57,6 +66,7 @@ def skip(updater, found: dict):
     settings = updater.browser.store.settings
     settings[SKIP_SETTING] = found.get("build")
     updater.browser.store.schedule_save()
+    updater.discard()  # (downloaded already, it would still have gone in at the next quit)
     updater.browser.toast(f"{found.get('version', 'That version')} won't be offered again "
                           "(Settings → General → Check Now still finds it)")
 
@@ -77,7 +87,7 @@ class UpdateWindow(FadesIn, QWidget):
         self.setProperty("panel", True)
         self.setStyleSheet(stylesheet(browser.theme))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.resize(500, 380)
+        self.resize(580, 400)
         v = QVBoxLayout(self)
         v.setContentsMargins(26, 22, 26, 18)
         v.setSpacing(10)
@@ -116,13 +126,22 @@ class UpdateWindow(FadesIn, QWidget):
         self.skip.clicked.connect(self._skip)
         self.later = QPushButton("Later")
         self.later.clicked.connect(self.close)
+        self.cancel = QPushButton("Cancel Download")
+        self.cancel.clicked.connect(updater.cancel)
+        self.cancel.hide()
+        self.pause = QPushButton("Pause")
+        self.pause.clicked.connect(lambda: updater.pause())
+        self.pause.hide()
+        self.wait = QPushButton("Install When I Quit")
+        self.wait.setVisible(release)
+        self.wait.clicked.connect(lambda: updater.fetch_for_quit(self.found))
         self.go = QPushButton("Update && Restart")
         self.go.setObjectName("PermissionAllow")
         self.go.setDefault(True)
         self.go.clicked.connect(self._update)
         buttons.addWidget(self.skip)
         buttons.addStretch(1)
-        for button in (self.later, self.go):
+        for button in (self.pause, self.cancel, self.later, self.wait, self.go):
             button.setMinimumHeight(32)
             buttons.addWidget(button)
         v.addLayout(buttons)
@@ -149,9 +168,16 @@ class UpdateWindow(FadesIn, QWidget):
         self.bar.setValue(view["progress"] or 0)
         self.state.setText(view["status"])
         self.state.show()
+        self.cancel.setVisible(view["can_cancel"])
+        self.pause.setVisible(view["can_pause"])
+        self.pause.setText(view["pause_label"])
+        self.wait.setVisible(view["can_wait"])
+        self.go.setVisible(not view["busy"])
+        self.skip.setVisible(not view["busy"] and "build" in self.found)
+        self.later.setVisible(not view["can_cancel"])
         if not view["busy"]:
             self.go.setEnabled(True)
-            self.go.setText(view["go_label"])
+            self.go.setText(view["go_label"].replace("&", "&&"))
             self.skip.setEnabled(True)
 
 
@@ -165,7 +191,7 @@ class NativeUpdateWindow(QObject):
         self.page = native.NativePage({
             "page": "update", "title": f"{brand.NAME} Update", "heading": f"A new version of {brand.NAME} is ready",
             "about": about_text(found, current), "sections": native.note_sections(notes),
-            "can_skip": "build" in found, "width": 520, "height": 440, "min_height": 380,
+            "can_skip": "build" in found, "can_wait": "build" in found, "width": 580, "height": 440, "min_height": 380,
             **native.theme_state(updater.browser.theme)}, self)
         self.page.action.connect(self._act)
         self.page.closed.connect(self.deleteLater)  # (sip.isdeleted() then tells the updater it's gone)
@@ -177,6 +203,12 @@ class NativeUpdateWindow(QObject):
             self.close()
         elif name == "later":
             self.close()
+        elif name == "cancel":
+            self.updater.cancel()
+        elif name == "pause":
+            self.updater.pause()
+        elif name == "wait":
+            self.updater.fetch_for_quit(self.found)
         elif name == "update":
             self.page.update({"busy": True, "status": "Getting it ready…"})
             self.updater.update_and_restart(self.found)

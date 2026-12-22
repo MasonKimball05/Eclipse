@@ -1229,6 +1229,19 @@ def test_youtubes_ads_are_taken_out_before_its_player_sees_them(window, site):
     assert run_js(tab.view, "Object.keys(window.ytInitialPlayerResponse).join()", world=0) == "videoDetails,x"
     assert wait_until(lambda: run_js(tab.view, "window.fetched", world=0) == "videoDetails", 3)
     assert "native code" in run_js(tab.view, "JSON.parse.toString()", world=0)  # (looks untouched)
+    # (and to the way YouTube looks, past a function's own toString: a wrapper of ours showed its source there)
+    for real in ("JSON.parse", "Response.prototype.json"):
+        assert "native code" in run_js(tab.view, f"Function.prototype.toString.call({real})", world=0)
+    assert run_js(tab.view, "JSON.parse.name", world=0) == "parse"
+    # (a list of responses, as going to the next video fetches; and "ad blockers aren't allowed", taken out)
+    told = ('[{"playerResponse": {"videoDetails": {}, "adPlacements": [1], "auxiliaryUi": {"messageRenderers": '
+            '{"enforcementMessageViewModel": {}, "other": {}}}}}]')
+    assert run_js(tab.view, f"const t = JSON.parse('{told}')[0].playerResponse; "
+                            "Object.keys(t).join() + '|' + Object.keys(t.auxiliaryUi.messageRenderers).join()",
+                  world=0) == "videoDetails,auxiliaryUi|other"
+    run_js(tab.view, adblock.YOUTUBE_PRUNER.replace("!/(^|\\.)youtube\\.com$/.test(location.hostname)", "false"),
+           world=0)  # (a second time, as a page's frames can: wrapped once, not twice)
+    assert run_js(tab.view, "Function.prototype.toString.call(JSON.parse).includes('native code')", world=0)
     window.close_tab(tab)
 
 
@@ -1248,7 +1261,8 @@ def test_a_narrow_sidebar_fits_its_search_pill_space_buttons_and_favorites(windo
     # The Space buttons share the room: a few at a time, never too small to hit, never on top of each other
     buttons = [b for b in sidebar.space_buttons if b.isVisible()]
     assert any(b.property("selected") for b in buttons)  # (the Space you're in always shows)
-    assert len(buttons) <= SPACE_SHOWN and min(b.iconSize().width() for b in buttons) >= 12
+    assert len(buttons) == SPACE_SHOWN
+    assert min(b.iconSize().width() for b in buttons if b.property("has_icon")) >= 12
     assert min(b.width() for b in buttons) >= 18
     lefts = [b.geometry().left() for b in buttons]
     rights = [b.geometry().right() for b in buttons]
@@ -1256,7 +1270,7 @@ def test_a_narrow_sidebar_fits_its_search_pill_space_buttons_and_favorites(windo
     sidebar.setFixedWidth(420)
     pause(0.5)
     shown = [b for b in sidebar.space_buttons if b.isVisible()]
-    assert len(shown) == SPACE_SHOWN and all(b.width() == SPACE_BUTTON for b in shown)  # (wide: full size, still 3)
+    assert len(shown) == len(store.spaces) and all(b.width() == SPACE_BUTTON for b in shown)  # (wide: all of them)
     sidebar.setMinimumWidth(0)
     sidebar.setMaximumWidth(16777215)
 
@@ -1315,7 +1329,7 @@ def test_a_swipe_over_the_space_buttons_shows_the_hidden_ones(window):
     assert not any(m.isVisible() for m in sidebar.switcher_more)  # (all of them fit: no arrows)
 
 
-def test_three_spaces_show_at_once_at_full_size(window):
+def test_the_spaces_that_fit_show_at_full_size(window):
     from browser.models import Space
     from browser.sidebar import SPACE_BUTTON, SPACE_SHOWN
     store, sidebar = window.store, window.sidebar
@@ -1325,8 +1339,14 @@ def test_three_spaces_show_at_once_at_full_size(window):
     pause(0.3)
     try:
         shown = [b for b in sidebar.space_buttons if b.isVisible()]
-        assert len(shown) == SPACE_SHOWN == 3
+        assert SPACE_SHOWN == 3 and len(shown) == 5  # (all of them, in a sidebar this wide: 250)
         assert all(b.width() == SPACE_BUTTON for b in shown)  # (as big as with only a few Spaces)
+        while len(store.spaces) < 14:
+            store.spaces.append(Space(f"Extra {len(store.spaces)}", "#3b82f6"))
+        store._changed()
+        pause(0.3)
+        shown = [b for b in sidebar.space_buttons if b.isVisible()]
+        assert SPACE_SHOWN <= len(shown) < 14 and all(b.width() == SPACE_BUTTON for b in shown)
         assert sidebar.switcher_more[1].isVisible()  # (and the arrow says there are more)
     finally:
         while len(store.spaces) > 2:
@@ -1414,7 +1434,7 @@ def test_a_folder_opening_or_closing_never_moves_the_rows_below_the_wrong_way(wi
     store._changed()
 
 
-def test_settings_shows_the_version_and_an_updates_progress(window):
+def test_settings_shows_the_version_and_an_updates_progress(window, tmp_path):
     from PyQt6.QtWidgets import QLabel, QProgressBar, QPushButton
     updater = window.feature("self_update").updater
     window.open_settings("general")
@@ -1434,6 +1454,23 @@ def test_settings_shows_the_version_and_an_updates_progress(window):
     updater._set_status({**found, "state": "downloading", "percent": 40})
     assert line.text().endswith("Downloading Eclipse 2026.11.1… 40%") and not bar.isHidden() and bar.value() == 40
     assert install.isHidden()
+    # Why it's slow or stopped, under it; and Cancel Download stops it at once, whatever its thread is waiting for
+    from browser import release_update
+    updater._found = found
+    updater.download = download = release_update.Download("https://example.invalid/x", tmp_path / "x", 100)
+    updater._preparing, download.phase, download.why = True, "waiting", "you seem to be offline"
+    updater._show_download()
+    assert "Trying again" in line.text() and "you seem to be offline" in line.text()
+    cancel = next(b for b in row.findChildren(QPushButton) if b.text() == "Cancel Download")
+    assert not cancel.isHidden()
+    cancel.click()
+    assert download.canceled.is_set() and updater.download is None and not updater._preparing
+    assert "Download canceled" in line.text() and cancel.isHidden() and not install.isHidden()
+    updater._prepared(download, None, "")  # (it finishes after all: nothing comes of it)
+    assert updater.status["state"] == "available" and updater._staged is None
+    updater._set_status({"state": "failed", "reason": "You seem to be offline."})
+    assert install.text() == "Try Again" and not install.isHidden() and cancel.isHidden()
+    updater._found = {}
     updater._set_status({"state": "current", "behind": 0})
     assert line.text().endswith("Up to date.") and bar.isHidden()
     updater._set_status({"state": "idle"})
@@ -1446,7 +1483,7 @@ def test_the_welcome_brings_bookmarks_history_and_passwords_over(window, tmp_pat
     import sqlite3
     from cryptography.hazmat.primitives import padding
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-    from PyQt6.QtWidgets import QPushButton
+    from PyQt6.QtWidgets import QLabel, QPushButton
     from browser import arc_import, browser_import, password_store, welcome
     from test_live import _stand_ins
     _stand_ins(monkeypatch)
@@ -1470,20 +1507,30 @@ def test_the_welcome_brings_bookmarks_history_and_passwords_over(window, tmp_pat
     monkeypatch.setattr(browser_import, "safari_installed", lambda: False)
     monkeypatch.setattr(arc_import, "arc_installed", lambda: False)
     monkeypatch.setattr(password_store, "browser_secret", lambda name: b"chrome-key")
-    page = welcome.Welcome(window)
+    monkeypatch.setattr(browser_import, "FIREFOX_BROWSERS", {})
+    page = welcome.Welcome(window, tour=True)
     page.show()
-    (_source, box, passwords), = page.picks
+    page.go_to("import")
+    screen = page.importing
+    assert [t.accessibleName() for t in screen.tiles] == ["Chrome: Bookmarks and history",
+                                                          "Another Browser: From a bookmarks file"]
+    assert page.go.isHidden()
+    screen.tiles[0].click()
+    box, passwords = screen.things, screen.passwords
     assert box.isChecked() and (box.text(), box.accessibleName()) == (
         "Bookmarks and history", "Chrome: Bookmarks and history")
     assert passwords.isChecked() and passwords.accessibleName() == "Chrome's saved passwords"
     next(b for b in page.findChildren(QPushButton) if b.text() == "Import").click()
-    assert wait_until(lambda: page.pages.currentIndex() == 1, 5), "didn't get to Make it yours"
+    assert screen.stage == "going" and not page.go.isEnabled()
+    assert wait_until(lambda: screen.stage == "done", 5)
     space = window.store.space("import-chrome-default")
     assert space is not None and space.pinned[0].url == "https://docs.example/"
     assert window.store.history[0]["url"] == "https://docs.example/"
     assert [(e["username"], e["password"]) for e in password_store.logins()] == [("me", "from chrome")]
-    assert page.result.text() == ("Brought over: Chrome: 1 bookmark and 1 page of history; "
-                                  "Chrome's passwords: 1 saved.")
+    assert [l.text() for l in screen.findChildren(QLabel, "ImportResult")] == [
+        "1 bookmark", "1 page of history", "1 password"]
+    page.go.click()
+    assert page.step == "yours"
     from PyQt6.QtWidgets import QApplication
     QApplication.processEvents()
     page.swatches[2].click()  # (Mint)
@@ -1491,7 +1538,7 @@ def test_the_welcome_brings_bookmarks_history_and_passwords_over(window, tmp_pat
     # The Space an import made yours (the starter one made way): named and colored as that one, not the one before
     was = window.store.active_space_id
     window.store.active_space_id = space.id
-    page._finished()
+    page._stepped()
     assert space.name in page.space_label.text()
     window.store.active_space_id = was
     page.close()
@@ -1499,7 +1546,7 @@ def test_the_welcome_brings_bookmarks_history_and_passwords_over(window, tmp_pat
 
 def test_closing_the_welcome_while_macos_asks_for_a_browsers_key_still_brings_its_passwords(window, monkeypatch):
     """The key's answer came to a helper that went with the window: Allow, after closing it, brought nothing over,
-    skipped the browsers after it, and said nothing."""
+    and said nothing."""
     import threading
     from PyQt6.QtCore import QCoreApplication, QEvent
     from browser import password_store, welcome
@@ -1508,13 +1555,20 @@ def test_closing_the_welcome_while_macos_asks_for_a_browsers_key_still_brings_it
     monkeypatch.setattr(password_store, "browser_secret", lambda name: allowed.wait(5) and b"key")
     monkeypatch.setattr(password_store, "read_browser", lambda name, key: [("row", name)])
     monkeypatch.setattr(password_store, "import_rows", lambda rows, name: brought.append(name) or (1, 0, 0))
+    said = []
+    monkeypatch.setattr(window, "toast", lambda text, *a, **k: said.append(text))
+    monkeypatch.setattr(welcome, "sources", lambda window: [
+        {"name": "Chrome", "what": "History", "kind": "chromium", "passwords": True}])
     page = welcome.Welcome(window)
-    page._queue = ["Chrome", "Brave"]
-    page._next_passwords()
+    page.show()
+    page.importing.tiles[0].click()
+    page.importing.things.setChecked(False)
+    page.go.click()
     page.close()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)  # (gone, as a closed welcome is)
     allowed.set()
-    assert wait_until(lambda: brought == ["Chrome", "Brave"], 5)
+    assert wait_until(lambda: brought == ["Chrome"], 5)
+    assert wait_until(lambda: said == ["Brought over from Chrome: 1 password"], 5), said
 
 
 def test_feedback_copies_a_report_and_starts_a_github_issue(window, monkeypatch):
@@ -1607,6 +1661,9 @@ def test_the_update_window_shows_whats_new_downloads_and_can_skip(window, monkey
     assert asked == [found] and not page.go.isEnabled()  # (the update it shows, whatever a check since found)
     updater._set_status({**found, "state": "downloading", "percent": 40})
     assert page.findChildren(QProgressBar)[0].value() == 40 and "40%" in page.state.text()
+    assert not page.cancel.isHidden() and page.later.isHidden()
+    updater._set_status({**found, "canceled": True})
+    assert page.cancel.isHidden() and page.go.isEnabled() and "canceled" in page.state.text()
     updater._set_status({"state": "failed", "reason": "The download didn't finish."})
     assert page.go.isEnabled() and page.go.text() == "Try Again" and "didn't finish" in page.state.text()
     page.skip.click()  # skipped: not offered again by itself...
@@ -2398,12 +2455,12 @@ def test_settings_has_a_live_folders_guide_with_every_kind(window, monkeypatch):
     settings.deleteLater()
 
 
-def test_a_downloads_icon_flies_to_the_downloads_button(window, site, monkeypatch):
+def test_a_downloads_icon_flies_to_the_button_downloads_is_behind(window, site, monkeypatch):
     from PyQt6.QtCore import QPointF
     from browser import download_arc, motion
     tab = open_page(window, site + "/index.html")
     feature = window.feature("download_arc")
-    button = window.sidebar.downloads_btn
+    button = window.feature("search_panel").button
     size = button.iconSize()
 
     class Download:
@@ -2755,6 +2812,7 @@ def test_the_spaces_either_side_are_pictured_ahead_so_a_slide_starts_at_once(win
     pictures.kept.clear()
     store.settings[space_slide.PREPARE] = True
     try:
+        assert wait_until(pictures._quiet, 10)  # (it waits its turn on a busy computer)
         pictures.prepare()  # (both at once, while nothing's happening)
         store.settings[space_slide.PREPARE] = False  # (none made again meanwhile, while the test looks at these)
         assert set(pictures.kept) == {second.id, store.spaces[-1].id}  # the two either side, and only them
@@ -2824,6 +2882,54 @@ def test_older_pages_kept_for_swiping_back_are_compressed(window):
     assert abs(back.toImage().pixelColor(600, 400).green() - 100) < 8
 
 
+def test_release_notes_open_from_whats_new_and_remember_what_you_looked_at(window, monkeypatch):
+    import subprocess
+    from browser import native, release_notes
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not native.available():
+        pytest.skip("the native pages aren't built (python tools/build_native.py)")
+    store = window.store
+    store.settings.pop(release_notes.SEEN, None)
+    store.settings[release_notes.BEFORE] = "26.1.8.1"
+    window.show_whats_new()
+    glance = window._whats_new
+    glance.page.press("details")
+    assert wait_until(lambda: getattr(window, "_release_notes", None) is not None and window._release_notes.isVisible(), 3)
+    assert wait_until(lambda: not glance.isVisible(), 3)
+    notes = window._release_notes
+    window.show_release_notes()
+    assert window._release_notes is notes  # (one window)
+    state = notes.page.state()
+    newest = state["releases"][0]
+    assert state["updated"] == "Updated from 26.1.8.1" and all(a["unseen"] for a in newest["areas"])
+    first = newest["areas"][0]["name"]
+    assert wait_until(lambda: first in release_notes.seen(store.settings, newest["version"]), 3)  # (shown: looked at)
+    assert [g["title"] for g in newest["areas"][0]["groups"]] == ["New", "Changed", "Fixed"]
+    if shots := os.environ.get("NATIVE_SHOTS"):
+        pause(0.8)
+        subprocess.run(["screencapture", "-x", "-o", "-l", str(notes.page.window_number()), f"{shots}/release_notes.png"])
+    opened = []
+    monkeypatch.setattr(window, "open_settings", opened.append)
+    notes._act("settings", {"page": "tabs"})
+    assert opened == ["tabs"]
+    notes.page.press("close")
+    assert wait_until(lambda: not notes.isVisible(), 3)
+    assert not notes.state()["releases"][0]["areas"][0]["unseen"]  # (its dot stays gone)
+
+
+def test_release_notes_in_qt(window):
+    from browser import release_notes
+    window.store.settings.pop(release_notes.SEEN, None)
+    page = release_notes.ReleaseNotes(window)
+    try:
+        assert page.list.count() == len(release_notes.releases(False)[0]["areas"]) or page.list.count() > 5
+        page.list.setCurrentRow(1)
+        assert page.list.item(1).text() in page.text.toPlainText() and not page.list.item(1).font().bold()
+        assert page.list.item(2).font().bold()  # (not looked at yet)
+    finally:
+        page.deleteLater()
+
+
 def test_whats_new_and_the_update_window_open_natively_where_built(window, monkeypatch):
     import subprocess
     from PyQt6 import sip
@@ -2858,7 +2964,13 @@ def test_whats_new_and_the_update_window_open_natively_where_built(window, monke
     offer = updater.window
     assert isinstance(offer, NativeUpdateWindow) and offer.isVisible()
     state = offer.page.state()
-    assert state["can_skip"] and "Eclipse 2026.11.1 · 168 MB." in state["about"]
+    assert state["can_skip"] and state["can_wait"] and "Eclipse 2026.11.1 · 168 MB." in state["about"]
+
+    def shot(name):
+        if shots:
+            pause(0.4)
+            subprocess.run(["screencapture", "-x", "-o", "-l", str(offer.page.window_number()), f"{shots}/{name}.png"])
+    shot("update_offered")
     assert [line["text"] for line in state["sections"][0]["lines"]] == ["Better tabs", "Passwords fill faster"]
     offer.page.press("update")
     assert asked == [found] and offer.page.state()["busy"]
@@ -2867,9 +2979,27 @@ def test_whats_new_and_the_update_window_open_natively_where_built(window, monke
     if shots:
         pause(0.4)
         subprocess.run(["screencapture", "-x", "-o", "-l", str(offer.page.window_number()), f"{shots}/update.png"])
+    updater._set_status({**found, "state": "downloading", "percent": 40, "on_quit": True, "paused": True, "can_pause": True,
+                         "title": "Paused", "detail": "67 of 168 MB"})
+    state = offer.page.state()
+    assert state["can_pause"] and state["pause_label"] == "Resume" and not state["can_wait"]
+    shot("update_paused")
+    updater._set_status({**found, "state": "ready"})
+    state = offer.page.state()
+    assert not state["can_wait"] and not state["can_cancel"] and state["can_skip"]
+    shot("update_ready")
     updater._set_status({"state": "failed", "reason": "The download didn't finish."})
     state = offer.page.state()
     assert not state["busy"] and state["go_label"] == "Try Again" and state["progress"] is None
+    # Cancel Download, from SwiftUI: only while there's one
+    canceled = []
+    monkeypatch.setattr(updater, "cancel", lambda: canceled.append(1))
+    updater._set_status({**found, "state": "downloading", "percent": 40, "title": "Downloading… 40%", "detail": "slow"})
+    assert offer.page.state()["can_cancel"] and "slow" in offer.page.state()["status"]
+    offer.page.press("cancel")
+    assert wait_until(lambda: canceled, 3)
+    updater._set_status({**found, "state": "available", "canceled": True})
+    assert not offer.page.state()["can_cancel"] and not offer.page.state()["busy"]
     offer.page.press("skip")
     assert window.store.settings[SKIP_SETTING] == 202611011200
     assert wait_until(lambda: not offer.isVisible(), 3)
@@ -3978,16 +4108,92 @@ def test_update_installs_the_version_its_window_shows(window, monkeypatch):
     installed, or left nothing to install."""
     from browser import self_update
     updater = window.feature("self_update").updater
-    shown = {"state": "available", "build": 202611011200, "version": "Eclipse 2026.11.1"}
+    shown = {"state": "available", "build": 202611011200, "version": "Eclipse 2026.11.1", "url": "https://example.invalid/x"}
     prepared = []
     monkeypatch.setattr(self_update, "release_bundle", lambda: "/Applications/Eclipse.app")
-    monkeypatch.setattr(self_update.release_update, "prepare", lambda found, bundle, progress: (prepared.append(found)
-                                                                                                or (None, "stopped")))
+    monkeypatch.setattr(self_update.release_update, "prepare", lambda download, bundle: (prepared.append(download.url)
+                                                                                         or (None, "stopped")))
     monkeypatch.setattr(self_update.prompts, "tell", lambda *a, **k: None)
     updater._found = {}  # (a check since, offline: found nothing)
     updater.update_and_restart(shown)
-    assert wait_until(lambda: prepared, 3) and prepared == [shown]
+    assert wait_until(lambda: prepared, 3) and prepared == [shown["url"]]
     assert wait_until(lambda: not updater._preparing, 3)
+
+
+def test_one_feature_failing_as_you_quit_doesnt_stop_the_others(window, monkeypatch):
+    """The update waiting to go in is one of them."""
+    from types import SimpleNamespace
+    from browser import window as window_module
+    done, logged = [], []
+
+    def fails():
+        raise RuntimeError("no")
+    monkeypatch.setattr(window_module, "log_exception", lambda *a: logged.append(a[0]))
+    with monkeypatch.context() as patch:
+        patch.setattr(window, "features", {"a": SimpleNamespace(shutdown=fails),
+                                           "b": SimpleNamespace(shutdown=lambda: done.append(1))})
+        window.emit("shutdown")
+    assert done == [1] and logged == [RuntimeError]
+
+
+def test_an_update_can_wait_until_you_quit(window, tmp_path, monkeypatch):
+    from browser import self_update, update_window
+    from browser.release_update import Download
+    feature = window.feature("self_update")
+    updater = feature.updater
+    first = {"state": "available", "build": 2, "version": "Eclipse 2", "url": "https://example.invalid/2"}
+    started, said, ran, quits = [], [], [], []
+    monkeypatch.setattr(self_update, "release_bundle", lambda: tmp_path / "Eclipse.app")
+    monkeypatch.setattr(self_update.threading, "Thread", lambda target, daemon=True: type("T", (), {
+        "start": lambda s: started.append(1)})())
+    monkeypatch.setattr(window, "toast", lambda text, *a, **k: said.append(text))
+    monkeypatch.setattr(self_update.QProcess, "startDetached", lambda program, args: ran.append(args))
+    monkeypatch.setattr(self_update.QApplication, "instance", lambda: type("A", (), {"quit": lambda s: quits.append(1)})())
+    window.store.settings[self_update.ON_QUIT] = True
+    try:
+        updater._manual = False
+        updater._checked(first)  # (found by itself: downloaded without a window, or a word)
+        assert isinstance(updater.download, Download) and updater.window is None and started and said == []
+        updater.pause()
+        assert updater.status["paused"] and updater.download.paused
+        updater.pause()
+        assert not updater.status["paused"]
+        updater._prepared(updater.download, tmp_path / "new2" / "Eclipse.app", "")
+        assert updater.status["state"] == "ready" and "goes in when you quit" in said[0] and not quits
+        # A look since that finds nothing newer, or can't reach GitHub: still ready
+        for result in ({"state": "unavailable", "reason": "offline"}, {"state": "current"}, first):
+            updater._checked(result)
+            assert updater.status["state"] == "ready"
+        # A newer one takes its place; if that one fails, the one waiting still goes in
+        updater._checked({**first, "build": 3, "version": "Eclipse 3"})
+        updater._prepared(updater.download, None, "You seem to be offline.")
+        assert updater.status["on_quit"]  # (Try Again: waits for a quit too, as this one was to)
+        updater.update_and_restart()
+        assert updater.on_quit and updater.download is not None
+        updater._quiet = True  # (no dialog here if it fails)
+        # A look that ends while it's coming down doesn't change what it's taken to be
+        updater._checked({"state": "unavailable", "reason": "offline"})
+        updater._show_download()
+        assert updater.status["build"] == 3 and updater.status["state"] == "downloading"
+        updater._prepared(updater.download, None, "You seem to be offline.")
+        assert updater.status["state"] == "failed" and updater._staged == tmp_path / "new2" / "Eclipse.app"
+        feature.shutdown()
+        assert str(tmp_path / "new2" / "Eclipse.app") in ran[0] and ran[0][-2] and not ran[0][-1]  # (its signature's checked again)
+        feature.shutdown()
+        assert len(ran) == 1 and not quits
+        # Skipped once it's downloaded: it doesn't go in
+        updater._staged = tmp_path / "new3" / "Eclipse.app"
+        updater._staged.mkdir(parents=True)
+        monkeypatch.setattr(self_update.threading, "Thread", lambda target, daemon=True: type("T", (), {
+            "start": lambda s: target()})())
+        update_window.skip(updater, {"build": 3, "version": "Eclipse 3"})
+        feature.shutdown()
+        assert len(ran) == 1 and updater.status["state"] == "available" and not (tmp_path / "new3").exists()
+    finally:
+        window.store.settings.pop(self_update.ON_QUIT)
+        window.store.settings.pop(update_window.SKIP_SETTING, None)
+        updater._staged, updater._staged_for, updater._found, updater._stopped = None, {}, {}, None
+        updater._set_status({"state": "idle"})
 
 
 def test_a_userscripts_unsafewindow_is_the_pages_own(window, site):
@@ -4146,7 +4352,7 @@ def test_pages_read_unseen_are_read_with_none_of_your_logins(window, site, site_
 
 def test_two_quick_questions_about_a_page_get_one_answer_each(window, site, monkeypatch):
     """A second question asked while the first's page text was on its way: both were asked, both answers went into
-    the second's row (the last one in won), and the one left running couldn't be cancelled."""
+    the second's row (the last one in won), and the one left running couldn't be cancelled. The second waits now."""
     from types import SimpleNamespace
     tab = open_page(window, f"{site}/article.html")
     chat = window.feature("page_chat").chat
@@ -4160,12 +4366,18 @@ def test_two_quick_questions_about_a_page_get_one_answer_each(window, site, monk
         asked.append(prompt)
         return SimpleNamespace(partial=signal(), finished=signal(), failed=signal(), cancel=lambda: None)
     monkeypatch.setattr(window, "assistant", lambda *a, **k: SimpleNamespace(ask=ask))
-    monkeypatch.setattr(chat, "_askable", lambda: True)
+    monkeypatch.setattr(chat, "_askable", lambda tab=None: True)
     chat.ask("First question")
     chat.ask("Second question")
     for callback in held:
         callback("the page's text")  # (both page texts arrive, the first's late)
-    assert len(asked) == 1 and "Second question" in asked[0]
+    assert len(asked) == 1 and "First question" in asked[0]
+    held.clear()
+    chat.stop()  # (the first, stopped before its answer: gone, and the second's asked)
+    held[0]("the page's text")
+    assert len(asked) == 2 and "Second question" in asked[1] and "First question" not in asked[1]
+    chat.stop_all()
+    assert not chat.chats[tab.id]
 
 
 def test_the_docks_unread_count_goes_when_its_tab_does(window, monkeypatch):
@@ -4899,10 +5111,12 @@ def test_the_updater_never_sticks_runs_twice_or_tidies_under_a_download(window, 
     updater.check()
     assert wait_until(lambda: not updater._busy, 2) and updater.status["state"] == "failed"
     # Unpacking that raises: the download ends, it isn't stuck
-    def broken(found, bundle, progress):
+    def broken(download, bundle):
         raise FileExistsError("new")
     monkeypatch.setattr(release_update, "prepare", broken)
-    updater._prepare("/Applications/Eclipse.app", {"build": "1"})
+    updater._set_status({"state": "idle"})
+    monkeypatch.setattr(self_update, "release_bundle", lambda: "/Applications/Eclipse.app")
+    updater.update_and_restart({"state": "available", "build": 1, "url": "https://example.invalid/x"})
     assert wait_until(lambda: not getattr(updater, "_preparing", False), 2)
     assert updater.status["state"] == "failed"
     # The checkout's update: once, however many buttons
@@ -5915,3 +6129,51 @@ def test_a_space_whose_tab_is_gone_doesnt_open_one_you_didnt_ask_for(window, sit
         window.switch_space(home)
         wait_until(lambda: store.active_space is home, 3)
         store.remove_space(space)
+
+
+def test_ask_about_this_page_takes_other_tabs_and_files_along(window, site, tmp_path):
+    from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+    from browser import page_chat
+
+    class Answer(QObject):
+        partial = pyqtSignal(str)
+        finished = pyqtSignal(str)
+        failed = pyqtSignal(str)
+
+        def cancel(self):
+            pass
+
+    asked = []
+
+    class FakeAI:
+        def ask(self, prompt):
+            asked.append(prompt)
+            answer = Answer()
+            QTimer.singleShot(50, lambda: answer.finished.emit("Compared."))
+            return answer
+    window.assistant = lambda other=False: None if other else FakeAI()
+    window.assistant_name = lambda ai: "Claude"
+    other = open_page(window, f"{site}/index.html")
+    tab = open_page(window, f"{site}/article.html")
+    window.feature("page_chat").toggle()
+    chat = window.feature("page_chat").chat
+    pause(0.1)
+    assert other in chat.addable_tabs() and tab not in chat.addable_tabs()
+    chat.add_tab(other)
+    notes = tmp_path / "notes.md"
+    notes.write_text("My own notes about it.")
+    chat.add_files([str(notes)])
+    assert len(chat._added()) == 2 and other not in chat.addable_tabs()
+    window.store.settings[page_chat.PROMPTS_SETTING] = [{"name": "Compare", "text": "Compare these, briefly."}]
+    chat.input.setText("/compare")
+    chat.input.returnPressed.emit()
+    assert wait_until(lambda: "Compared." in chat.view.toPlainText(), 5)
+    assert asked[0].count("<page>") == 2 and "My own notes about it." in asked[0]
+    assert asked[0].rstrip().endswith("Question: Compare these, briefly.")
+    assert "/compare" in chat.view.toPlainText()  # (what you typed, in the conversation)
+    chat.clear()
+    assert chat._added() == []
+    window.store.settings.pop(page_chat.PROMPTS_SETTING)
+    window.feature("page_chat").toggle()
+    window.close_tab(other)
+    window.close_tab(tab)

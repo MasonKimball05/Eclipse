@@ -64,7 +64,9 @@ GITHUB_SECTION_ICONS = {"Review Requested": "ph.eye", "My Pull Requests": "ph.gi
                         "Assigned to Me": "ph.user-circle", "Notifications": "ph.bell"}
 
 
-FAVORITE_COLUMNS = 4
+FAVORITE_COLUMNS = 3  # (as Dia: bigger tiles, easier to hit and tell apart)
+FAVORITE_WIDE = 84  # (in a wide sidebar, another column for each this much: five at its widest)
+SIDEBAR_MIN, SIDEBAR_MAX = 190, 500
 
 
 INDENT = 16  # per folder level
@@ -182,7 +184,7 @@ FOLDER_ICONS = [("Star", "ph.star"), ("Briefcase", "ph.briefcase"), ("Book", "ph
 COMPACT_WIDTH = 76  # the collapsed sidebar: just its tabs' icons (room for the traffic lights above them)
 
 
-SPACE_SHOWN = 3  # (at most this many at once, at a size that's easy to hit; the arrows and swipes reach the rest)
+SPACE_SHOWN = 3  # (at least this many at once, smaller if they must be; more as there's room at full size)
 
 
 class SpokenTooltips(QObject):
@@ -309,7 +311,45 @@ class ElidedLabel(QLabel):
         self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(self.width(), 10)))
 
 
-ROW_HEIGHT = 34
+ROW_HEIGHT = 34  # (at the Default tab size: row_height() is what's drawn)
+
+# Settings → Appearance → Tab size: how tall a tab's title is, in pixels; every tab and folder row's height and icon go
+# with it (13 is the size they always were; Arc's are a little bigger, near 15)
+TAB_SIZE_SETTING = "tab_size"
+MIN_TAB_SIZE, TAB_SIZE, MAX_TAB_SIZE = 10, 13, 20
+_NAMED_SIZES = {"small": 11, "large": 15, "larger": 16}  # (what it was at first: a choice of four)
+_tab_scale = 1.0
+
+
+def tab_size(value) -> int:
+    """The setting as a size there is (anything odd: the default)."""
+    value = _NAMED_SIZES.get(value, value) if isinstance(value, str) else value
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return TAB_SIZE
+    return round(min(max(value, MIN_TAB_SIZE), MAX_TAB_SIZE))
+
+
+def set_tab_size(value) -> float:
+    """The tab size by its setting; its scale."""
+    global _tab_scale
+    _tab_scale = tab_size(value) / TAB_SIZE
+    return _tab_scale
+
+
+def tab_scale() -> float:
+    return _tab_scale
+
+
+def row_height() -> int:
+    return round(ROW_HEIGHT * _tab_scale)
+
+
+def row_icon_size() -> int:
+    return round(16 * _tab_scale)
+
+
+def row_font_size(pixels) -> int:
+    return round(pixels * _tab_scale)
 ROW_BUTTON, ROW_BUTTON_ICON = 22, 13  # (its close and mute buttons)
 
 

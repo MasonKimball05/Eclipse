@@ -158,7 +158,7 @@ class TrafficLights(QObject):
         macos.shift_traffic_lights(self.window, dx, dy)
         QTimer.singleShot(0, lambda: self.offset == (dx, dy) and (macos.shift_traffic_lights(self.window, dx, dy),
                                                                    self._sync()))
-        QTimer.singleShot(KEEP_AFTER_MS, self.keep)  # (macOS lays them out again as a window first shows, say)
+        QTimer.singleShot(KEEP_AFTER_MS, self._settle)  # (macOS lays them out again as a window first shows, say)
         self._sync()
         self.activity()
 
@@ -200,6 +200,15 @@ class TrafficLights(QObject):
                 sidebar.align_with_traffic_lights()
         if self.overlay.isVisible():
             self.overlay.place(macos.traffic_light_frames(self.window))
+
+    def _settle(self):
+        """A moment after they're placed: still there, and the sidebar's row on their line (it may have been lined up
+        with where they were before)."""
+        self.keep()
+        sidebar, floating = getattr(self.window, "sidebar", None), getattr(self.window, "floating_sidebar", None)
+        if self.showing and sidebar is not None and not sidebar.isHidden() and \
+                not (floating is not None and floating.active):
+            sidebar.align_with_traffic_lights()
 
     def zone(self) -> QRect | None:
         """Where the circles are in the window, give or take REACH."""

@@ -6,18 +6,27 @@
 # Beside the page, drag its inner edge to make it wider or narrower. Or pop it out (the ⧉ button) into a
 # small window of its own, which stays on top of other windows while its pin is in (click the pin to let
 # it go behind them), and still follows the tab you're on. The ⧉ in it puts it back beside the page.
+#
+# As Dia's chat: "+ Add tabs or files" asks about other tabs and files along with the page (each tab read again with
+# every question, each file read as it's added); the microphone asks out loud (macOS's own Dictation, into the
+# box); the ⚡ menu keeps questions you ask often as saved prompts (also typed as /name), and can schedule one, to
+# be asked about the page every so often (page_watch.py looks, and tells you the answer).
+
+import time
 
 from PyQt6 import sip
-from PyQt6.QtCore import QByteArray, Qt
+from PyQt6.QtCore import QByteArray, Qt, QTimer
 from PyQt6.QtGui import QKeySequence, QPainter, QShortcut
+from PyQt6.QtWebEngineCore import QWebEnginePage
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextBrowser, QVBoxLayout, QWidget
 
 import qtawesome as qta
 
 from . import motion
-from .ai import page_block
+from .ai import page_block, untrusted
 from .features import Feature
 from .models import display_host
+from .theme import plain_tip
 
 WIDTH = 320               # beside the page, until you drag its edge
 MIN_WIDTH, MAX_WIDTH = 260, 600
@@ -30,22 +39,92 @@ STARTERS = [("Summarize", "Summarize this page in a few bullet points."),
             ("Key points", "What are the most important points or facts on this page?"),
             ("Explain simply", "Explain what this page is about in plain language, as if I'm new to the topic.")]
 HISTORY_TURNS = 6  # earlier questions and answers sent along with a new one (older ones drop off)
+PROMPTS_SETTING = "saved_prompts"  # [{"name", "text"}]: questions kept to ask again (the ⚡ menu, or /name)
+MAX_ADDED = 8  # tabs and files added to one conversation
+MAX_QUEUED = 5  # questions waiting for the answers before them
+READ_MS, READ_TRIES = 12_000, 5  # (an added tab: how long its page has to come, and how many looks find it empty)
+FILE_TEXT_LIMIT = 40_000  # of each file's text (the page's own limit is ai.PAGE_TEXT_LIMIT)
+FILE_BYTES_LIMIT = 5_000_000  # (bigger than that isn't read at all)
+TEXT_FILES = "Text and documents (*.txt *.md *.markdown *.csv *.tsv *.json *.yaml *.yml *.xml *.html *.htm *.log " \
+             "*.py *.js *.ts *.swift *.java *.c *.cpp *.h *.rs *.go *.rb *.sh *.sql *.css *.pdf " \
+             "*.docx *.docm *.xlsx *.xlsm *.pptx *.pptm);;All files (*)"
 
 
-def prompt_for(title, url, text, turns, question) -> str:
-    """What Claude is asked: the page, the conversation so far, and the new question."""
-    earlier = "".join(f"\nQuestion: {q}\nAnswer: {a}\n" for q, a in turns[-HISTORY_TURNS:] if a)
-    return (page_block(title, url, text) +
+def file_block(name, text) -> str:
+    """A file added to the conversation, marked as what it is: its words are data, as a page's are."""
+    return f"<file>\nName: {untrusted(name)}\n\n{untrusted(text[:FILE_TEXT_LIMIT])}\n</file>"
+
+
+def prompt_for(title, url, text, turns, question, added=()) -> str:
+    """What Claude is asked: the page, any other tabs and files added (("tab", title, url, text) or
+    ("file", name, text)), the conversation so far, and the new question."""
+    earlier = "".join(f"\nQuestion: {q}\nAnswer: {a}\n" for q, a, *_ in turns[-HISTORY_TURNS:] if a)
+    blocks = [page_block(title, url, text)]
+    for item in added:
+        blocks.append(page_block(*item[1:]) if item[0] == "tab" else file_block(*item[1:]))
+    sources = ("the page above" if len(blocks) == 1 else
+               "the page, the other tabs and the files above (the first page is the one open now)")
+    return ("\n\n".join(blocks) +
             ("\n\nThe conversation about this page so far:\n" + earlier if earlier else "") +
-            "\n\nUsing the page above, answer the question below in at most 180 words, using Markdown where it "
-            "helps. If the page doesn't cover it, say so briefly, then answer from general knowledge if you "
-            "can.\n\nQuestion: " + question)
+            f"\n\nUsing {sources}, answer the question below in at most {180 if len(blocks) == 1 else 260} words, "
+            "using Markdown where it helps. If they don't cover it, say so briefly, then answer from general "
+            "knowledge if you can.\n\nQuestion: " + question)
+
+
+def read_file(path) -> str:
+    """A file's text, for the conversation: a PDF's words (where Qt can read PDFs), a Word, Excel or PowerPoint file's,
+    or the file as text. Raises OSError or ValueError, with what's wrong, if it can't be read."""
+    from pathlib import Path
+    from . import office_text
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix in office_text.SUFFIXES:
+        return office_text.read(path, FILE_TEXT_LIMIT)
+    if suffix in office_text.OLDER:
+        raise ValueError(f"it's in Office's older format: save it as {office_text.OLDER[suffix]} first")
+    if path.stat().st_size > FILE_BYTES_LIMIT:
+        raise ValueError("it's too big (5 MB at most)")
+    if path.suffix.lower() == ".pdf":
+        try:
+            from PyQt6.QtPdf import QPdfDocument
+        except ImportError:
+            raise ValueError("PDFs can't be read here") from None
+        document = QPdfDocument(None)
+        document.load(str(path))
+        if document.pageCount() <= 0:
+            raise ValueError("it isn't a PDF that can be read")
+        words = []
+        for page in range(document.pageCount()):
+            words.append(document.getAllText(page).text())
+            if sum(map(len, words)) > FILE_TEXT_LIMIT:
+                break
+        document.close()
+        return "\n\n".join(words)
+    data = path.read_bytes()
+    if b"\0" in data[:4096]:
+        raise ValueError("it isn't a text file")
+    return data.decode("utf-8", errors="replace")
+
+
+def saved_prompts(store) -> list[dict]:
+    kept = store.settings.get(PROMPTS_SETTING)
+    return [p for p in kept if isinstance(p, dict) and isinstance(p.get("name"), str)
+            and isinstance(p.get("text"), str) and p["text"].strip()] if isinstance(kept, list) else []
+
+
+def expand_prompt(store, typed: str) -> str:
+    """"/name" (and anything after it) as the saved prompt it names, with the rest added; anything else as typed."""
+    if not typed.startswith("/"):
+        return typed
+    word, _, rest = typed[1:].partition(" ")
+    found = next((p for p in saved_prompts(store) if p["name"].lower().replace(" ", "") == word.lower()), None)
+    return found["text"] + (("\n\n" + rest.strip()) if rest.strip() else "") if found else typed
 
 
 def transcript(turns) -> str:
     """The conversation as Markdown: each question in bold, then its answer."""
     parts = []
-    for question, answer in turns:
+    for question, answer, *_ in turns:
         parts.append(f"**{question}**\n\n{answer or '*Reading the page…*'}")
     return "\n\n\u00a0\n\n".join(parts)  # (a little space between them: a rule drew a hard line across)
 
@@ -98,7 +177,7 @@ class ChatWindow(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), self.chat.browser.theme.gradient(self.width(), self.height()))
+        self.chat.browser.theme.paint(p, self.rect(), self.width(), self.height())
         p.end()
 
     def remember(self):
@@ -117,7 +196,7 @@ class ChatWindow(QWidget):
 
     def closeEvent(self, event):
         """Its red button: the panel's put away (popped out it stays, for next time)."""
-        self.chat.cancel()
+        self.chat.stop_all()
         event.accept()
 
 
@@ -131,7 +210,8 @@ class PageChat(QFrame):
         self.tab = None
         self.chats: dict[str, list[list[str]]] = {}  # tab id → [[question, answer], …]
         self.request = None
-        self._asking_tab = None
+        self._asking_tab = self._asking_row = None
+        self.queue: list[dict] = []  # [{"tab", "question", "shown"}]: asked meanwhile, each sent as its turn comes
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 4, 2, 0)  # (it's on the window's colors: the gap round the page is its margin)
@@ -178,11 +258,39 @@ class PageChat(QFrame):
             self.starter_buttons.append(button)
         layout.addLayout(self.starters)
 
+        self.added: dict[str, list[dict]] = {}  # tab id → [{"kind": "tab", "tab"} or {"kind": "file", "name", "text"}]
+        self.added_row = QVBoxLayout()  # (what's been added: a chip each, ✕ to take it out)
+        self.added_row.setSpacing(4)
+        layout.addLayout(self.added_row)
+        self.queue_row = QVBoxLayout()  # (the questions waiting: ✕ takes one back)
+        self.queue_row.setSpacing(4)
+        layout.addLayout(self.queue_row)
+
         self.input = QLineEdit()
         self.input.setObjectName("PageChatInput")
-        self.input.setPlaceholderText("Ask about this page…")
         self.input.returnPressed.connect(lambda: self.ask(self.input.text()))
         layout.addWidget(self.input)
+
+        tools = QHBoxLayout()
+        tools.setSpacing(4)
+        self.add_btn = QPushButton("+  Add tabs or files")
+        self.add_btn.setObjectName("PageChatAdd")
+        self.add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_btn.clicked.connect(self.show_add_menu)
+        self.prompts_btn = self._icon_button("ph.lightning", "Saved prompts, and scheduling a question",
+                                             self.show_prompts_menu)
+        self.mic_btn = self._icon_button("ph.microphone", "Ask out loud (macOS Dictation)", self.dictate)
+        self.stop_btn = self._icon_button("ph.stop-fill", "Stop this answer (the next question waiting is asked)",
+                                          self.stop)
+        self.stop_btn.hide()
+        from . import macos
+        self.mic_btn.setVisible(macos._cocoa())  # (macOS's own Dictation: on a Mac)
+        tools.addWidget(self.add_btn)
+        tools.addStretch(1)
+        tools.addWidget(self.stop_btn)
+        tools.addWidget(self.prompts_btn)
+        tools.addWidget(self.mic_btn)
+        layout.addLayout(tools)
         self.edge = ChatEdge(self)
         self.hide()
         self.restyle()
@@ -191,6 +299,7 @@ class PageChat(QFrame):
         """The Space's colors changed (or it moved): the buttons' icons and its edge follow."""
         on_top = self.browser.store.settings.get(ON_TOP_SETTING, True)
         icons = ((self.new_btn, "ph.arrow-counter-clockwise"), (self.close_btn, "ph.x"),
+                 (self.prompts_btn, "ph.lightning"), (self.stop_btn, "ph.stop-fill"), (self.mic_btn, "ph.microphone"),
                  (self.pop_btn, "ph.arrow-square-in" if self.popped else "ph.arrow-square-out"),
                  (self.pin_btn, "ph.push-pin-fill" if on_top else "ph.push-pin"))
         for button, icon in icons:
@@ -240,7 +349,7 @@ class PageChat(QFrame):
     def toggle(self):
         """⇧⌘A: open it where it was last (beside the page or in its window), or put it away."""
         if self.is_open():
-            self.cancel()
+            self.stop_all()
             if self.popped:
                 self.window_.hide()
             else:  # (the page area crossfading as it takes the room back, as for the web panel and Split View)
@@ -346,8 +455,8 @@ class PageChat(QFrame):
         if self.isVisible():
             self.refresh()
 
-    def _askable(self) -> bool:
-        tab = self.tab
+    def _askable(self, tab=None) -> bool:
+        tab = tab or self.tab
         return (tab is not None and tab.view is not None and hasattr(tab.view, "page")
                 and tab.url.startswith(("http://", "https://", "file:")))
 
@@ -365,51 +474,375 @@ class PageChat(QFrame):
             self.view.setMarkdown(transcript(turns) or f"*Ask {self.browser.assistant_name(ai)} anything about "
                                                        "this page, then follow up.*")
             self.view.verticalScrollBar().setValue(self.view.verticalScrollBar().maximum())
-        for button in self.starter_buttons:
+        self._fill_saved_starters()
+        for button in self.starter_buttons + self.saved_starters:
             button.setVisible(askable and ai is not None and not turns)
-        self.input.setEnabled(askable and ai is not None)
-        self.new_btn.setVisible(bool(turns))
+        ready = askable and ai is not None
+        self.input.setEnabled(ready)
+        for button in (self.add_btn, self.prompts_btn, self.mic_btn):
+            button.setEnabled(ready)
+        self.new_btn.setVisible(bool(turns) or bool(self._added()))
+        self.stop_btn.setVisible(tab is not None and self._asking_tab is tab)
+        self.input.setPlaceholderText("Ask a follow-up: it's next" if self._asking_tab is not None else
+                                      "Ask about this page… (/ for a saved prompt)")
+        self._fill_added()
+        self._fill_queue()
+
+    # --- Other tabs and files, asked about along with the page ---------------------------------------------
+
+    def _added(self, tab=None) -> list[dict]:
+        tab = tab or self.tab
+        if tab is None:
+            return []
+        items = self.added.get(tab.id, [])
+        # (a tab added that's since closed: gone from it)
+        items[:] = [i for i in items if i["kind"] == "file" or self.browser.store.locate(i["tab"]) is not None]
+        return items
+
+    def _fill_added(self):
+        # (only when they've changed: made again with each piece of an answer, a ✕ was gone before it was let go of)
+        shown = [(id(e["tab"]), e["tab"].label) if e["kind"] == "tab" else (id(e), e["name"]) for e in self._added()]
+        if shown == getattr(self, "_added_shown", []):
+            return
+        self._added_shown = shown
+        while self.added_row.count():
+            item = self.added_row.takeAt(0)
+            if item.widget() is not None:
+                item.widget().hide()
+                item.widget().deleteLater()
+        for entry in self._added():
+            name = entry["tab"].label if entry["kind"] == "tab" else entry["name"]
+            chip = QPushButton(("▭  " if entry["kind"] == "tab" else "📄  ") + name + "   ✕")
+            chip.setObjectName("PageChatChip")
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setToolTip(f"Asked about along with the page · click to take it out")
+            chip.clicked.connect(lambda _=False, e=entry: self.remove_added(e))
+            self.added_row.addWidget(chip)
+
+    def _fill_queue(self):
+        waiting = [q for q in self.queue if q["tab"] is self.tab]
+        shown = [id(q) for q in waiting]
+        if shown == getattr(self, "_queue_shown", []):
+            return
+        self._queue_shown = shown
+        while self.queue_row.count():
+            widget = self.queue_row.takeAt(0).widget()
+            widget.hide()
+            widget.deleteLater()
+        for entry in waiting:
+            chip = QPushButton()
+            chip.setObjectName("PageChatChip")
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setText("Next:  " + chip.fontMetrics().elidedText(
+                " ".join(entry["shown"].split()), Qt.TextElideMode.ElideRight, max(self.width() - 110, 80)) + "   ✕")
+            chip.setToolTip(plain_tip(f"{entry['shown']}\nWaiting for the answer before it · click to take it back"))
+            chip.clicked.connect(lambda _=False, e=entry: self.unqueue(e))
+            self.queue_row.addWidget(chip)
+
+    def unqueue(self, entry):
+        self.queue = [q for q in self.queue if q is not entry]
+        self.refresh()
+
+    def remove_added(self, entry):
+        items = self._added()
+        if entry in items:
+            items.remove(entry)
+        self.refresh()
+
+    def addable_tabs(self) -> list:
+        """Tabs that can be added: this Space's and your Favorites, open on a web page, not the one you're on."""
+        store = self.browser.store
+        from .models import walk_tabs
+        space = store.active_space
+        tabs = [*store.favorites, *walk_tabs(space.pinned), *space.today] if space is not None else []
+        have = {id(i["tab"]) for i in self._added() if i["kind"] == "tab"}
+        return [t for t in tabs if t is not self.tab and id(t) not in have
+                and t.url.startswith(("http://", "https://", "file:"))]
+
+    def add_tab(self, tab):
+        items = self.added.setdefault(self.tab.id, [])
+        if len(items) >= MAX_ADDED:
+            self.browser.toast(f"{MAX_ADDED} tabs and files at most")
+            return
+        items.append({"kind": "tab", "tab": tab})
+        self._keep_awake(tab)
+        self.refresh()
+
+    def _keep_awake(self, tab):
+        """An added tab's page is there to be read: woken if it's asleep, and counted as used, so it isn't put straight
+        back (a page asleep never answers)."""
+        tab.last_active = time.time()
+        self.browser._ensure_view(tab)
+        if hasattr(tab.view, "page") and \
+                tab.view.page().lifecycleState() != QWebEnginePage.LifecycleState.Active:
+            tab.view.page().setLifecycleState(QWebEnginePage.LifecycleState.Active)
+        tab.changed.emit()
+
+    def _read_tab(self, tab, wanted, done):
+        """An added tab's text, once its page is there: done(text), or done("") if it can't be read in time.
+        `wanted`: whether it's still being waited for."""
+        over = []
+
+        def finish(text):
+            if not over:
+                over.append(1)
+                done(text)
+
+        def look(empty=0):
+            if over or not wanted():
+                return
+            view = tab.view
+            if view is None or sip.isdeleted(view) or not hasattr(view, "page"):
+                finish("")
+            elif view.page().isLoading():
+                QTimer.singleShot(200, lambda: look(empty))
+            else:
+                # (nothing yet: it's only just started, or it draws itself with scripts)
+                view.page().toPlainText(lambda text: finish(text) if text.strip() or empty >= READ_TRIES else
+                                        QTimer.singleShot(400, lambda: look(empty + 1)))
+        self._keep_awake(tab)
+        QTimer.singleShot(READ_MS, lambda: finish(""))
+        look()
+
+    def add_files(self, paths):
+        items = self.added.setdefault(self.tab.id, [])
+        from pathlib import Path
+        for path in paths:
+            if len(items) >= MAX_ADDED:
+                self.browser.toast(f"{MAX_ADDED} tabs and files at most")
+                break
+            try:
+                text = read_file(path)
+            except (OSError, ValueError) as error:
+                self.browser.toast(f"Couldn't add {Path(path).name}: {error}")
+                continue
+            items.append({"kind": "file", "name": Path(path).name, "text": text})
+        self.refresh()
+
+    def show_add_menu(self):
+        from PyQt6.QtCore import QPoint
+        menu = self.browser._menu(self)
+        tabs = self.addable_tabs()
+        if tabs:
+            menu.addSection("Tabs")
+        for tab in tabs[:30]:
+            action = menu.addAction(tab.label)
+            action.triggered.connect(lambda _=False, t=tab: self.add_tab(t))
+        if not tabs:
+            empty = menu.addAction("No other tabs open in this Space")
+            empty.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("Files…").triggered.connect(self.choose_files)
+        menu.exec(self.add_btn.mapToGlobal(QPoint(0, self.add_btn.height())))
+
+    def choose_files(self):
+        from PyQt6.QtWidgets import QFileDialog
+        paths, _ = QFileDialog.getOpenFileNames(self.window_ if self.popped else self.browser,
+                                                "Add Files to the Conversation", "", TEXT_FILES)
+        if paths:
+            self.add_files(paths)
+
+    # --- Asking out loud ----------------------------------------------------------------------------------
+
+    def dictate(self):
+        """macOS's Dictation, into the box: say your question, then press Return (or the 🎤 again to stop)."""
+        from . import macos
+        self.input.setFocus()
+        if not macos.start_dictation():
+            self.browser.toast("Turn on Dictation in System Settings → Keyboard to ask out loud")
+
+    # --- Saved prompts ------------------------------------------------------------------------------------
+
+    def _fill_saved_starters(self):
+        saved = saved_prompts(self.browser.store)
+        names = [(p["name"], p["text"]) for p in saved]
+        if names == getattr(self, "_saved_names", None):
+            return
+        self._saved_names = names
+        for button in getattr(self, "saved_starters", []):
+            self.starters.removeWidget(button)
+            button.deleteLater()
+        self.saved_starters = []
+        for prompt in saved[:4]:
+            button = QPushButton("⚡ " + prompt["name"])
+            button.setObjectName("PageChatStarter")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _=False, p=prompt: self.ask(p["text"], shown=p["name"]))
+            self.starters.insertWidget(len(self.saved_starters), button)  # (yours first)
+            self.saved_starters.append(button)
+
+    def _question_to_keep(self) -> str:
+        """What "Save as a prompt" and "Schedule" keep: what's typed, or else the last question asked."""
+        typed = self.input.text().strip()
+        if typed:
+            return expand_prompt(self.browser.store, typed)
+        turns = self.chats.get(self.tab.id, []) if self.tab is not None else []
+        return turns[-1][2] if turns and len(turns[-1]) > 2 else (turns[-1][0] if turns else "")
+
+    def show_prompts_menu(self):
+        from PyQt6.QtCore import QPoint
+        store = self.browser.store
+        menu = self.browser._menu(self)
+        saved = saved_prompts(store)
+        for prompt in saved:
+            action = menu.addAction(f"{prompt['name']}   /{prompt['name'].lower().replace(' ', '')}")
+            action.setToolTip(prompt["text"])
+            action.triggered.connect(lambda _=False, p=prompt: self.ask(p["text"], shown=p["name"]))
+        if not saved:
+            hint = menu.addAction("No saved prompts yet: type a question, then save it here")
+            hint.setEnabled(False)
+        menu.addSeparator()
+        question = self._question_to_keep()
+        short = (question[:40] + "…") if len(question) > 40 else question
+        save = menu.addAction(f"Save “{short}” as a Prompt…" if question else "Save as a Prompt…")
+        save.setEnabled(bool(question))
+        save.triggered.connect(lambda: self.save_prompt(question))
+        if saved:
+            remove = menu.addMenu("Remove a Prompt")
+            for prompt in saved:
+                remove.addAction(prompt["name"]).triggered.connect(lambda _=False, p=prompt: self.remove_prompt(p))
+        watch = self.browser.feature("page_watch")
+        if watch is not None:
+            menu.addSeparator()
+            schedule = menu.addAction(f"Ask “{short}” Every…" if question else "Schedule a Question…")
+            schedule.setEnabled(self._askable() and self.tab.url.startswith(("http://", "https://")))
+            schedule.triggered.connect(lambda: watch.schedule_question(self.tab, question))
+        menu.exec(self.prompts_btn.mapToGlobal(QPoint(0, self.prompts_btn.height())))
+
+    def save_prompt(self, text):
+        from . import prompts
+        words = text.split()
+        suggested = " ".join(words[:3]).strip(" ?.,!:;").title() if words else ""
+
+        def named(name):
+            name = name.strip()
+            if not name:
+                return
+            store = self.browser.store
+            kept = [p for p in saved_prompts(store) if p["name"].lower() != name.lower()]
+            kept.append({"name": name[:40], "text": text[:4000]})
+            store.settings[PROMPTS_SETTING] = kept
+            store.schedule_save()
+            self.browser.toast(f"Saved “{name[:40]}” · ⚡ or /{name[:40].lower().replace(' ', '')} asks it")
+            self.refresh()
+        prompts.ask_text(self.window_ if self.popped else self.browser, "Save as a Prompt",
+                         "A short name for it (type / and the name to ask it):", named, text=suggested,
+                         placeholder="Summarize", action="Save")
+
+    def remove_prompt(self, prompt):
+        store = self.browser.store
+        store.settings[PROMPTS_SETTING] = [p for p in saved_prompts(store) if p["name"] != prompt["name"]]
+        store.schedule_save()
+        self.refresh()
+
+    def show_answer(self, tab, question, answer):
+        """A scheduled question's answer (page_watch.py): in the tab's conversation, as if asked just now."""
+        turns = self.chats.setdefault(tab.id, [])
+        if [question, answer] not in turns:  # (its notice clicked twice)
+            turns.append([question, answer])
+        if not self.is_open():
+            self.toggle()
+        self.follow(tab)
 
     # --- Asking --------------------------------------------------------------------------------------------
 
     def ask(self, question, shown=None):
+        typed = question.strip()
+        question = expand_prompt(self.browser.store, typed)
+        if question != typed and shown is None:
+            shown = typed  # (the /name you typed, in the conversation; the prompt's words, to Claude)
         question = question.strip()
-        ai = self.browser.assistant()
-        if not question or not self._askable() or ai is None:
+        if not question or not self._askable() or self.browser.assistant() is None:
             return
-        self.cancel()
-        tab = self.tab
+        if self._asking_tab is not None and len(self.queue) >= MAX_QUEUED:
+            self.browser.toast(f"{MAX_QUEUED} questions can wait at once")  # (what you typed stays in the box)
+            return
+        self.queue.append({"tab": self.tab, "question": question, "shown": shown or question})
+        self.input.clear()
+        self._ask_next()
+
+    def _ask_next(self):
+        """The first question waiting, unless one's being answered: one at a time, so a follow-up knows the answer
+        before it."""
+        while self.queue and self._asking_tab is None:
+            entry = self.queue.pop(0)
+            ai = self.browser.assistant()
+            if ai is not None and self._askable(entry["tab"]):
+                self._send(ai, **entry)
+            else:  # (its tab went on to something that isn't a page, or Claude's been turned off, while it waited)
+                self.browser.toast(f"“{entry['shown'][:40]}” couldn't be asked")
+        self.refresh()
+
+    def _send(self, ai, tab, question, shown):
         turns = self.chats.setdefault(tab.id, [])
         earlier = [list(t) for t in turns]
-        turns.append([shown or question, ""])
-        self.input.clear()
+        # (shown, answer, and what was asked. Kept hold of: a scheduled answer can be added under it meanwhile)
+        row = self._asking_row = [shown, "", question]
+        turns.append(row)
         self._asking_tab = tab
         # (each question its own: by tab alone, a second asked while the first's page text was on its way let both
         # through, answering into the same row, the one left running out of Cancel's reach)
         asked = self._asked = getattr(self, "_asked", 0) + 1
-        self.refresh()
+
+        added = [dict(i) for i in self._added(tab)]
+        asking = lambda: not sip.isdeleted(self) and self._asked == asked
+        read = []  # (each added tab's text, as it comes, then the files'; then asked)
+        page_text = []
+
+        def next_added():
+            if not asking():
+                return
+            while len(read) < len(added):
+                item = added[len(read)]
+                if item["kind"] == "file":
+                    read.append(("file", item["name"], item["text"]))
+                    continue
+                other = item["tab"]
+                self._read_tab(other, asking, lambda text, t=other: (
+                    read.append(("tab", t.label, t.url, text or "(This tab's page couldn't be read.)")), next_added()))
+                return
+            send()
 
         def got_text(text):
-            if tab.view is None or sip.isdeleted(self) or self._asked != asked:
-                return  # (closed, or asked something else meanwhile)
-            request = ai.ask(prompt_for(tab.label, tab.url, text, earlier, question))
-            self.request = request
-            request.partial.connect(lambda answer: self._answer(tab, answer, asked=asked))
-            request.finished.connect(lambda answer: self._answer(tab, answer, done=True, asked=asked))
-            request.failed.connect(lambda message: self._answer(tab, f"**Couldn't ask:** {message}", done=True,
-                                                                asked=asked))
-        tab.view.page().toPlainText(got_text)
+            if page_text or not asking():
+                return  # (stopped, or its tab closed, meanwhile)
+            page_text.append(text)
+            next_added()
 
-    def _answer(self, tab, answer, done=False, asked=None):
-        turns = self.chats.get(tab.id)
-        if not turns or sip.isdeleted(self) or (asked is not None and asked != getattr(self, "_asked", asked)):
-            return  # (an earlier question's: not this one's row)
-        turns[-1][1] = answer
+        def send():
+            request = ai.ask(prompt_for(tab.label, tab.url, page_text[0], earlier, question, read))
+            self.request = request
+            request.partial.connect(lambda answer: self._answer(tab, row, answer, asked))
+            request.finished.connect(lambda answer: self._answer(tab, row, answer, asked, done=True))
+            request.failed.connect(lambda message: self._answer(tab, row, f"**Couldn't ask:** {message}", asked,
+                                                                done=True))
+        if tab is self.browser.current_tab:
+            tab.view.page().toPlainText(got_text)
+            # (a page that never answers mustn't keep the ones waiting behind it)
+            QTimer.singleShot(READ_MS, lambda: got_text("(This page couldn't be read.)"))
+        else:  # (its turn came with another tab in front: it may have gone to sleep)
+            self._read_tab(tab, asking, lambda text: got_text(text or "(This page couldn't be read.)"))
+
+    def _answer(self, tab, row, answer, asked, done=False):
+        if sip.isdeleted(self) or asked != self._asked:
+            return  # (an earlier question's)
+        row[1] = answer
         if done:
             self.request = None
-            self._asking_tab = None
+            self._asking_tab = self._asking_row = None
+            QTimer.singleShot(0, lambda: None if sip.isdeleted(self) else self._ask_next())  # (once this one's over)
         if tab is self.tab:
             self.refresh()
+
+    def stop(self):
+        """This answer, no further; then what's waiting."""
+        self.cancel()
+        self._ask_next()
+
+    def stop_all(self):
+        """Put away: nothing's asked once you can't see it."""
+        self.queue.clear()
+        self.cancel()
 
     def cancel(self):
         self._asked = getattr(self, "_asked", 0) + 1  # (whatever's on its way for the question before: let go)
@@ -417,29 +850,35 @@ class PageChat(QFrame):
             self.request.cancel()
             self.request = None
         if self._asking_tab is not None:
-            turns = self.chats.get(self._asking_tab.id)
-            if turns and not turns[-1][1]:
-                turns.pop()  # (asked and never answered: it goes)
-            elif turns:
+            turns, row = self.chats.get(self._asking_tab.id, []), self._asking_row
+            if not row[1]:
+                turns[:] = [t for t in turns if t is not row]  # (asked and never answered: it goes)
+            else:
                 # (cut off part way: said so, not left as if that were all of it, and sent as such with the next
                 # question)
-                turns[-1][1] += "\n\n*(Stopped)*"
-            self._asking_tab = None
+                row[1] += "\n\n*(Stopped)*"
+            self._asking_tab = self._asking_row = None
 
     def clear(self):
         """A new conversation about this tab."""
+        self.queue = [q for q in self.queue if q["tab"] is not self.tab]
         if self._asking_tab is None or self._asking_tab is self.tab:
             self.cancel()  # (only this tab's question: another's, asked before you switched, went on answering)
         if self.tab is not None:
             self.chats.pop(self.tab.id, None)
-        self.refresh()
+            self.added.pop(self.tab.id, None)  # (and what was added to it)
+        self._ask_next()
         self.input.setFocus()
 
     def forget(self, tab):
         """A tab closed: its conversation goes with it (and its question, if one's being answered)."""
+        self.queue = [q for q in self.queue if q["tab"] is not tab]
         if self._asking_tab is tab:
             self.cancel()
         self.chats.pop(tab.id, None)
+        self.added.pop(tab.id, None)
+        if self.queue:
+            self._ask_next()
 
 
 class PageChatFeature(Feature):

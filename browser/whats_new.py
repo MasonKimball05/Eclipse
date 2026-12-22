@@ -1,5 +1,5 @@
 # What's New: a short tour of what's been added, shown once after an update brings something new
-# (and any time from ⌘T → "What's New"). Bump EDITION when there's a new section at the top.
+# (and any time from ⌘T → "What's New"). The whole list, by part of the app, is release_notes.py. Bump EDITION when there's a new section at the top.
 # A bullet starting "[mine]", or a section whose heading does, is about the maker's own apps: only the maker's
 # copy shows it (see integrations.py).
 
@@ -11,11 +11,58 @@ from .shortcuts import for_here
 from .motion import FadesIn
 from .theme import quiet_scrollbars, stylesheet
 
-EDITION = 37
+EDITION = 38
 SETTING = "whats_new_seen"
 
 NOTES = """
 ## This week
+
+- **Easier to find your way in the sidebar**: an open folder is one card around its tabs, and when the tab you're on
+  has scrolled out of sight, a pill points to it. Click it to go there, and again to go back. The Favorite you're on
+  has a ring around it, and something new shows as a dot.
+- **Dia's top bar, if you'd like it**: Settings → General can put the window's buttons and the address in one bar across
+  the top, with an Add button, the page's title after its site, and every extension's icon. Each is off until you
+  turn it on.
+- **Pick a browser to import from**: Settings → General → Import… shows the browsers on your computer. Pick one, choose
+  what comes with you, and watch it arrive. Firefox, Zen, Dia, Opera and more join Arc, Chrome and Safari, and any
+  other browser can come from its exported bookmarks file. It finds the browsers on a Windows PC now, too.
+- **Updates that get through**: a download that stalls reconnects and carries on from where it stopped. It says how
+  fast it's going, how long is left, and why it's slow or stopped, and you can pause or cancel it.
+- **Updates that wait for you**: *Install When I Quit* downloads an update while you browse and puts it in when you quit.
+  Settings → General can do that for every new version. (On a Mac.)
+- **Fewer "ad blockers aren't allowed" messages on YouTube**: its checks for a blocker no longer find one.
+- **Ask about more than one page**: in Ask About This Page (⇧⌘A), *+ Add tabs or files* brings other tabs and files
+  into the conversation, Word, Excel and PowerPoint files too. Type a follow-up while it's still answering and it's
+  asked next; ■ stops an answer you've seen enough of. Ask out loud with the microphone, keep questions you ask often in the ⚡ menu (or type
+  /name), and schedule one to be asked about the page every day, with each answer sent to you.
+- **Mute a whole site**: right-click a tab that's playing → *Mute This Site*, or turn off Sound in Site Settings. It
+  stays quiet in every tab, whenever you open it, until you unmute it.
+- **Play and pause from a tab's preview**: rest on a tab that's playing something, or has it paused, and its card has a
+  button for it.
+- **Search what you've had open**: the magnifying glass at the bottom of the sidebar (⇧⌘F) lists the tabs you used and
+  closed last, and finds what you type in every Space's tabs and your history. Archived Tabs and Downloads moved in
+  there from the sidebar, which now has room for three Spaces or more, beside Ask, History and the start page.
+- **The start page, whenever you want it**: ⇧⌘H goes to it with your tabs left open, and again goes back. Right-click it
+  (or Settings → Tabs) to hide its parts: the Space's name, the search box, most visited, recently closed.
+- **A cleaner top of the sidebar**: your Space's name sits beside the window's buttons, and when it's narrow, what
+  there's no room for is in a ⋯. Click the name to edit the Space, or go to another profile.
+- **A wider sidebar**: drag it out further than before. More Spaces, Favorites and buttons show as there's room.
+- **A quickly flicked link no longer sticks to the pointer**: on a busy page, a drag could begin after you'd let go, and
+  hold the window until you clicked.
+- **The start page offers to make Eclipse your default browser**, until it is or you close the offer.
+- **Release notes in full**: *All the Details…* below (or Help → Release Notes) lists everything by the part of Eclipse
+  it's about: what's new, changed and fixed.
+- **Settings looks tidier**: switches and menus sit in the middle of their rows, and rows no longer show through
+  the page's title as you scroll.
+- **A tab held over where it already is lights up there**, rather than the sidebar making room for it beside itself.
+- **Tab size**: Settings → General → Tab size sets how big the sidebar's tabs are, by their titles' size in pixels:
+  from 10 to 20, with 13 the default (15 is close to Arc's).
+- **Passkeys on all your computers**: with Sync on and a recovery PIN set, turn on syncing passkeys in Settings →
+  Passwords & Passkeys, on each computer. They're locked with your PIN before they leave.
+- **Passkeys work in more places**: in sign-in forms embedded in a page, on a company's other domains, with sites
+  that lock your data with a passkey, and on Windows with Windows Hello.
+
+## Lately
 
 - **Focus sessions keep away tabs you already had open**: go to a distracting tab from before the session, or have one
   beside you in Split View, and it's kept away too. Starting a session over another no longer leaves pages stuck on
@@ -24,9 +71,6 @@ NOTES = """
   closed it. So did a web panel's.
 - **More for AppleScript and Shortcuts**: start and end a focus session, and see, play, pause and skip what's playing in
   your tabs. (On a Mac.)
-
-## Lately
-
 - **Read Later**: ⇧⌘E keeps the page you're on, with its text, so you can read it without the internet. Or right-click
   a link or a tab. Your list is in the Library (⌘Y), and ⌘T finds what's in it.
 - **Listen to This Page**: an article read aloud in one of your Mac's own voices (⌥⇧⌘L, or *Listen* in Reader View),
@@ -275,6 +319,8 @@ class WhatsNew(FadesIn, QWidget):
         layout.addWidget(text, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.close)
+        details = buttons.addButton("All the Details…", QDialogButtonBox.ButtonRole.ActionRole)
+        details.clicked.connect(lambda: (self.close(), browser.show_release_notes()))
         layout.addWidget(buttons)
 
 
@@ -292,7 +338,13 @@ class NativeWhatsNew(QObject):
             "page": "whats_new", "title": f"What's New in {brand.NAME}", "heading": f"What's New in {brand.NAME}",
             "sections": native.note_sections(for_here(notes(is_maker()))), "width": 620, "height": 640,
             **native.theme_state(self.browser.theme)}, self)
-        self.page.action.connect(lambda name, _: self.close() if name == "close" else None)
+        self.page.action.connect(self._act)
+
+    def _act(self, name, _event):
+        if name in ("close", "details"):
+            self.close()
+        if name == "details":  # (by the part of the app each is about: release_notes.py)
+            self.browser.show_release_notes()
 
     def raise_(self):
         if self.page is not None:
@@ -313,6 +365,8 @@ def window_for(browser):
 
 def show_if_new(browser):
     """After an update with something new: once."""
+    from .release_notes import note_version
+    note_version(browser.store)
     settings = browser.store.settings
     if settings.get(SETTING, 0) >= EDITION:
         return None

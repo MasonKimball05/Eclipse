@@ -7,7 +7,7 @@ from PyQt6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen
 from PyQt6.QtWidgets import QFrame, QGraphicsOpacityEffect, QGridLayout, QLabel, QVBoxLayout, QWidget
 
 from .models import FAVORITES, Folder, walk_folders
-from .sidebar_common import FAVORITE_COLUMNS, INDENT, TAB_MIME, _with_alpha, compact
+from .sidebar_common import FAVORITE_COLUMNS, FAVORITE_WIDE, INDENT, TAB_MIME, row_height, _with_alpha, compact
 from .sidebar_rows import FavoriteTile, FolderRow, TabRow, dragged_tabs
 from .theme import noise_pixmap
 
@@ -161,6 +161,7 @@ class RowReveal(QWidget):
             return
         self.shown = shown
         self._size(shown)
+        self.section.update()  # (an open folder's card grows and shrinks with its rows)
         # (one row leaving drifts down a little as it goes, like Arc's Clear; a folder's rows, going together, don't:
         # moving down while the rows below came up looked like a wobble)
         y, drift = 0, 0 if self.growing or len(self.rows) > 1 else round(6 * (1 - shown))
@@ -409,6 +410,41 @@ class TabSection(DropZone):
             if isinstance(node, Folder) and node.expanded:
                 self._add_rows(node.children, node, depth + 1, reusable, refresh)
 
+    # --- An open folder's card ---------------------------------------------------------------------------
+
+    def folder_cards(self) -> list[QRect]:
+        """Each open folder at the list's top level, drawn as one rounded card holding its row and its tabs (as
+        Dia does), so where a folder ends is plain to see. Closed folders, and folders in folders, are rows."""
+        cards, card = [], None
+        for row, node, _parent, depth in self.entries:
+            if sip.isdeleted(row) or self._holder(row).isHidden():
+                continue
+            if depth == 0:
+                if card is not None:
+                    cards.append(card)
+                card = self._rect(row) if isinstance(node, Folder) and node.expanded and node.children else None
+            elif card is not None:
+                card = card.united(self._rect(row))
+        if card is not None:
+            cards.append(card)
+        return [c for c in cards if c.height() > row_height() + 4]  # (its own row alone, while its tabs fold away: none)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if compact(self.browser) or not self.entries:
+            return
+        cards = self.folder_cards()
+        if not cards:
+            return
+        theme = self.browser.theme
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(_with_alpha(theme.text, 0.10 if theme.dark else 0.08), 1))
+        p.setBrush(_with_alpha(theme.text, 0.05 if theme.dark else 0.04))
+        for card in cards:
+            p.drawRoundedRect(QRectF(card).adjusted(0.5, -1.5, -0.5, 1.5), 11, 11)
+        p.end()
+
     def _line(self, y, depth):
         x = 6 + depth * INDENT
         return QRect(x, max(y, 0), self.width() - x - 6, 2)
@@ -599,7 +635,8 @@ class FavoritesGrid(DropZone):
             self.hint.show()
 
     def _columns_that_fit(self) -> int:
-        """How many tiles fit side by side at this width (up to FAVORITE_COLUMNS)."""
+        """How many tiles fit side by side at this width (up to FAVORITE_COLUMNS, or more in a wide
+        sidebar)."""
         sidebar = self.browser.sidebar if hasattr(self.browser, "sidebar") else None
         if compact(self.browser):
             return 1  # (collapsed: one above another)
@@ -611,7 +648,7 @@ class FavoritesGrid(DropZone):
             not sip.isdeleted(t) for t in self.tiles) else 0
         if tile <= 0:
             return FAVORITE_COLUMNS
-        return max(1, min(FAVORITE_COLUMNS, (room + 6) // (tile + 6)))
+        return max(1, min(max(FAVORITE_COLUMNS, (room + 6) // (FAVORITE_WIDE + 6)), (room + 6) // (tile + 6)))
 
     def refit(self):
         """The sidebar changed width: as many columns as fit now."""
@@ -685,7 +722,7 @@ class ListFade(QWidget):
         image.setDevicePixelRatio(ratio)
         image.fill(Qt.GlobalColor.transparent)
         p = QPainter(image)
-        p.fillRect(self.rect(), theme.gradient(surface.width(), surface.height(), offset.x(), offset.y()))
+        theme.paint(p, self.rect(), surface.width(), surface.height(), offset.x(), offset.y())
         if theme.grain and not floating:
             p.drawTiledPixmap(self.rect(), noise_pixmap(), QPoint(offset.x() % 128, offset.y() % 128))
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)

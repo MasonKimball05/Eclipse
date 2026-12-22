@@ -70,6 +70,10 @@ def describe(browser, tab) -> tuple[list[dict], dict]:
         values["zoom"] = _zoom_value(current)
         content.append({"id": "zoom", "kind": "menu", "label": "Zoom", "value": values["zoom"],
                         "options": [{"value": _zoom_value(z), "label": f"{round(z * 100)}%"} for z in ZOOM_STEPS]})
+    sites = browser.feature("site_mute")
+    if sites is not None and not private:
+        values["sound"] = not sites.is_muted(tab.url)
+        content.append({"id": "sound", "kind": "toggle", "label": "Sound", "value": values["sound"]})
     if browser.page_index.enabled:
         values["search"] = page_index.indexable(tab.url, page_index.skipped_sites(settings))
         content.append({"id": "search", "kind": "toggle", "label": "Keep pages for page search",
@@ -175,6 +179,8 @@ def apply_changes(browser, tab, host, origin, profile, started: dict, now: dict)
             if tab.view is not None and not sip.isdeleted(tab.view):
                 tab.view.setZoomFactor(factor)
             browser.sidebar.update_zoom()
+        elif key == "sound":
+            browser.feature("site_mute").set_muted(tab.url, not value)
         elif key == "search":
             if value:
                 for entry in list(page_index.skipped_sites(settings)):

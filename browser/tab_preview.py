@@ -2,14 +2,17 @@
 # looked when you last left it, with its title and address. Once one is showing, moving to the next
 # tab shows its preview straight away, the way tooltips do. The pictures are the small ones the
 # window keeps for the ⌃Tab switcher, so previews cost nothing until you look at one. Under the title: the
-# site, whether the tab's asleep or kept awake, and how much memory its page is using.
+# site, whether the tab's asleep or kept awake, and how much memory its page is using. A tab that's playing something, or
+# has it paused, gets a Play/Pause button too, and its card stays while the pointer goes over to it.
 
 import html
 
 from PyQt6 import sip
-from PyQt6.QtCore import QPoint, QRectF, Qt, QTimer, QUrl, QUrlQuery
+from PyQt6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QUrl, QUrlQuery
 from PyQt6.QtGui import QFontMetrics, QPainter, QPainterPath, QPixmap
-from PyQt6.QtWidgets import QFrame, QLabel, QVBoxLayout
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout
+
+import qtawesome as qta
 
 from . import memory, motion
 from .models import display_host
@@ -17,6 +20,7 @@ from .models import display_host
 SETTING = "tab_previews"
 DELAY_MS = 550  # the pointer resting on a tab before its preview shows
 WARM_MS = 400   # after one goes, how long the next tab's still shows at once
+GRACE_MS = 350  # off the tab, the time to get across to its card's Play button
 WIDTH = 260
 GAP = 16        # between the sidebar and the card (clear of the page's own edge, too)
 ASPECT = 0.625  # the picture: the top of the page, 16:10
@@ -121,7 +125,8 @@ class TabPreview(QFrame):
         super().__init__(browser)
         self.browser = browser
         self.setObjectName("TabPreview")
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)  # never in the pointer's way
+        # (never in the pointer's way, but for one with a Play button: see _set_media)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFixedWidth(WIDTH)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 10)
@@ -141,14 +146,32 @@ class TabPreview(QFrame):
         layout.addWidget(self.picture)
         layout.addWidget(self.live)
         layout.addSpacing(3)
+        words, under = QVBoxLayout(), QHBoxLayout()
+        words.setSpacing(3)
         for label in (self.title, self.host):
             label.setContentsMargins(4, 0, 4, 0)
-            layout.addWidget(label)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, label.sizePolicy().verticalPolicy())  # (never the button's room)
+            words.addWidget(label)
+        self.play_btn = QToolButton()
+        self.play_btn.setObjectName("TabPreviewPlay")
+        self.play_btn.setFixedSize(30, 30)
+        self.play_btn.setIconSize(QSize(15, 15))
+        self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.play_btn.clicked.connect(self._play_or_pause)
+        self.play_btn.hide()
+        under.addLayout(words, 1)
+        under.addWidget(self.play_btn)
+        layout.addLayout(under)
         self.row = None
+        self._tab = None  # (the one the card's about: its row is gone once the pointer's off it)
+        self._media: tuple = (None, None)  # (the row it was read for, its media paused or not, None: none)
+        self._inside = False  # the pointer's on the card itself
+        self._grace = QTimer(self, singleShot=True, interval=GRACE_MS, timeout=self._go)
         self._warm = False
         self._live: dict[str, list] = {}  # tab id → what was read from it (newest mail, what's coming up)
         self._live_for = None  # (the row those were read for)
         self._timer = QTimer(self, singleShot=True, interval=DELAY_MS, timeout=self._show)
+        self._swap = QTimer(self, singleShot=True, interval=GRACE_MS, timeout=self._show)
         self._cool = QTimer(self, singleShot=True, interval=WARM_MS, timeout=self._cool_down)
         self.hide()
 
@@ -161,7 +184,13 @@ class TabPreview(QFrame):
             return
         self.row = row
         self._cool.stop()
-        if self.isVisible() or self._warm:
+        self._grace.stop()
+        self._swap.stop()
+        self._read_media(row)
+        if self.isVisible() and not self.play_btn.isHidden() and self._tab is not row.tab:
+            # The way to the card's button goes over the tabs under this one: theirs come once the pointer rests on one
+            self._swap.start()
+        elif self.isVisible() or self._warm:
             self._show()
         else:
             self._read_live(row)  # (while it waits: ready by the time it shows, so it doesn't change size then)
@@ -172,10 +201,30 @@ class TabPreview(QFrame):
             return
         self.row = None
         self._timer.stop()
-        if self.isVisible():
-            self._warm = True
-            self._cool.start()
-            motion.fade(self, False, 90)
+        self._swap.stop()
+        if self.isVisible() and self.play_btn.isHidden():
+            self._go()
+        elif self.isVisible() and not self._inside:
+            self._grace.start()  # (on its way to the button, maybe)
+
+    def _go(self):
+        self._warm = True
+        self._cool.start()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)  # (going: a click's for the page again)
+        motion.fade(self, False, 90)
+
+    def enterEvent(self, event):
+        self._inside = True
+        self._grace.stop()
+        self._swap.stop()
+
+    def leaveEvent(self, event):
+        self._inside = False
+        if self.row is None and self.isVisible():
+            self._grace.start()
+
+    def mousePressEvent(self, event):
+        event.accept()  # (on the card, not through it to the window)
 
     def dismiss(self):
         """A click, a drag, a Space switch: gone now, and the next one waits again."""
@@ -183,6 +232,9 @@ class TabPreview(QFrame):
         self._warm = False
         self._timer.stop()
         self._cool.stop()
+        self._grace.stop()
+        self._swap.stop()
+        self._inside = False
         self.hide()
 
     def _cool_down(self):
@@ -196,6 +248,8 @@ class TabPreview(QFrame):
         if tab is self.browser.current_tab:  # (it's right there on screen)
             self.hide()
             return
+        self._tab = tab
+        self._set_media(self._media[1] if self._media[0] is row else None)
         thumbnail = self.browser.thumbnails.get(tab.id)
         inner = WIDTH - 16
         if thumbnail is not None and not thumbnail.isNull():
@@ -209,20 +263,60 @@ class TabPreview(QFrame):
         self._set_live(row, items)
         if items is None:
             self._read_live(row)  # (not read yet: shown when it comes)
+        room = inner - 8 - (0 if self.play_btn.isHidden() else 40)
         metrics = QFontMetrics(self.title.font())
-        self.title.setText(metrics.elidedText(tab.label, Qt.TextElideMode.ElideRight, (inner - 8) * 2 - 24))
+        self.title.setText(metrics.elidedText(tab.label, Qt.TextElideMode.ElideRight, room * 2 - 24))
         sleeping = self.browser.is_sleeping(tab)
         state = ["Sleeping" if sleeping else "Kept awake" if tab.awake else ""]
         if not sleeping:
             state.append(memory_text(self.browser, tab))
         host = display_host(tab.url) or tab.url
-        self.host.setText("  ·  ".join([host] + [s for s in state if s]))
+        self.host.setText(QFontMetrics(self.host.font()).elidedText(
+            "  ·  ".join([host] + [s for s in state if s]), Qt.TextElideMode.ElideRight, room))
         self.layout().activate()
         self.setFixedHeight(self.layout().sizeHint().height())
         self._place(row)
         self.raise_()
         if not self.isVisible() or getattr(self, "_pb_fade_target", True) is False:
             motion.fade(self, True, 120)
+
+    # --- Its Play button -------------------------------------------------------------------------------------
+
+    def _awake(self, tab) -> bool:
+        """(Asked anything, a page that's asleep never answers)"""
+        return tab is not None and hasattr(tab.view, "page") and not self.browser.is_sleeping(tab)
+
+    def _read_media(self, row):
+        def got(paused):
+            if self.row is not row or sip.isdeleted(row):
+                return
+            self._media = (row, paused)
+            if self.isVisible() and self._tab is row.tab:  # (shown before it came)
+                self._show() if (paused is None) != self.play_btn.isHidden() else self._set_media(paused)
+        player = self.browser.feature("now_playing")
+        if player is not None and self._awake(row.tab):
+            player.read_media(row.tab, got)
+
+    def _set_media(self, paused):
+        """Its button (paused: True or False), or none (None): then the pointer goes through the card as ever."""
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, paused is None)
+        self.play_btn.setVisible(paused is not None)
+        if paused is not None:
+            self.play_btn.setIcon(qta.icon("ph.play-fill" if paused else "ph.pause-fill",
+                                           color=self.browser.theme.panel_text))
+            self.play_btn.setToolTip("Play" if paused else "Pause")
+
+    def _play_or_pause(self):
+        tab = self._tab
+        if not self._awake(tab):
+            self.dismiss()
+            return
+        player = self.browser.feature("now_playing")
+
+        def got(paused):
+            if self._tab is tab and paused is not None and not self.play_btn.isHidden():
+                self._set_media(paused)
+        player.play_or_pause(tab, lambda: self._awake(tab) and player.read_media(tab, got))
 
     def _read_live(self, row):
         """A mail or calendar tab: its newest, read from its page, shown in the picture's place when they come."""

@@ -63,6 +63,8 @@ class FullScreen:
                 self.showMaximized()
             else:
                 self.showNormal()
+        if (top_bar := self.feature("top_bar")) is not None:
+            top_bar.fit_fullscreen()
         self.content.set_rounded(not self._fullscreen)
         self._update_content_margins()
 

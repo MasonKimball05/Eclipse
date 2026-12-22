@@ -76,6 +76,7 @@ class Menus:
         from .window_layout import COMPACT_SETTING
         cmds = [
             ("New Space", "ph.plus", self.new_space),
+            ("Start Page", "ph.house", self.show_start_page),
             ("Toggle Sidebar", "ph.arrows-out-simple", self.toggle_sidebar),
             ("Expand Sidebar" if self.store.settings.get(COMPACT_SETTING) else "Collapse Sidebar to Icons",
              "ph.caret-double-left",  # (the setting: spread out on hover, the sidebar itself is full width for now)
@@ -106,6 +107,7 @@ class Menus:
             ("Reopen Closed Tab", "ph.clock-counter-clockwise", self.reopen_closed_tab),
             ("Reader View", "ph.book-open", self.toggle_reader),
             ("What's New", "ph.gift", self.show_whats_new),
+            ("Release Notes", "ph.list-bullets", self.show_release_notes),
             ("Show Crash Logs", "ph.bug", self.show_crash_logs),
             ("Send Feedback…", "ph.chat-teardrop-text", self.send_feedback),
             ("Open Developer Tools", "ph.terminal-window", self.open_devtools),
@@ -177,7 +179,9 @@ class Menus:
         add(file, "Back Up Everything…", "", self.back_up)
         add(file, "Restore from Backup…", "", self.restore_backup)
         prefs = QAction("Settings…", self)
-        prefs.setMenuRole(QAction.MenuRole.PreferencesRole)  # the app menu's "Settings…" (⌘,) on macOS
+        # (in the app menu on macOS, as "Settings…": Qt's PreferencesRole would put it in the same place, but always
+        # titled "Preferences…", whatever the action says, as macOS called it before Ventura)
+        prefs.setMenuRole(QAction.MenuRole.ApplicationSpecificRole)
         prefs.setShortcut(QKeySequence("Ctrl+,"))
         prefs.triggered.connect(lambda _=False: self.open_settings())
         file.addAction(prefs)
@@ -246,6 +250,7 @@ class Menus:
         history = bar.addMenu("History")
         add(history, "Back", "Ctrl+[", self.go_back)
         add(history, "Forward", "Ctrl+]", self.go_forward)
+        add(history, "Start Page", "Ctrl+Shift+H", self.show_start_page)
         history.addSeparator()
         add(history, "Library", "Ctrl+Y", self.open_library)
         add(history, "Archived Tabs", "", lambda: self.open_library("archive"))
@@ -296,6 +301,7 @@ class Menus:
         help_menu = bar.addMenu("Help")
         add(help_menu, "Send Feedback…", "", self.send_feedback)
         add(help_menu, "What's New", "", self.show_whats_new)
+        add(help_menu, "Release Notes", "", self.show_release_notes)
         add(help_menu, "Show Crash Logs", "", self.show_crash_logs)
         # The features' own items (and menus)
         menus = {"File": file, "Edit": edit, "View": view, "History": history, "Tabs": tabs, "Spaces": spaces,

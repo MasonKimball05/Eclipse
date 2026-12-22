@@ -121,6 +121,9 @@ def in_the_background(qapp):
     from browser import listen
     listen.ENGINE = "mock"  # (nothing's ever read out loud: Qt's silent engine)
     native.KEEP_BEHIND = True  # (native pages open behind everything too)
+    # No test starts a real drag, whatever you're doing with your mouse: it would be on your pointer, and wait for you
+    from browser import macos
+    macos.button_held = lambda: False
     behind = Behind()
     qapp.installEventFilter(behind)
     yield
@@ -171,8 +174,9 @@ def bad_https(site, tmp_path_factory):
 
 
 @pytest.fixture
-def window(data_dir, qapp):
-    """A real MainWindow on a throwaway profile, closed again after the test."""
+def window(data_dir, qapp, request):
+    """A real MainWindow on a throwaway profile, closed again after the test. (@pytest.mark.start_with({…}): opened with
+    those settings already on.)"""
     from browser import storage
     from browser.models import Store
     from browser.webview import build_profile
@@ -185,6 +189,8 @@ def window(data_dir, qapp):
     store.settings["up_next"] = False  # nor your calendar (a meeting coming up would show its card mid-test)
     store.settings["prepare_spaces"] = False  # nor pictures of the next Spaces made while idle (they switch Spaces, unseen)
     store.settings["sidebar_spread"] = False  # nor your real pointer resting on a collapsed sidebar (it would spread)
+    if (marker := request.node.get_closest_marker("start_with")) is not None:
+        store.settings.update(marker.args[0])
     w = MainWindow(store, build_profile(qapp))
     if w.feature("github") is not None:
         w.feature("github").repos.fetched = float("inf")  # never ask GitHub (gh) for your repos from a test

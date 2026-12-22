@@ -64,6 +64,7 @@ struct LibraryView: View {
                     }
                 }
             }
+            .modifier(TitleBarBacking())
             .searchable(text: $search, placement: .toolbar, prompt: "Search")
             .toolbar {
                 if !model.string("clear").isEmpty {

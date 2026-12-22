@@ -56,7 +56,7 @@ PRIVATE_STYLE = f"""
 class _Background(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), THEME.gradient(self.width(), self.height()))
+        THEME.paint(p, self.rect(), self.width(), self.height())
 
 
 class _ThemeHolder:

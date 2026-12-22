@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import QWidget
 
 from . import native
 from .models import PINNED, TODAY, Folder, Tab, walk_tabs
-from .sidebar_common import is_away, tab_icon
+from .sidebar_common import is_away, tab_icon, tab_scale
 from .tab_titles import shown_title
 
 SETTING = "native_sidebar"
@@ -100,10 +100,10 @@ class SpaceBackdrop(QWidget):
         before, after = self.themes
         p = QPainter(self)
         width, height = self.width(), self.height()
-        p.fillRect(event.rect(), before.gradient(width, height))
+        before.paint(p, event.rect(), width, height)
         if self.mix > 0:
             p.setOpacity(self.mix)
-            p.fillRect(event.rect(), after.gradient(width, height))
+            after.paint(p, event.rect(), width, height)
         p.end()
 
 
@@ -193,7 +193,9 @@ class NativeSidebarBody(QObject):
             "selected_id": current.id if current is not None else "",
             "colors": self._colors(theme),
             "compact": bool(side.compact),
+            "name_at_top": bool((name := self.browser.feature("space_name")) is not None and name.there),
             "marked": [t.id for t in side.marked],
+            "tab_scale": tab_scale(),  # (Settings → Appearance → Tab size)
         }
         return state
 

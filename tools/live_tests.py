@@ -23,6 +23,8 @@ MEMORY_CAP_GB = float(os.environ.get("ECLIPSE_TEST_MEMORY_GB", 6))
 SUMMARY = re.compile(r"^=*\s*(\d+ \w+.*) in ([\d.]+)s")
 
 
+STUCK_S = 120  # (the longest a live test takes is well under a minute)
+
 def tree_gb(roots) -> float:
     """The memory held by these processes and everything they started."""
     try:
@@ -55,7 +57,9 @@ def main():
     started = time.monotonic()
     for i in range(1, groups + 1):
         log = tempfile.NamedTemporaryFile("w+", prefix=f"eclipse-live-{i}-", suffix=".txt", delete=False)
-        command = [sys.executable, "-m", "pytest", "tests/live", "--live", "-q", *rest]
+        # (a test that's stuck is named, with where it was, and its group stops: it once sat there for good)
+        command = [sys.executable, "-m", "pytest", "tests/live", "--live", "-q", "-o", f"faulthandler_timeout={STUCK_S}",
+                   "-o", "faulthandler_exit_on_timeout=true", *rest]
         if groups > 1:
             command += ["--shard", f"{i}/{groups}"]
         # (each group's own cap, on its main process, stays as a backstop: its share of the whole)

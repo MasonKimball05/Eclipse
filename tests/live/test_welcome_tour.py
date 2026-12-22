@@ -50,7 +50,7 @@ def test_the_tour_goes_through_every_page_and_back(window, asked):
 def test_importing_from_the_menu_isnt_the_whole_tour(window, asked):
     from browser.welcome import Welcome
     page = Welcome(window)
-    assert page.steps == ["import", "yours"] and page.go.text() == "Import" and not page.dots
+    assert page.steps == ["import"] and page.importing.stage == "pick" and not page.dots
     page.close()
 
 
@@ -98,20 +98,22 @@ def test_moving_on_while_a_browsers_key_is_asked_for_leaves_you_where_you_are(wi
     import threading
     from browser import browser_import, password_store
     from browser.welcome import Welcome
-    allowed = threading.Event()
+    allowed, said = threading.Event(), []
     monkeypatch.setattr(browser_import, "read_chromium", lambda name: browser_import.BrowserImport(name))
     monkeypatch.setattr(password_store, "browser_secret", lambda name: allowed.wait(5) and None)
+    monkeypatch.setattr(window, "toast", lambda text, *a, **k: said.append(text))
     page = Welcome(window, tour=True)
     page.show()
     page.go_to("import")
+    page.importing.tiles[0].click()
     page.go.click()
     assert page.step == "import" and not page.go.isEnabled()
     page.skip.click()
     page.go.click()
     assert page.step == "permissions" and page.go.isEnabled()
     allowed.set()
-    assert wait_until(lambda: not page._importing, 5)
-    assert page.step == "permissions" and "passwords: not brought over" in page.result.text()
+    assert wait_until(lambda: page.importing.stage == "done", 5)
+    assert page.step == "permissions" and "Passwords: not brought over" in said[0]
     page.close()
 
 
@@ -138,31 +140,63 @@ def test_every_command_in_the_command_bar_can_be_drawn(window):
 
 
 def test_safaris_bookmarks_are_picked_by_choosing_its_file(window, asked, monkeypatch):
-    from browser import welcome
+    from browser import import_screen, welcome
     monkeypatch.setattr(welcome, "sources", lambda window: [
         {"name": "Safari", "what": "Bookmarks", "kind": "safari-file", "passwords": False}])
     page = welcome.Welcome(window)
-    (source, chip, passwords), = page.picks
-    assert not chip.isChecked() and passwords is None
+    screen = page.importing
+    screen.tiles[0].click()
+    assert not screen.things.isChecked() and screen.passwords is None and not page.go.isEnabled()
     chosen = [""]
-    monkeypatch.setattr(welcome.QFileDialog, "getOpenFileName", lambda *a: (chosen[0], ""))
-    chip.click()  # (the file picker, canceled: nothing's picked)
-    assert not chip.isChecked() and "file" not in source
+    monkeypatch.setattr(import_screen.QFileDialog, "getOpenFileName", lambda *a: (chosen[0], ""))
+    screen.things.click()  # (the file picker, canceled: nothing's picked)
+    assert not screen.things.isChecked() and not page.go.isEnabled()
     chosen[0] = "/tmp/Safari Bookmarks.html"
-    chip.click()
-    assert chip.isChecked() and chip.text() == "Safari Bookmarks.html" and source["file"] == chosen[0]
+    screen.things.click()
+    assert screen.things.isChecked() and screen.things.text() == "Safari Bookmarks.html" and page.go.isEnabled()
     page.close()
 
 
 def test_many_browsers_scroll_rather_than_squeeze(window, asked, monkeypatch):
-    from browser import welcome
+    from browser import import_screen, welcome
     monkeypatch.setattr(welcome, "sources", lambda window: [
-        {**FOUND[0], "name": name} for name in ("Chrome", "Brave", "Edge", "Vivaldi", "Chromium", "Another")])
+        {**FOUND[0], "name": name} for name in ("Chrome", "Brave", "Edge", "Vivaldi", "Chromium", "Zen", "Another")])
     page = welcome.Welcome(window, tour=True)
     page.show()
     page.go_to("import")
     wait_until(lambda: False, 0.2)
-    assert page.height() == 540 and page.cards.verticalScrollBar().maximum() > 0
-    heights = {box.parentWidget().height() for _source, box, _passwords in page.picks}
-    assert len(heights) == 1 and heights.pop() >= page.picks[0][1].parentWidget().sizeHint().height()
+    assert page.height() == 540 and page.importing.scroll.verticalScrollBar().maximum() > 0
+    assert {tile.height() for tile in page.importing.tiles} == {import_screen.TILE}
     page.close()
+
+
+def test_settings_opens_the_browser_picker_and_another_can_follow(window, asked, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QLabel, QPushButton
+    from browser import import_screen, welcome
+    exported = tmp_path / "bookmarks.html"
+    exported.write_text('<DL><DT><A HREF="https://picked.example/">Picked</A></DL>')
+    monkeypatch.setattr(welcome, "sources", lambda window: [
+        dict(FOUND[0]), {"name": "Another Browser", "what": "From a bookmarks file", "kind": "file", "passwords": False}])
+    monkeypatch.setattr(import_screen.QFileDialog, "getOpenFileName", lambda *a: (str(exported), ""))
+    window.open_settings("general")
+    next(b for b in window._settings.findChildren(QPushButton) if b.text() == "Import…").click()
+    page = window.feature("welcome").welcome
+    screen, height = page.importing, page.height()
+    assert page.steps == ["import"] and screen.stage == "pick" and page.go.isHidden() and page.back.isHidden()
+    QTest.keyClick(screen.tiles[1], Qt.Key.Key_Return)
+    assert screen.stage == "choose" and page.back.isVisible()
+    page.back.click()
+    assert screen.stage == "pick" and screen.pages.currentIndex() == 0
+    screen.tiles[1].click()
+    screen.things.click()
+    page.go.click()
+    assert wait_until(lambda: screen.stage == "done", 5)
+    assert [l.text() for l in screen.findChildren(QLabel, "ImportResult")] == ["1 bookmark"]
+    space = window.store.space("import-imported-bookmarks")
+    assert space.pinned[0].url == "https://picked.example/" and space.pinned[0].thread() is window.thread()
+    wait_until(lambda: False, 0.1)
+    assert page.go.text() == "Done" and page.height() == height
+    screen.another.click()
+    assert screen.stage == "pick"
+    page.close()
+    window._settings.close()

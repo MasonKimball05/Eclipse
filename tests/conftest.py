@@ -104,6 +104,7 @@ def pytest_sessionfinish(session):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "mac: needs macOS (its Keychain, codesign, /bin/sh…): skipped elsewhere")
+    config.addinivalue_line("markers", "start_with(settings): the live window opens with these settings already on")
 
 
 def pytest_collection_modifyitems(config, items):

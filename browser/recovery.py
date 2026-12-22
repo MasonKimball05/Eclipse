@@ -19,6 +19,7 @@ SCRYPT = {"n": 2 ** 17, "r": 8, "p": 1}
 KEY_ACCOUNT = "recovery-key"
 CHECK = b"eclipse-recovery"  # (sealed with the key, so a wrong PIN is told apart from a damaged file)
 _stores = []  # the stores with a copy: passwords, passkeys
+entered = []  # (called with the PIN once it's set, changed or entered: passkey_sync.py tries it on the others' copies)
 
 
 def register(reseal, restore):
@@ -94,7 +95,13 @@ def set_pin(pin: str) -> bool:
                                  "check": seal(new, CHECK, b"check")}, private=True)
     for reseal, _restore in _stores:
         reseal(new, old)
+    _tell(pin)
     return True
+
+
+def _tell(pin: str):
+    for call in list(entered):
+        call(pin)
 
 
 def unlock(pin: str) -> int | None:
@@ -110,4 +117,6 @@ def unlock(pin: str) -> int | None:
     except Exception:  # (InvalidTag: the wrong PIN)
         return None
     secure_store.store(KEY_ACCOUNT, found)
-    return sum(restore(found) for _reseal, restore in _stores)
+    brought = sum(restore(found) for _reseal, restore in _stores)
+    _tell(pin)
+    return brought

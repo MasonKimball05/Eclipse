@@ -261,6 +261,11 @@ class TabOrganizing:
         if audible or muted:
             self._act(menu, "ph.speaker-slash" if not muted else "ph.speaker-high",
                       "Unmute Tab" if muted else "Mute Tab", lambda: self.toggle_mute(tab))
+        sites = self.feature("site_mute")
+        if sites is not None and (audible or muted or sites.is_muted(tab.url)) and sites.can(tab):
+            quiet = sites.is_muted(tab.url)
+            self._act(menu, "ph.speaker-high" if quiet else "ph.speaker-slash",
+                      "Unmute This Site" if quiet else "Mute This Site", lambda: sites.toggle(tab))
         if self.others_audible(tab):
             self._act(menu, "ph.speaker-x", "Mute Other Tabs", lambda: self.mute_other_tabs(tab))
         self._act(menu, "ph.moon-stars" if tab.awake else "ph.sun", "Let Tab Sleep" if tab.awake else "Keep Tab Awake",

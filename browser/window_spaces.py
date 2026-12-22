@@ -26,11 +26,9 @@ class SpaceEditing:
         for old in folder.glob("*" + space_share.SUFFIX):
             old.unlink(missing_ok=True)  # (only the latest is kept: it's there to be sent)
         path = space_share.write(space, folder)
-        title, native = self.sidebar.space_title, self.sidebar.native
-        if native is not None and native.container.isVisible():  # (the native sidebar's Space name)
-            anchor = QRect(native.container.mapTo(self, QPoint(4, 2)), QSize(max(40, native.container.width() // 2), 26))
-        elif title.isVisible():
-            anchor = QRect(title.mapTo(self, QPoint(0, 0)), title.size())
+        if self.sidebar.isVisible():  # (beside the Space's name)
+            name = self.sidebar.space_title_rect()
+            anchor = QRect(self.mapFromGlobal(name.topLeft()), QSize(min(name.width(), 120), name.height()))
         else:
             anchor = QRect(self.content.mapTo(self, QPoint(self.content.width() // 2, 0)), QSize(1, 1))
         if macos.share(self, bytes(QUrl.fromLocalFile(str(path)).toEncoded()).decode(), anchor):

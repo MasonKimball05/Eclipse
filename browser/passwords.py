@@ -1003,13 +1003,56 @@ def settings_page(settings):
         def gone():
             passkey_store.delete(passkey["id"])
             fill()
+        syncing = browser.feature("passkey_sync")
+        elsewhere = " It goes from your other computers too." if syncing is not None and syncing.on() else ""
         prompts.confirm(settings, "Remove Passkey", f"Remove your passkey for {site} "
                         f"({passkey.get('user_name') or 'your account'})? You'll need another way to sign in to "
-                        f"{site}.", gone, action="Remove", destructive=True)
+                        f"{site}.{elsewhere}", gone, action="Remove", destructive=True)
 
     def setting(key, value):
         browser.store.settings[key] = value
         browser.store.schedule_save()
+
+    def sync_passkeys(on):
+        feature = browser.feature("passkey_sync")
+        setting(feature.setting, on)
+        feature.setting_changed()
+        refill_later.start()  # (not in the middle of the switch's own click)
+
+    def unlock_theirs():
+        def given(pin):
+            came = busy(lambda: browser.feature("passkey_sync").unlock(pin))
+            if came is None:
+                prompts.tell(settings, "Sync Passkeys", "That isn't that computer's recovery PIN.", warning=True)
+            else:
+                browser.toast(f"{came} passkey{'' if came == 1 else 's'} came from your other computers" if came
+                              else "Everything's already here")
+            fill()
+        _pin_dialog(settings, browser, "Passkeys from Your Other Computer",
+                    "Enter the recovery PIN you set there. It's needed once, till it's changed.", False, given)
+
+    def sync_rows():
+        """Passkeys on your other computers: the switch, and any whose PIN hasn't been entered here."""
+        feature = browser.feature("passkey_sync")
+        if feature is None:
+            return []
+        box = QCheckBox()
+        box.setChecked(bool(browser.store.settings.get(feature.setting)) and feature.possible())
+        box.setEnabled(feature.possible())
+        box.toggled.connect(sync_passkeys)
+        engine = feature._engine()
+        needs = ("Turn on Sync in General first." if engine is None or not engine.on() else
+                 "Set a recovery PIN first: they're locked with it." if not recovery.is_set() else
+                 "Enter your recovery PIN with Recover… first." if recovery.needs_entering() else
+                 "Turn it on on each one. A copy locked with your recovery PIN goes in your iCloud Drive: anyone who got "
+                 "hold of it could keep guessing at the PIN, so use a long one.")
+        rows = [settings._row("Sync passkeys with your other computers", needs, box)]
+        if feature.on() and feature.locked:
+            names = ", ".join(sorted({f["name"] for f in feature.locked}))
+            button = QPushButton("Unlock…")
+            button.clicked.connect(unlock_theirs)
+            rows.append(settings._row(f"Passkeys from {names}", "Locked with the recovery PIN you set there.", button))
+        return rows
 
     def fill():
         while outer.count():
@@ -1158,7 +1201,7 @@ def settings_page(settings):
         if not listed:
             listed = [settings._row("No passkeys yet", "When a site offers to make a passkey, Eclipse can save it: "
                                                        "you then sign in with Touch ID, no password to type.", None)]
-        cards.append(settings._card(listed))
+        cards.append(settings._card([*sync_rows(), *listed]))
         outer.addWidget(settings._stack(*cards))
 
     refill_later = QTimer(page, singleShot=True, interval=250, timeout=fill)

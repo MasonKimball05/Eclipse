@@ -111,6 +111,18 @@ def is_ours(bundle_id) -> bool:
     return (bundle_id or "").lower() in (APP_BUNDLE_ID, DEV_BUNDLE_ID)
 
 
+def start_dictation() -> bool:
+    """macOS's Dictation, into the text box that has the focus (as Edit → Start Dictation, or pressing 🎤 twice). False
+    off macOS, or where nothing took it."""
+    if not _cocoa():
+        return False
+    app = _send(_objc.objc_getClass(b"NSApplication"), "sharedApplication")
+    if not app:
+        return False
+    return bool(_send(app, "sendAction:to:from:", ctypes.c_void_p(_objc.sel_registerName(b"startDictation:")), None, None,
+                      restype=ctypes.c_bool, argtypes=(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)))
+
+
 def default_browser() -> str | None:
     if _ls is None:
         return None
@@ -936,6 +948,44 @@ def on_spotlight_open(opened) -> bool:
         opened(item_id)
     _spotlight["pending"].clear()
     return True
+
+
+# --- Drags ---------------------------------------------------------------------------------------------
+
+class _NSSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+_DRAG = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, _NSPoint, _NSSize, ctypes.c_void_p,
+                         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)
+_drags = {"macos": None}
+
+
+def button_held() -> bool:
+    """The mouse's (or trackpad's) main button is down right now, whatever events are still on their way."""
+    return bool(_send(_objc.objc_getClass(b"NSEvent"), "pressedMouseButtons", restype=ctypes.c_ulong) & 1)
+
+
+def _drag_image(window, selector, image, at, offset, event, pasteboard, source, slide_back):
+    if button_held():
+        _drags["macos"](window, selector, image, at, offset, event, pasteboard, source, slide_back)
+
+
+def only_drag_while_held():
+    """No drag begins once the button's up. A page says a link's being dragged a moment after you move it: on a busy
+    page, a quick flick is over by then, and macOS, starting the drag all the same, waited for the button to come up
+    again, the window stuck till you clicked. (Qt's drags, a page's and
+    the sidebar's, start through here; one of several files at once wouldn't, and Eclipse has none.)"""
+    if not _cocoa() or _drags["macos"] is not None:
+        return
+    _runtime()
+    method = _objc.class_getInstanceMethod(_objc.objc_getClass(b"NSWindow"), _objc.sel_registerName(
+        b"dragImage:at:offset:event:pasteboard:source:slideBack:"))
+    if not method:
+        return
+    ours = _DRAG(_drag_image)
+    _methods.append(ours)
+    _drags["macos"] = _DRAG(_objc.method_setImplementation(method, ctypes.cast(ours, ctypes.c_void_p)))
 
 
 # --- Power ---------------------------------------------------------------------------------------------

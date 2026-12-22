@@ -23,7 +23,12 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-private let rowHeight: CGFloat = 34
+/// Settings → Appearance → Tab size (Python's "tab_scale"): every tab and folder row's height, title and icon, times
+/// this. Set from the page's state as the body draws, before its rows (SidebarShared carries it, so they draw again).
+nonisolated(unsafe) private var rowScale: CGFloat = 1
+private var rowHeight: CGFloat { (34 * rowScale).rounded() }
+private var rowIcon: CGFloat { (16 * rowScale).rounded() }
+private func rowFont(_ size: CGFloat) -> CGFloat { (size * rowScale).rounded() }
 /// A row's highlight, short of its row above and below: two side by side (the tab you're on, the one under the pointer)
 /// have a gap between them. The row itself is still rowHeight, with no dead strip between rows to click or drop on.
 private let rowInset: CGFloat = 1.5
@@ -57,12 +62,17 @@ struct SidebarLook: Equatable {
 /// page in the background counting its messages). Each is compared instead (SameNode), and drawn when it's changed.
 struct SidebarShared: Equatable {
     let compact: Bool
+    let nameAtTop: Bool  // (the Space's name is beside the traffic lights: not over its tabs too)
     let dragging: String
     let marked: [String]
     let pictures: Int  // (how many there are: one that's come, the rows look for theirs again)
+    let scale: Double  // (the tab size: changed, every row's drawn again)
 
     @MainActor init(_ model: PageModel) {
+        scale = (model.state["tab_scale"] as? NSNumber)?.doubleValue ?? 1
+        rowScale = CGFloat(scale)
         compact = model.bool("compact")
+        nameAtTop = model.bool("name_at_top")
         dragging = model.string("dragging")
         marked = model.state["marked"] as? [String] ?? []
         pictures = model.images.count
@@ -195,8 +205,10 @@ struct SidebarBodyView: View {
                 }
                 model.act("drop_test", ["ghosts": true])
             } else if test["room"] as? Bool == true {  // (where the rows part, if they do)
-                let room = SidebarDrops.of(model.id).room
-                model.act("drop_test", room.map { ["y": $0.y, "depth": $0.depth] } ?? ["y": -1])
+                let drops = SidebarDrops.of(model.id)
+                var answer: [String: Any] = drops.room.map { ["y": $0.y, "depth": $0.depth] } ?? ["y": -1]
+                answer["home"] = drops.home ?? ""  // (or the carried tab's own row, lit up)
+                model.act("drop_test", answer)
             } else if test["hover_only"] as? Bool == true {  // (held over a spot: no drop)
                 model.act("drop_test", ["over": SidebarDrops.of(model.id).over(point, in: bounds)])
             } else if let ids = test["ids"] as? String {
@@ -805,6 +817,28 @@ final class FingerLeash {
     }
 }
 
+/// Where the tab you're on is drawn, in its list's view (SpaceList's pill).
+private struct SelectedRowFrame: PreferenceKey {
+    static let defaultValue: CGRect? = nil
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) { value = nextValue() ?? value }
+}
+
+/// A list's own scroll view, held (not watched) for going back to where it was scrolled, and where the tab you're on is
+/// in it: that changes with every frame of a scroll, and as state it drew the whole list again each time.
+final class ScrollBox {
+    weak var view: NSScrollView?
+    var selected: CGRect?
+    var height: CGFloat = 0
+
+    /// Which way the tab you're on is: -1 above, 1 below, 0 in sight (or not known).
+    var edge: Int {
+        guard let frame = selected, height > 0 else { return 0 }
+        if frame.maxY < 10 { return -1 }
+        if frame.minY > height - 16 { return 1 }  // (under the fade at the bottom counts as out of sight)
+        return 0
+    }
+}
+
 /// Hands over the scroll view it's inside, once it's in one.
 private struct ScrollViewProbe: NSViewRepresentable {
     let found: (NSScrollView) -> Void
@@ -882,12 +916,73 @@ private struct SpaceList: View, Equatable {
         sameNode(a.space, b.space) && a.look == b.look && a.shared == b.shared && a.selectedId == b.selectedId
     }
 
+    // The tab you're on, scrolled out of sight: a pill at that edge points to it, as Dia's does. Clicked, the list
+    // goes to it; clicked again, back to where you'd scrolled.
+    @State private var offEdge = 0  // (ScrollBox.edge, when it changes)
+    @State private var jumpedFrom: CGFloat? = nil
+    @State private var arrived = false  // (gone to it, and it's in sight: the pill now goes back)
+    @State private var scroller = ScrollBox()
+
+    private func measured(height: CGFloat) {
+        scroller.height = height
+        if offEdge != scroller.edge { offEdge = scroller.edge }
+    }
+
+    private func node(_ id: String, in nodes: [JSON]) -> JSON? {
+        for node in nodes {
+            if node.str("id") == id { return node }
+            if let found = self.node(id, in: node.list("children")) { return found }
+        }
+        return nil
+    }
+
+    @ViewBuilder private func jumpPill(_ proxy: ScrollViewProxy) -> some View {
+        let edge = offEdge
+        if !shared.compact, !selectedId.isEmpty, edge != 0 || (jumpedFrom != nil && arrived) {
+            let tab = node(selectedId, in: space.list("pinned") + space.list("today"))
+            Button {
+                if let back = jumpedFrom, edge == 0, arrived, let clip = scroller.view?.contentView {
+                    jumpedFrom = nil
+                    arrived = false
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0.25
+                        clip.animator().setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: back))
+                    }
+                } else {
+                    jumpedFrom = scroller.view?.contentView.bounds.origin.y
+                    arrived = false
+                    withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo(selectedId, anchor: .center) }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    if let picture = tab.flatMap({ model.images[$0.str("icon")] }) {
+                        Image(nsImage: picture).resizable().frame(width: 14, height: 14)
+                    }
+                    // (to the tab, or once there, back the way you came)
+                    Image(systemName: edge == 0 ? "arrow.uturn.backward" : edge < 0 ? "arrow.up" : "arrow.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(look.text.opacity(0.75))
+                }
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(look.text.opacity(0.12), lineWidth: 1))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(edge == 0 ? "Back to where you were" : "Go to the tab you're on"
+                  + (tab.map { ": " + ($0.str("label").isEmpty ? $0.str("title") : $0.str("label")) } ?? ""))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge > 0 ? .bottom : .top)
+            .padding(.vertical, edge > 0 ? 18 : 4)
+            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+        }
+    }
+
     var body: some View {
         let pinned = space.list("pinned"), today = space.list("today")
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    header
+                    if !shared.nameAtTop { header }
                     if pinned.isEmpty, !space.str("hint").isEmpty {
                         Text(space.str("hint"))
                             .font(.system(size: 12))
@@ -907,7 +1002,7 @@ private struct SpaceList: View, Equatable {
                     // dragged out of Pinned landed back where it was, the room it opened pushing New Tab down)
                     VStack(alignment: .leading, spacing: 0) {
                         divider()
-                        NewTabRow(look: look, model: model, compact: shared.compact)
+                        NewTabRow(look: look, model: model, compact: shared.compact, scale: shared.scale)
                     }
                     .modifier(DropAt(model: model, look: look, space: space.str("id"), place: "new tab",
                                      section: "today", index: 0, below: true))
@@ -925,10 +1020,30 @@ private struct SpaceList: View, Equatable {
                                          section: "today", index: today.count))
                 }
                 .padding(.top, 2)
+                .background(ScrollViewProbe { scroller.view = $0 })
                 // Rows grow in and shrink out, folders open and close, Clear sweeps Today away (as Qt's do)
                 .animation(.snappy(duration: 0.22), value: structure(pinned + today))
             }
             .scrollIndicators(.automatic)
+            .coordinateSpace(.named("spaceList"))
+            .background(GeometryReader { g in
+                Color.clear.onAppear { measured(height: g.size.height) }
+                    .onChange(of: g.size.height) { measured(height: $0) }
+            })
+            .onPreferenceChange(SelectedRowFrame.self) { frame in
+                // (a row far out of sight isn't kept by the list, and says nothing: where it was last stands)
+                guard let frame else { return }
+                scroller.selected = frame
+                let edge = scroller.edge
+                if offEdge != edge { offEdge = edge }
+                guard jumpedFrom != nil else { return }
+                if edge == 0 {
+                    if !arrived { arrived = true }
+                } else if arrived {  // (scrolled away by hand after going there: it points to the tab again)
+                    jumpedFrom = nil
+                    arrived = false
+                }
+            }
             .mask {  // (the list fades out at the bottom, as Qt's ListFade)
                 VStack(spacing: 0) {
                     Color.black
@@ -940,7 +1055,13 @@ private struct SpaceList: View, Equatable {
                 let remembered = space.str("selected")
                 if !remembered.isEmpty { proxy.scrollTo(remembered) }
             }
+            .overlay { jumpPill(proxy) }
+            .animation(.easeOut(duration: 0.15), value: offEdge)
             .onChange(of: selectedId) { id in
+                scroller.selected = nil
+                offEdge = 0
+                jumpedFrom = nil
+                arrived = false
                 // A tab you switch to that's out of sight comes into view (only on switching, as Qt's)
                 guard !id.isEmpty, space.str("id") == model.string("current") else { return }
                 withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo(id) }
@@ -1045,10 +1166,24 @@ private struct NodeView: View, Equatable {
         return id == dragging || (shared.marked.contains(dragging) && shared.marked.contains(id))
     }
 
+    /// An open folder at the top of its list, with tabs in it, is drawn as a card around them (as Qt's).
+    private var card: Bool {
+        depth == 0 && node.flag("expanded") && !node.list("children").isEmpty && !shared.compact
+    }
+
+    private var folderCard: some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return shape.fill(look.text.opacity(0.05))
+            .overlay(shape.strokeBorder(look.text.opacity(0.09), lineWidth: 1))
+            .padding(.vertical, -1.5)
+            .allowsHitTesting(false)
+    }
+
     var body: some View {
         if node.str("kind") == "folder" {
             VStack(alignment: .leading, spacing: 0) {
-                FolderRow(folder: node, depth: depth, look: look, model: model, compact: shared.compact)
+                FolderRow(folder: node, depth: depth, look: look, model: model, compact: shared.compact,
+                          scale: shared.scale)
                     .opacity(carried ? 0.35 : 1)
                     .modifier(RowDrop(model: model, look: look, id: node.str("id"), space: space, section: section,
                                       index: index, parent: parent, depth: depth, locked: locked, folder: node,
@@ -1065,13 +1200,22 @@ private struct NodeView: View, Equatable {
                     }
                 }
             }
+            .background { if card { folderCard } }  // (an open folder: one card holding it and its tabs, as Dia's)
+            .animation(.snappy(duration: 0.22), value: card)
             .modifier(FolderClip())  // (its tabs slide out from under it as it opens)
         } else {
             TabRow(tab: node, depth: depth, look: look, model: model, compact: shared.compact,
-                   dragging: !shared.dragging.isEmpty)
+                   dragging: !shared.dragging.isEmpty, scale: shared.scale)
                 .opacity(carried ? 0.35 : 1)
                 .animation(.easeOut(duration: 0.15), value: carried)
                 .id(node.str("id"))  // (scrolled to when it's the tab you switch to)
+                .background {  // (where the tab you're on is in the list's view: out of it, a pill points to it)
+                    if node.flag("selected") {
+                        GeometryReader { g in
+                            Color.clear.preference(key: SelectedRowFrame.self, value: g.frame(in: .named("spaceList")))
+                        }
+                    }
+                }
                 .modifier(RowDrop(model: model, look: look, id: node.str("id"), space: space, section: section,
                                   index: index, parent: parent, depth: depth, locked: locked, folder: nil,
                                   outer: outer, last: last))
@@ -1094,7 +1238,7 @@ private enum DropMark: Equatable {
     case into
 }
 
-private let dropGap: CGFloat = rowHeight  // (the room the rows make for a dragged tab)
+private var dropGap: CGFloat { rowHeight }  // (the room the rows make for a dragged tab)
 
 /// The room the rows make for a dragged tab: where it'll go, shown faintly.
 private struct DropRoom: View {
@@ -1124,6 +1268,7 @@ private struct RowDrop: ViewModifier {
     let folder: JSON?
     var outer: FolderPlace? = nil  // (the folder it's in, where that is: the last row in it can drop after it)
     var last = false  // (the last row in its folder)
+    @Environment(\.sidebarDrops) private var drops
     @State private var into = false  // (a tab held over its middle: dropped into it, outlined)
     @State private var opening: Task<Void, Never>?  // (a closed folder held over a moment: it opens)
 
@@ -1139,8 +1284,13 @@ private struct RowDrop: ViewModifier {
             .modifier(DropSpotPlace(key: "row \(space) \(id)", look: look, spot: DropSpot(
                 section: section,
                 over: { at in
-                    // (the tab being carried, faded where it was, isn't somewhere to put it: before or after itself
-                    // changes nothing)
+                    // (over the tab being carried, faded where it was, or just before or after it, nothing would
+                    // change: its own row lights up, rather than room being made beside it)
+                    if let own = stays(model.string("dragging"), at) {
+                        into.wrappedValue = false
+                        springOpen(false)
+                        return .home(own)
+                    }
                     guard model.string("dragging") != id, let target = target(at) else {
                         into.wrappedValue = false
                         return nil
@@ -1162,12 +1312,22 @@ private struct RowDrop: ViewModifier {
                     springOpen(false)
                     let carried = model.string("dragging") == id
                     model.merge(["dragging": ""])
+                    if stays(ids, at) != nil { return true }  // (it's there already)
                     guard !carried, let target = target(at) else { return false }
                     var event: [String: Any] = ["id": ids, "space": space, "section": section, "index": target.index]
                     if let folder = target.folder { event["folder"] = folder }
                     model.act("move", event)
                     return true
-                })))
+                },
+                depth: depth)))
+    }
+
+    /// The carried tab's own spot, if a drop at `at` in this row would leave it where it is.
+    private func stays(_ carried: String, _ at: CGPoint) -> String? {
+        guard let drops else { return nil }
+        if carried == id { return drops.own(carried, space) }
+        guard let target = target(at), target.mark != .into else { return nil }
+        return drops.stays(carried, space, model, section: section, parent: target.folder, index: target.index)
     }
 
     /// A closed folder with a tab held over its middle opens after a moment (as Arc's do), to drop it among what's in
@@ -1218,23 +1378,32 @@ private struct DropAt: ViewModifier {
     let section: String
     let index: Int
     var below = false  // (the room opens under it: New Tab, which Today's tabs come after)
+    @Environment(\.sidebarDrops) private var drops
 
     func body(content: Content) -> some View {
         content
             .modifier(DropSpotPlace(key: "at \(space) \(place)", look: look, spot: DropSpot(
                 section: section,
-                over: { _ in .room(top: !below, depth: 0) },
+                over: { _ in
+                    if let own = drops?.stays(model.string("dragging"), space, model, section: section, parent: nil, index: index) {
+                        return .home(own)
+                    }
+                    return .room(top: !below, depth: 0)
+                },
                 left: {},
                 drop: { _, ids in
                     model.merge(["dragging": ""])
+                    if drops?.stays(ids, space, model, section: section, parent: nil, index: index) != nil { return true }
                     model.act("move", ["id": ids, "space": space, "section": section, "index": index])
                     return true
                 })))
     }
 }
 
-/// What a spot shows for a tab held over it: room made for it (above the spot, or below), or an outline (into a folder).
+/// What a spot shows for a tab held over it: room made for it (above the spot, or below), an outline (into a folder),
+/// or the tab's own row lit up (its spot's key), where a drop would leave it where it is.
 enum DropShow: Equatable {
+    case home(String)
     case room(top: Bool, depth: Int)
     case outline
 }
@@ -1247,6 +1416,7 @@ struct DropSpot {
     let over: (CGPoint) -> DropShow?
     let left: () -> Void
     let drop: (CGPoint, String) -> Bool
+    var depth = 0  // (a row's: how far in it is)
 }
 
 /// A sidebar's drop spots, by where they're laid out (in the sidebar view's own coordinates), for the view to hand a
@@ -1276,6 +1446,7 @@ final class SidebarDrops: ObservableObject {
     static func forget(_ page: Int32) { pages[page] = nil }
 
     @Published private(set) var room: Room?
+    @Published private(set) var home: String?  // (the carried tab's own spot, lit up: a drop would leave it there)
     var carrying: String?  // (the tabs being dragged from this sidebar, their ids comma-separated)
     var space = ""  // (the Space showing: only its spots take a drop)
     private var spots: [String: (rect: CGRect, spot: DropSpot)] = [:]
@@ -1301,11 +1472,36 @@ final class SidebarDrops: ObservableObject {
         if roomFor?.key == key { roomFor = nil }
     }
 
+    /// The spot of the one tab (or folder) carried, `id`; nil for several together: they'd be brought together.
+    func own(_ id: String, _ space: String) -> String? {
+        let key = "row \(space) \(id)"
+        return id.isEmpty || id.contains(",") || carrying?.contains(",") == true || spots[key] == nil ? nil : key
+    }
+
+    /// Its spot, if put there it'd be where it is already: before itself, or after. Where it is comes from the list
+    /// itself: a row just moved is still fading out of its old place, and says it's there.
+    func stays(_ id: String, _ space: String, _ model: PageModel, section: String, parent: String?, index: Int) -> String? {
+        guard let key = own(id, space),
+              let list = (model.state["spaces"] as? [JSON] ?? []).first(where: { $0.str("id") == space }) else { return nil }
+        func place(_ nodes: [JSON], _ folder: String?) -> (folder: String?, index: Int)? {
+            for (at, node) in nodes.enumerated() {
+                if node.str("id") == id { return (folder, at) }
+                if let found = place(node.list("children"), node.str("id")) { return found }
+            }
+            return nil
+        }
+        guard let at = place(list.list(section), nil), at.folder == parent,
+              index == at.index || index == at.index + 1 else { return nil }
+        return key
+    }
+
     /// Whether the spot `key` slides down out of the way (laid out where the rows part, or below).
     func shifts(_ key: String) -> Bool {
         guard let room, let rect = spots[key]?.rect else { return false }
         return rect.minY >= room.y - 0.5
     }
+
+    var homeDepth: Int { home.flatMap { spots[$0]?.spot.depth } ?? 0 }
 
     /// Whether the room opens just above the spot `key` (it shows the room, faintly).
     func opensAbove(_ key: String) -> Bool {
@@ -1391,6 +1587,12 @@ final class SidebarDrops: ObservableObject {
             closeRoom()
             return false
         }
+        if case .home(let own) = show {
+            closeRoom()
+            home = own
+            return true
+        }
+        if home != nil { home = nil }
         if case .room(let top, let depth) = show {
             let made = Room(y: top ? found.rect.minY : found.rect.maxY, depth: depth)
             if room != made { room = made }
@@ -1401,6 +1603,7 @@ final class SidebarDrops: ObservableObject {
 
     private func closeRoom() {
         if room != nil { room = nil }
+        if home != nil { home = nil }
         roomFor = nil
     }
 
@@ -1493,6 +1696,7 @@ private struct RoomShift: ViewModifier {
                 if drops.opensAbove(key), let room = drops.room {
                     DropRoom(look: look, depth: room.depth).offset(y: -dropGap)
                 }
+                if drops.home == key { DropRoom(look: look, depth: drops.homeDepth) }  // (it's staying where it is)
             }
             .offset(y: shifted ? dropGap : 0)
             .animation(.snappy(duration: 0.18), value: shifted)
@@ -1519,6 +1723,7 @@ private struct TabRow: View {
     let model: PageModel  // (not watched: see SidebarShared)
     let compact: Bool
     let dragging: Bool
+    var scale: Double = 1  // (the tab size: only so a change draws it again; rowHeight and the rest read it)
     @State private var hovering = false
     @Environment(\.sidebarTrack) private var track
     @State private var part: String?
@@ -1586,10 +1791,10 @@ private struct TabRow: View {
         HStack(spacing: 9) {
             icon
             if tab.flag("away") {
-                Text("/").font(.system(size: 11)).foregroundStyle(look.text.opacity(0.4))
+                Text("/").font(.system(size: rowFont(11))).foregroundStyle(look.text.opacity(0.4))
             }
             FadingTitle(text: tab.str("title"), fills: true)
-                .font(.system(size: 13, weight: tab.flag("fresh") ? .bold : .medium))
+                .font(.system(size: rowFont(13), weight: tab.flag("fresh") ? .bold : .medium))
                 .foregroundStyle(look.text.opacity(tab.flag("dim") ? 0.72 : 1))
             if !tab.str("badge").isEmpty {
                 Text(tab.str("badge"))
@@ -1654,7 +1859,7 @@ private struct TabRow: View {
                 RoundedRectangle(cornerRadius: 4).fill(look.text.opacity(0.15))
             }
         }
-        .frame(width: 16, height: 16)
+        .frame(width: rowIcon, height: rowIcon)
         .modifier(HomeButton(away: tab.flag("away"), part: $part) { model.act("home", ["id": id]) })
     }
 }
@@ -1741,6 +1946,7 @@ private struct FolderRow: View {
     let look: SidebarLook
     let model: PageModel  // (not watched: see SidebarShared)
     let compact: Bool
+    var scale: Double = 1  // (the tab size, as TabRow's)
     @State private var hovering = false
     @Environment(\.sidebarTrack) private var track
 
@@ -1754,7 +1960,7 @@ private struct FolderRow: View {
                     Image(systemName: folder.flag("expanded") ? "folder" : "folder.fill")
                 }
             }
-            .frame(width: 16, height: 16)
+            .frame(width: rowIcon, height: rowIcon)
             .overlay(alignment: .topTrailing) {
                 if compact && !folder.str("count").isEmpty {
                     Circle().fill(look.accent).frame(width: 7, height: 7).offset(x: 3, y: -3)
@@ -1762,7 +1968,7 @@ private struct FolderRow: View {
             }
             if !compact {
                 FadingTitle(text: folder.str("name"))
-                    .font(.system(size: 13, weight: .medium)).foregroundStyle(look.text)
+                    .font(.system(size: rowFont(13), weight: .medium)).foregroundStyle(look.text)
                 if folder.flag("live") {  // (a Live Folder: fills itself from its feed)
                     Image(systemName: "dot.radiowaves.left.and.right")
                         .font(.system(size: 9, weight: .semibold))
@@ -1772,7 +1978,7 @@ private struct FolderRow: View {
             }
             Spacer(minLength: 0)
             if !compact && !folder.str("count").isEmpty {
-                Text(folder.str("count")).font(.system(size: 11)).foregroundStyle(look.text.opacity(0.55))
+                Text(folder.str("count")).font(.system(size: rowFont(11))).foregroundStyle(look.text.opacity(0.55))
             }
         }
         .padding(.leading, compact ? 0 : 10 + CGFloat(depth) * indent)
@@ -1817,14 +2023,15 @@ private struct NewTabRow: View {
     let look: SidebarLook
     let model: PageModel  // (not watched: see SidebarShared)
     let compact: Bool
+    var scale: Double = 1  // (the tab size, as TabRow's)
     @State private var hovering = false
     @Environment(\.sidebarTrack) private var track
 
     var body: some View {
         HStack(spacing: 9) {
             if compact { Spacer() }
-            Image(systemName: "plus").font(.system(size: 12, weight: .medium)).frame(width: 16, height: 16)
-            if !compact { Text("New Tab").font(.system(size: 13, weight: .medium)) }
+            Image(systemName: "plus").font(.system(size: rowFont(12), weight: .medium)).frame(width: rowIcon, height: rowIcon)
+            if !compact { Text("New Tab").font(.system(size: rowFont(13), weight: .medium)) }
             Spacer()
         }
         .foregroundStyle(look.text.opacity(0.65))

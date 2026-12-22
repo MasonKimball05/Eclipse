@@ -145,3 +145,65 @@ def test_a_pages_right_click_menu_opens_as_the_button_comes_up(qapp):
     on_release.timer.start()
     settle(0.3)
     assert shown == [QPoint(1, 2)] and any(isinstance(c, theme._HeldOpen) for c in m.children())
+
+
+def test_the_stylesheet_can_be_read_in_light_and_dark(qapp):
+    """A color put in as the object, not its rgba(…), in light alone: Qt threw out the whole stylesheet there."""
+    from types import SimpleNamespace
+    from PyQt6.QtCore import qInstallMessageHandler
+    from PyQt6.QtWidgets import QWidget
+    from browser.theme import stylesheet, theme_for_space
+    said = []
+    before = qInstallMessageHandler(lambda _kind, _context, message: said.append(message))
+    try:
+        for mode in ("light", "dark"):
+            sheet = stylesheet(theme_for_space(SimpleNamespace(color="#8b7cf6", theme={"mode": mode})))
+            assert "object at 0x" not in sheet, mode
+            widget = QWidget()
+            widget.setStyleSheet(sheet)
+            widget.ensurePolished()
+            assert not [m for m in said if "parse" in m], mode
+    finally:
+        qInstallMessageHandler(before)
+
+
+def test_a_dark_gradient_has_no_bands():
+    """A dark Space's colors are a dozen shades apart: a window's worth of them showed where each one ended."""
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QImage, QPainter
+    from browser import theme
+    look = theme.make_theme("#3b82f6", dark=True)
+    width, height = 1200, 700
+
+    def painted(smooth):
+        image = QImage(width, height, QImage.Format.Format_RGB32)
+        p = QPainter(image)
+        if smooth:
+            look.paint(p, image.rect(), width, height)
+        else:
+            p.fillRect(image.rect(), look.gradient(width, height))
+        p.end()
+        return image
+
+    def longest(image):
+        reds, run, most = [image.pixelColor(x, 350).red() for x in range(width)], 1, 1
+        for a, b in zip(reds, reds[1:]):
+            run = run + 1 if a == b else 1
+            most = max(most, run)
+        return most
+    smooth, plain = painted(True), painted(False)
+    assert longest(smooth) < longest(plain) / 2
+    for x, y in ((5, 5), (600, 350), (1190, 690)):  # (the same colors, but for the noise)
+        a, b = smooth.pixelColor(x, y), plain.pixelColor(x, y)
+        assert all(abs(p - q) <= 2 for p, q in zip(a.getRgb(), b.getRgb()))
+    # A part of it painted on its own is that part of the whole: no seam where they meet
+    part = QImage(100, 80, QImage.Format.Format_RGB32)
+    p = QPainter(part)
+    look.paint(p, QRectF(0, 0, 100, 80), width, height, 300, 200)
+    p.end()
+    assert all(part.pixel(x, y) == smooth.pixel(300 + x, 200 + y) for x in range(0, 100, 7) for y in range(0, 80, 7))
+    theme._smooth.clear()
+    for n in range(12):
+        theme._smooth_gradient(look, 2000 + n, 1500)
+    assert sum(i.sizeInBytes() for i in theme._smooth.values()) <= theme.SMOOTH_BYTES
+    theme._smooth.clear()

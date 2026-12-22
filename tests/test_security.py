@@ -41,6 +41,18 @@ def test_an_ip_address_is_its_own_site_to_the_blocker():
     assert not should_block("192.168.0.1", "192.168.0.1", {"192.168.0.1"})  # (the site you're on never)
 
 
+def test_youtubes_checks_for_a_blocker_get_through_from_youtube_alone():
+    # (blocked, they told YouTube a blocker was here: "ad blockers violate YouTube's Terms")
+    from PyQt6.QtCore import QUrl
+    from browser.adblock import youtube_bait
+    status = QUrl("https://static.doubleclick.net/instream/ad_status.js")
+    assert youtube_bait(status, "www.youtube.com") and youtube_bait(status, "m.youtube.com")
+    assert youtube_bait(QUrl("https://googleads.g.doubleclick.net/pagead/id"), "www.youtube.com")
+    assert not youtube_bait(status, "news.example")  # (other sites: blocked as ever)
+    assert not youtube_bait(QUrl("https://googleads.g.doubleclick.net/pagead/ads?x=1"), "www.youtube.com")
+    assert not youtube_bait(QUrl("https://ad.doubleclick.net/instream/ad_status.js"), "www.youtube.com")
+
+
 def test_an_extensions_own_files_are_never_exposed_to_websites():
     ext = ChromeExtension("abc", None, {"name": "x", "version": "1", "manifest_version": 3, "web_accessible_resources": [
         {"resources": ["*"], "matches": ["https://allowed.example/*"]},

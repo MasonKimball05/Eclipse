@@ -87,6 +87,12 @@ INFO = "(() => {" + FIND + """
   return {title: (meta && meta.title) || '', artist: (meta && (meta.artist || meta.album)) || '',
           paused: el ? el.paused : detached ? detached === 'paused' : null, next: !!next};
 })()"""
+# What the tab has to play: paused or not, null when nothing. (Not a video that plays with its own sound off, as ads and
+# the ones behind a page's words do)
+MEDIA = "(() => {" + FIND + """
+  if (el) return el.muted || !el.volume ? null : el.paused;
+  return detached ? detached === 'paused' : null;
+})()"""
 TOGGLE = "(() => {" + FIND + """
   if (detached) return send('toggle');
   if (!el) return null;
@@ -364,6 +370,16 @@ class NowPlayingFeature(Feature):
     @property
     def card(self):
         return self.player.card
+
+    def read_media(self, tab, done):
+        """done(True: paused, False: playing, None: nothing to play), for a tab's preview card."""
+        tab.view.page().runJavaScript(MEDIA, WORLD, done)
+
+    def play_or_pause(self, tab, then):
+        """then() a moment later, to read it again: a page can leave it undone."""
+        tab.view.page().runJavaScript(TOGGLE, WORLD, lambda _paused: QTimer.singleShot(150, then))
+        if tab is self.player.tab:
+            QTimer.singleShot(200, self.player.refresh)
 
     def sidebar_cards(self):
         self.player.card = NowPlayingCard(self.player)

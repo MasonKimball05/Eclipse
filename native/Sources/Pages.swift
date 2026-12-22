@@ -50,6 +50,8 @@ struct WhatsNewView: View {
             }
             Divider()
             HStack {
+                Button("All the Details…") { model.act("details") }
+                    .controlSize(.large)
                 Spacer()
                 Button("Close") { model.act("close") }
                     .keyboardShortcut(.defaultAction)
@@ -95,17 +97,28 @@ struct UpdateView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 10) {
-                    if model.bool("can_skip") {
+                    if model.bool("can_skip") && !model.bool("busy") {
                         Button("Skip This Version") { model.act("skip") }
-                            .disabled(model.bool("busy"))
                     }
                     Spacer()
-                    Button("Later") { model.act("later") }
-                        .keyboardShortcut(.cancelAction)
-                    Button(model.string("go_label", "Update & Restart")) { model.act("update") }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(model.bool("busy"))
+                    if model.bool("can_pause") {
+                        Button(model.string("pause_label", "Pause")) { model.act("pause") }
+                    }
+                    if model.bool("can_cancel") {  // (not on Escape: that closes a window, it doesn't undo a download)
+                        Button("Cancel Download") { model.act("cancel") }
+                    } else {
+                        Button("Later") { model.act("later") }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    if model.bool("can_wait") && !model.bool("busy") {
+                        Button("Install When I Quit") { model.act("wait") }
+                    }
+                    if !model.bool("can_cancel") {
+                        Button(model.string("go_label", "Update & Restart")) { model.act("update") }
+                            .keyboardShortcut(.defaultAction)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.bool("busy"))
+                    }
                 }
                 .controlSize(.large)
             }

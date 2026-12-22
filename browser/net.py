@@ -57,6 +57,8 @@ def describe(error) -> str:
         return "it took too long to answer"
     if isinstance(reason, OSError) and getattr(reason, "errno", None) in (8, 51, 61, 65):
         return "you seem to be offline"
+    if isinstance(reason, ConnectionError):
+        return "the connection was cut off"
     return str(getattr(error, "reason", "") or error)[:120]
 
 

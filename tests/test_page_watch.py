@@ -1,6 +1,8 @@
 # Watch This Page: what counts as a change, when to look again, what's kept, and what you're told. (Loading pages
 # in the background is the window's: the live tests drive it.)
 
+import time
+
 from browser import page_watch
 from browser.page_watch import (INTERVALS, MAX_TEXT, Watcher, changed, clean_watch, diff_summary, next_delay,
                                 normalize)
@@ -86,6 +88,9 @@ def _looked(watcher, watch_id, data):
 class _Window:
     def __init__(self):
         self.store, self.notifications, self.profile = _Store(), _Notifications(), None
+
+    def assistant(self):
+        return None
 
     def feature(self, name):
         return None  # (no Claude: the plain summary)
@@ -242,3 +247,77 @@ def test_a_watched_pages_notice_goes_to_that_page_not_another_on_its_site(qapp):
     assert notify.NotificationCenter._tab_for(center, None, notice) is item
     store.all_tabs = lambda: [home]
     assert notify.NotificationCenter._tab_for(center, None, notice) is None  # (click() opens it)
+
+
+class _Asked:
+    def __init__(self):
+        from PyQt6.QtCore import QObject, pyqtSignal
+
+        class Request(QObject):
+            finished = pyqtSignal(str)
+            failed = pyqtSignal(str)
+        self.prompts, self.requests, self.Request = [], [], Request
+
+    def ask(self, prompt):
+        self.prompts.append(prompt)
+        request = self.Request()
+        self.requests.append(request)
+        return request
+
+
+def test_a_scheduled_question_is_asked_every_look_and_its_answer_told(qapp):
+    window = _Window()
+    claude = _Asked()
+    window.assistant = lambda: claude
+    watcher = Watcher(window, start=False)
+    watch = watcher.add("https://news.example/", "News", interval=1440, question="What's the top story?")
+    assert watch is not None and watch["question"] == "What's the top story?"
+    assert watcher.find("https://news.example/") is None  # (a question isn't a watch for changes: both can be)
+    assert watcher.add("https://news.example/", "News") is not None
+    _looked(watcher, watch["id"], {"text": "Top story: a comet."})
+    assert "Top story: a comet." in claude.prompts[0] and claude.prompts[0].rstrip().endswith("What's the top story?")
+    claude.requests[0].finished.emit("**A comet** is coming.")
+    kept = watcher.get(watch["id"])
+    assert kept["answer"] == "**A comet** is coming." and kept["answered"]
+    notice = window.notifications.shown[-1]
+    assert notice.title().startswith("News: What's the top story") and notice.message() == "A comet is coming."
+    _looked(watcher, watch["id"], {"text": "Top story: a comet."})  # (the same page: asked again all the same)
+    assert len(claude.prompts) == 2
+
+
+def test_a_scheduled_question_without_claude_says_why(qapp):
+    window = _Window()
+    watcher = Watcher(window, start=False)
+    watch = watcher.add("https://news.example/", "News", question="Anything new?")
+    _looked(watcher, watch["id"], {"text": "page"})
+    assert "Claude" in watcher.get(watch["id"])["error"] and window.notifications.shown == []
+
+
+def test_a_scheduled_question_that_couldnt_be_asked_is_tried_again_soon(qapp):
+    """One slow answer, or Wi-Fi not up yet as the Mac woke, and a daily question waited until tomorrow."""
+    window = _Window()
+    ai = _Asked()
+    window.assistant = lambda: ai
+    watcher = Watcher(window, start=False)
+    watch = watcher.get(watcher.add("https://bank.example/", "Bank", interval=1440, question="What did I spend?")["id"])
+    wait = lambda: watch["due"] - time.time()
+    _looked(watcher, watch["id"], {"error": "Couldn't load it"})
+    assert wait() < 700
+    _looked(watcher, watch["id"], {"text": "Balance: $12"})
+    ai.requests[-1].failed.emit("Claude took too long")
+    assert wait() < 700 and watch["failures"] == 2
+    for _ in range(4):
+        _looked(watcher, watch["id"], {"text": "Balance: $12"})
+        ai.requests[-1].finished.emit("  ")  # (nothing at all, said as a failure too)
+    assert wait() > 80_000  # (not for ever)
+    _looked(watcher, watch["id"], {"text": "Balance: $12"})
+    ai.requests[-1].finished.emit("Twelve dollars")
+    assert watch["failures"] == 0 and watch["error"] == ""
+    assert watch["text"] is None and "Balance" not in str(window.store.settings)  # (the page itself isn't kept)
+
+
+def test_a_long_question_is_scheduled_once(qapp):
+    watcher = Watcher(_Window(), start=False)
+    long = "Tell me about this. " * 400
+    assert watcher.add("https://news.example/", "News", question=long) is not None
+    assert watcher.add("https://news.example/", "News", question=long) is None

@@ -1,6 +1,6 @@
-# The download arc: as a download starts, its file's icon flies in an arc from where you clicked to the Downloads
-# button at the foot of the sidebar, shrinking as it goes, and the button gives a little bounce as it lands. So you
-# see where it went without reading a toast. (An idea from Zen, which does the same.)
+# The download arc: as a download starts, its file's icon flies in an arc from where you clicked to the search button
+# at the foot of the sidebar (Downloads is in its panel), shrinking as it goes, and the button gives a little bounce as
+# it lands. So you see where it went without reading a toast. (An idea from Zen, which does the same.)
 #
 # Not with the sidebar hidden (there's no button to fly to), not for a private window's downloads (they're not in
 # this window), and not with macOS's Reduce Motion, or Low Power Mode, on (motion.reduced()).
@@ -82,10 +82,11 @@ class DownloadArcFeature(Feature):
 
     def download_started(self, item, download):
         window = self.window
-        button = window.sidebar.downloads_btn
+        search = window.feature("search_panel")  # (the button Downloads is behind)
+        button = search.button if search is not None else None
         page = download.page()
         view = QWebEngineView.forPage(page) if page is not None else None
-        if motion.reduced() or not button.isVisible() or view is None or view.window() is not window:
+        if motion.reduced() or button is None or not button.isVisible() or view is None or view.window() is not window:
             return None
         host = window.centralWidget()
         start = QPointF(host.mapFromGlobal(QCursor.pos()))

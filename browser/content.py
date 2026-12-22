@@ -46,12 +46,12 @@ class Corner(QWidget):
         backdrop = getattr(getattr(getattr(self.browser, "sidebar", None), "native", None), "_space_backdrop", None)
         if backdrop is not None and backdrop.isVisible() and backdrop.themes is not None:
             before, after = backdrop.themes
-            p.fillPath(corner, before.gradient(window.width(), window.height(), offset.x(), offset.y()))
+            before.paint(p, corner, window.width(), window.height(), offset.x(), offset.y())
             if backdrop.mix > 0:
                 p.setOpacity(backdrop.mix)
-                p.fillPath(corner, after.gradient(window.width(), window.height(), offset.x(), offset.y()))
+                after.paint(p, corner, window.width(), window.height(), offset.x(), offset.y())
             return
-        p.fillPath(corner, self.browser.theme.gradient(window.width(), window.height(), offset.x(), offset.y()))
+        self.browser.theme.paint(p, corner, window.width(), window.height(), offset.x(), offset.y())
 
 
 def _open_answer_link(browser, view, url):

@@ -129,6 +129,7 @@ final class PageWindow: NSObject, NSWindowDelegate {
         let body: AnyView
         switch model.string("page") {
         case "whats_new": body = AnyView(WhatsNewView(model: model))
+        case "release_notes": body = AnyView(ReleaseNotesView(model: model))
         case "update": body = AnyView(UpdateView(model: model))
         case "settings": body = AnyView(SettingsView(model: model))
         case "library": body = AnyView(LibraryView(model: model))
@@ -229,6 +230,24 @@ final class PageWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         PageWindow.pages[model.id] = nil
         send(["page": Int(model.id), "event": "closed"])
+    }
+}
+
+/// The title bar's own background, over what scrolls under it: the windows' title bars are clear, so a page's title
+/// (Settings' "General") was drawn right on top of the rows passing by.
+struct TitleBarBacking: ViewModifier {
+    func body(content: Content) -> some View {
+        content.overlay {
+            GeometryReader { geometry in
+                let height = geometry.safeAreaInsets.top
+                Color(nsColor: .windowBackgroundColor)
+                    .overlay(alignment: .bottom) { Divider() }
+                    .frame(height: height)
+                    .offset(y: -height)
+            }
+            .allowsHitTesting(false)  // (the window's still dragged by it)
+            .accessibilityHidden(true)
+        }
     }
 }
 

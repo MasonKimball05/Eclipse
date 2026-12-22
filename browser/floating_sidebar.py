@@ -40,6 +40,19 @@ def dragging(sidebar) -> bool:
     timer = getattr(native, "_dragging", None)
     return bool(timer is not None and timer.isActive())
 
+
+def resizing(window) -> bool:
+    """Its edge is being dragged: it stays out, however far the pointer gets from it."""
+    edge = getattr(window, "sidebar_edge", None)
+    return edge is not None and edge.dragging
+
+
+def _top(window) -> int:
+    """How far down it starts: under the top bar, if that's on (top_bar.py: over it, it hid its buttons)."""
+    bar = getattr(window.feature("top_bar"), "bar", None)
+    return MARGIN + (bar.height() if bar is not None and not bar.isHidden() else 0)
+
+
 class Shadow(QWidget):
     """A soft shadow under the floating sidebar, painted once for each size (not a blur effect redrawing the whole
     sidebar on every frame of its slide; nor drawn again every time it comes out, the same size)."""
@@ -101,6 +114,16 @@ class FloatingSidebar:
         return self.state is not None
 
     @property
+    def at_rest(self) -> bool:
+        """All the way out."""
+        return self.state == "in" and self.sidebar.x() == self._out_x()
+
+    def _edge(self):
+        """Its resize edge, there while it's all the way out."""
+        if (edge := getattr(self.window, "sidebar_edge", None)) is not None:
+            edge.place()
+
+    @property
     def sidebar(self):
         return self.window.sidebar
 
@@ -119,9 +142,10 @@ class FloatingSidebar:
         return root.width() + Shadow.SPREAD if self._right else -self.sidebar.width() - Shadow.SPREAD
 
     def _x(self, x):
-        self.sidebar.move(round(x), MARGIN)
+        self.sidebar.move(round(x), _top(self.window))
         if self.shadow is not None:
             self.shadow.follow(self.sidebar.geometry())
+        self._edge()
 
     def edge_touched(self):
         """The pointer reached the window's edge (the sidebar's side)."""
@@ -162,12 +186,14 @@ class FloatingSidebar:
             QAbstractAnimation.State.Running
         x = self.sidebar.x() if moving or self.state == "out" else (
             root.width() - width - MARGIN if self._right else MARGIN)
-        self.sidebar.setGeometry(x, MARGIN, width, root.height() - 2 * MARGIN)
+        top = _top(self.window)
+        self.sidebar.setGeometry(x, top, width, root.height() - top - MARGIN)
         if moving and self.state == "in":  # the window changed size on its way out: aim for the new spot
             motion.animate(self.sidebar, x, self._out_x(), self._x, motion.FAST,
                            lambda: self.state == "in" and self._lights(True))  # (this replaced the one that would)
         if self.shadow is not None:
             self.shadow.follow(self.sidebar.geometry())
+        self._edge()
         if self.state == "in":  # (a resize: macOS may have laid the lights out again, and it's moved)
             showing = not moving and self.window.traffic_lights.showing
             self._lights(showing)
@@ -180,6 +206,9 @@ class FloatingSidebar:
         if self.window.isFullScreen():  # (full screen: macOS shows them in its menu bar, where they are)
             self.window.traffic_lights.place(True, 0, 0)
             return
+        if getattr(self.window, "top_bar_on", False):
+            self.window.place_traffic_lights()  # (the bar's, whether or not it's out)
+            return
         self.window.traffic_lights.place(showing, self._out_x(), MARGIN)
 
     def resume(self):
@@ -190,6 +219,8 @@ class FloatingSidebar:
     def _wanted(self) -> bool:
         if self.kept:
             return True  # (no tab open: nothing to hide it for)
+        if resizing(self.window):
+            return True
         if QApplication.activePopupWidget() or QApplication.activeModalWidget():
             return True  # a menu from it (or a dialog) is open
         if dragging(self.sidebar):
@@ -225,6 +256,7 @@ class FloatingSidebar:
         if self.state != "in":
             return
         self.state = "out"
+        self._edge()
         self._lights(False)
         motion.animate(self.sidebar, self.sidebar.x(), self._away_x(), self._x,
                        motion.FAST + 40, self._gone)
@@ -240,6 +272,7 @@ class FloatingSidebar:
         """Back to normal (docked by the window, or about to be)."""
         self.state = None
         self.kept = False
+        self._edge()
         self.timer.stop()
         animation = getattr(self.sidebar, "_pb_animation", None)
         if animation is not None:
@@ -355,7 +388,8 @@ class SpreadSidebar:
         root = self.window.centralWidget()
         width = self.window.store.settings.get("sidebar_width", 250)
         x = root.width() - width - MARGIN if self.window.sidebar_on_right else MARGIN
-        return QRect(x, MARGIN, width, root.height() - 2 * MARGIN)
+        top = _top(self.window)
+        return QRect(x, top, width, root.height() - top - MARGIN)
 
     def spread(self):
         w, s = self.window, self.sidebar
@@ -380,6 +414,7 @@ class SpreadSidebar:
         self._lights()
         s.align_with_traffic_lights(rect.topLeft())
         self.active = True
+        w.sidebar_edge.place()
         self._away_since = None
         self.timer.start()
         if under is not None:
@@ -429,7 +464,7 @@ class SpreadSidebar:
         unfolding.deleteLater()
 
     def _lights(self):
-        if MAC_LIGHTS and not self.window.isFullScreen():
+        if MAC_LIGHTS and not self.window.isFullScreen() and not getattr(self.window, "top_bar_on", False):
             self.window.traffic_lights.place(self.window.traffic_lights.showing, self.sidebar.x(), MARGIN)
 
     def place(self):
@@ -438,11 +473,12 @@ class SpreadSidebar:
         self.sidebar.setGeometry(rect)
         self.shadow.follow(rect)
         self._lights()
+        self.window.sidebar_edge.place()
 
     def _wanted(self) -> bool:
         if QApplication.activePopupWidget() or QApplication.activeModalWidget():
             return True  # a menu from it (or a dialog) is open
-        if dragging(self.sidebar):
+        if dragging(self.sidebar) or resizing(self.window):
             return True
         root = self.window.centralWidget()
         pos = root.mapFromGlobal(QCursor.pos())
@@ -480,6 +516,7 @@ class SpreadSidebar:
         if animate:  # (the card as it is, to fold back over the strip once that's there again)
             picture = s.grab(QRect(QPoint(0, 0), s.size()))
         self.active = False
+        w.sidebar_edge.place()
         self.timer.stop()
         self.shadow.hide()
         self.shadow.deleteLater()
@@ -498,7 +535,8 @@ class SpreadSidebar:
         if animate and MAC_LIGHTS and not w.isFullScreen():
             # The lights go as it folds, as they do with the hidden one sliding away (rather than jumping to the
             # strip ahead of it), and come back where they belong once it has
-            w.traffic_lights.place(False, card.x(), MARGIN)
+            if not getattr(w, "top_bar_on", False):
+                w.traffic_lights.place(False, card.x(), MARGIN)
         else:
             w.place_traffic_lights()
         s.align_with_traffic_lights()

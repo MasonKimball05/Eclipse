@@ -15,6 +15,10 @@
 #
 # Watches are kept in the settings ("page_watches"); Settings → Watched Pages pauses them, changes how often,
 # shows the last change, or removes them.
+#
+# A watch can also carry a question (Dia's scheduled asks: the ⚡ menu in Ask About This Page → "Ask … Every…"):
+# then each look asks Claude it about the page as it is, and you're told the answer every time, whether the page
+# changed or not. Clicking the notice opens the page with the answer in its conversation.
 
 import difflib
 import json
@@ -37,6 +41,8 @@ INTERVAL_NAMES = {15: "15 minutes", 30: "30 minutes", 60: "hour", 180: "3 hours"
 DEFAULT_INTERVAL = 30
 MAX_DELAY = 24 * 3600
 MAX_TEXT = 50_000
+MAX_QUESTION = 4000  # (as long as a saved prompt)
+RETRY_SECONDS, RETRIES = 600, 4  # (a scheduled question that couldn't be asked: tried again soon, not tomorrow)
 TICK_MS = 60_000           # how often it looks for a watch that's due
 LOAD_TIMEOUT_MS = 45_000
 ABANDONED_MS = 4000  # (a load that failed: how long another may start before it counts)
@@ -130,7 +136,8 @@ def clean_watch(data) -> dict | None:
         "url": data["url"][:4096],
         "title": _text(data.get("title"), 200) or display_host(data["url"]),
         "selector": _text(data.get("selector"), 1000),
-        "text": _text(data.get("text"), MAX_TEXT),
+        # (a question's page is never compared with, so it isn't kept: it can be your mail, or your bank's)
+        "text": _text(data.get("text"), MAX_TEXT) if not data.get("question") else None,
         "interval": min(max(interval, INTERVALS[0]), INTERVALS[-1]),
         "paused": data.get("paused") is True,
         "failures": max(int(_number(data.get("failures"), 0)), 0),
@@ -143,6 +150,10 @@ def clean_watch(data) -> dict | None:
         "summary": _text(data.get("summary"), 200) or "",
         # (the profile of the Space it was watched from: its sign-ins. None for the default one)
         "profile": _text(data.get("profile"), 80) or None,
+        # (a scheduled question, its last answer and when)
+        "question": _text(data.get("question"), MAX_QUESTION) or None,
+        "answer": _text(data.get("answer"), 8000) or "",
+        "answered": _number(data.get("answered"), None),
     }
 
 
@@ -208,9 +219,13 @@ class _Notice(QObject):
         self.window, self.watch = window, dict(watch)
 
     def title(self):
+        if self.watch.get("question"):
+            return f"{self.watch['title']}: {_short(self.watch['question'], 60)}"
         return f"“{self.watch['title']}” changed"
 
     def message(self):
+        if self.watch.get("question"):
+            return _short(" ".join(self.watch["answer"].replace("*", "").split()), 220)
         return self.watch["summary"]
 
     def origin(self):
@@ -234,6 +249,13 @@ class _Notice(QObject):
         window = self.window
         tab = next((t for t in window.store.all_tabs() if t.url == self.watch["url"]), None)
         window.activate_tab(tab) if tab is not None else window.open_url(self.watch["url"])
+        chat = window.feature("page_chat")
+        if self.watch.get("question") and self.watch.get("answer") and chat is not None and window.current_tab:
+            chat.chat.show_answer(window.current_tab, self.watch["question"], self.watch["answer"])
+
+
+def _short(text, limit):
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
 def _loading(page) -> bool:
@@ -267,21 +289,24 @@ class Watcher(QObject):
     def get(self, watch_id) -> dict | None:
         return next((w for w in self.watches if w["id"] == watch_id), None)
 
-    def find(self, url, selector=None) -> dict | None:
-        return next((w for w in self.watches if w["url"] == url and w["selector"] == selector), None)
+    def find(self, url, selector=None, question=None) -> dict | None:
+        return next((w for w in self.watches if w["url"] == url and w["selector"] == selector
+                     and w.get("question") == question), None)
 
     def _save(self):
         self.window.store.schedule_save()
 
     # --- Changing them ------------------------------------------------------------------------------------
 
-    def add(self, url, title, selector=None, text=None, interval=DEFAULT_INTERVAL, profile=None) -> dict | None:
+    def add(self, url, title, selector=None, text=None, interval=DEFAULT_INTERVAL, profile=None,
+            question=None) -> dict | None:
         """Start watching (None if it's watched already, or isn't a web page). With `text` (a selection's), that's
-        the baseline; otherwise the first look is."""
-        if self.find(url, selector) is not None:
+        the baseline; otherwise the first look is. With `question`, each look asks it (the first, soon)."""
+        question = question[:MAX_QUESTION] if question else None
+        if self.find(url, selector, question) is not None:
             return None
         watch = clean_watch({"url": url, "title": title, "selector": selector, "text": text, "interval": interval,
-                             "due": time.time(), "profile": profile})
+                             "due": time.time(), "profile": profile, "question": question})
         if watch is not None:
             self.watches.append(watch)
             self._save()
@@ -369,25 +394,38 @@ class Watcher(QObject):
             watch["failures"] += 1
             error = data.get("error") if isinstance(data, dict) else None
             watch["error"] = str(error or "Couldn't read it")[:300]
-            watch["due"] = now + next_delay(watch["interval"], watch["failures"])
+            watch["due"] = now + self._wait(watch)
             self._save()
             return
         text = text[:MAX_TEXT]
         old = watch["text"]
-        watch.update(failures=0, error="", checked=now, due=now + next_delay(watch["interval"], 0), text=text)
+        watch.update(error="", checked=now, due=now + next_delay(watch["interval"], 0))
+        if watch.get("question"):
+            self._ask(watch, text)  # (asked every time: the answer's what you wanted, changed or not)
+            self._save()
+            return
+        watch.update(failures=0, text=text)
         if old is not None and changed(old, text):
             watch.update(before=old, after=text, changed=now, summary=diff_summary(old, text))
             self._tell(watch)
         self._save()
 
+    @staticmethod
+    def _wait(watch) -> int:
+        """Seconds to the next look after one that failed: a question's is soon, the first few times."""
+        usual = next_delay(watch["interval"], watch["failures"])
+        return min(RETRY_SECONDS, usual) if watch.get("question") and watch["failures"] <= RETRIES else usual
+
     def _tell(self, watch):
-        """Claude's line for it if Claude's here (the plain summary meanwhile, and if it can't), then the notice."""
-        claude = self.window.feature("claude")
-        if claude is None or not claude.available():
+        """Claude's line for it if Claude's here (the plain summary meanwhile, and if it can't), then the notice.
+        (Whichever assistant you chose, here and for questions: a page you're signed in to went to Claude from
+        someone who'd picked the model on their own computer.)"""
+        ai = self.window.assistant()
+        if ai is None:
             self._notify(watch)
             return
         from .ai import page_block
-        request = claude.claude.ask(
+        request = ai.ask(
             page_block(watch["title"], watch["url"], "BEFORE:\n" + watch["before"][:20_000] + "\n\nAFTER:\n"
                        + watch["after"][:20_000]) +
             "\n\nThat's part of a web page before and after it changed. Say what changed in one short line, under 12 "
@@ -404,6 +442,41 @@ class Watcher(QObject):
             self._notify(kept or watch)
         request.finished.connect(said)
         request.failed.connect(lambda _message: self._notify(self.get(watch_id) or watch))
+
+    def _ask(self, watch, text):
+        """A scheduled question: asked about the page as it is now, and the answer told."""
+        ai = self.window.assistant()
+        watch_id = watch["id"]
+        if ai is None:
+            watch["error"] = "There's no assistant on to ask (View → Claude Features)"
+            self._save()
+            return
+        from .ai import page_block
+        request = ai.ask(
+            page_block(watch["title"], watch["url"], text) +
+            "\n\nUsing the page above as it is right now, answer the question below in at most 150 words, using "
+            "Markdown where it helps. If the page doesn't cover it, say so briefly.\n\nQuestion: " + watch["question"])
+
+        def answered(answer):
+            kept = self.get(watch_id)
+            if kept is None:
+                return
+            if not answer.strip():
+                failed("the answer came back empty")
+                return
+            kept.update(answer=answer.strip()[:8000], answered=time.time(), failures=0, error="")
+            self._save()
+            self._notify(kept)
+
+        def failed(message):
+            kept = self.get(watch_id)
+            if kept is not None:
+                kept["failures"] += 1
+                kept["error"] = f"Couldn't ask: {message}"[:300]
+                kept["due"] = time.time() + self._wait(kept)
+                self._save()
+        request.finished.connect(answered)
+        request.failed.connect(failed)
 
     def _notify(self, watch):
         self.window.notifications.present(self.window.profile, _Notice(self.window, watch))
@@ -463,6 +536,51 @@ class PageWatchFeature(Feature):
             chosen(INTERVALS[names.index(picked)])
         return None
 
+    def schedule_question(self, tab, question=""):
+        """Ask a question about this page every so often (Dia's scheduled asks), and be told each answer."""
+        from PyQt6.QtWidgets import QInputDialog
+        window = self.window
+        if tab is None or not self._watchable(tab.url):
+            window.toast("Only web pages can have a question scheduled")
+            return None
+        if window.assistant() is None:
+            window.toast("Turn on Claude features (View → Claude Features) to schedule a question")
+            return None
+        names = [every(m) for m in INTERVALS]
+
+        def chosen(text, minutes):
+            text = (text or "").strip()
+            if not text:
+                return "Type the question to ask"
+            watch = self.watcher.add(tab.url, tab.label, interval=minutes, profile=self._profile_of(tab), question=text)
+            window.toast(f"You'll be told the answer {every(minutes).lower()} · Settings → Watched Pages"
+                         if watch is not None else "That question's already scheduled for this page")
+            self._refresh_settings()
+            return None
+        from . import forms
+        form = forms.open_form(
+            window, "Schedule a Question",
+            [forms.section({"id": "question", "kind": "text", "label": "Question", "value": question,
+                            "placeholder": "What's new here since yesterday?"},
+                           {"id": "every", "kind": "menu", "label": "Ask", "value": "1440",
+                            "options": [{"value": str(m), "label": n} for m, n in zip(INTERVALS, names)]},
+                           footer=f"Asked about {display_host(tab.url)} as it is then, with your logins; you'll be "
+                                  "told each answer.")],
+            [{"id": "cancel", "label": "Cancel", "role": "cancel"}, {"id": "ask", "label": "Schedule", "role": "default"}],
+            lambda _, values: chosen(values.get("question"),
+                                     next((m for m in INTERVALS if str(m) == values.get("every")), 1440)),
+            width=460, height=280)
+        if form is not None:
+            return form
+        text, ok = QInputDialog.getText(window, "Schedule a Question", f"Ask about {display_host(tab.url)}:",
+                                        text=question)
+        if not ok or not text.strip():
+            return None
+        picked, ok = QInputDialog.getItem(window, "Schedule a Question", "How often:", names, len(INTERVALS) - 1, False)
+        if ok:
+            chosen(text, INTERVALS[names.index(picked)])
+        return None
+
     def _profile_of(self, tab):
         """The profile of the Space `tab` is in (its sign-ins), or None for the default one."""
         from .webview import DEFAULT_PROFILE
@@ -507,7 +625,9 @@ class PageWatchFeature(Feature):
         return [action]
 
     def commands(self):
-        return [("Watch This Page for Changes", "ph.bell-ringing", lambda: self.watch_tab(self.window.current_tab))]
+        return [("Watch This Page for Changes", "ph.bell-ringing", lambda: self.watch_tab(self.window.current_tab)),
+                ("Schedule a Question About This Page", "ph.clock-clockwise",
+                 lambda: self.schedule_question(self.window.current_tab))]
 
     # --- Settings → Watched Pages ---------------------------------------------------------------------------
 
@@ -536,7 +656,12 @@ class PageWatchFeature(Feature):
             parts = [display_host(w["url"]), "Paused" if w["paused"] else every(w["interval"])]
             if w["error"]:
                 parts.append(f"Last look: {w['error']}")
-            if w["summary"]:
+            if w.get("question"):
+                parts.insert(0, f"Asks “{_short(w['question'], 80)}”")
+                if w.get("answered"):
+                    when = time.strftime(portable("%b %-d"), time.localtime(w["answered"]))
+                    parts.append(f"Answered {when}")
+            elif w["summary"]:
                 when = time.strftime(portable("%b %-d"), time.localtime(w["changed"])) if w["changed"] else ""
                 parts.append(f"Changed{' ' + when if when else ''}: {w['summary']}")
             return " · ".join(parts)
@@ -560,16 +685,21 @@ class PageWatchFeature(Feature):
                 remove.clicked.connect(lambda _=False, x=w: (watcher.remove(x["id"]), fill()))
                 for widget in (often, pause):
                     a.addWidget(widget)
-                if w["before"] or w["after"]:
+                if w.get("question") and w.get("answer"):
+                    answer = QPushButton("Answer…")
+                    answer.clicked.connect(lambda _=False, x=w: show_answer(settings, x, settings.browser))
+                    a.addWidget(answer)
+                elif w["before"] or w["after"]:
                     changes = QPushButton("Changes…")
                     changes.clicked.connect(lambda _=False, x=w: show_changes(settings, x, settings.browser))
                     a.addWidget(changes)
                 a.addWidget(remove)
-                title = w["title"] + (" (a part of it)" if w["selector"] else "")
+                title = w["title"] + (" (a part of it)" if w["selector"] else "") + (" · a question" if w.get("question") else "")
                 rows.append(settings._row(title, detail(w), actions, plain=True))  # (the page's own words)
             if not rows:
                 empty = QLabel("Nothing watched yet. Right-click a tab and choose Watch for Changes…, or select part "
-                               "of a page, right-click it and choose Watch This.")
+                               "of a page, right-click it and choose Watch This. Or schedule a question from the ⚡ "
+                               "menu in Ask About This Page.")
                 empty.setObjectName("Hint")
                 empty.setWordWrap(True)
                 empty.setContentsMargins(0, 8, 0, 8)
@@ -584,6 +714,20 @@ class PageWatchFeature(Feature):
         self._settings_page_fill = fill
         fill()
         return page
+
+
+def show_answer(parent, watch, browser=None):
+    """A scheduled question's last answer."""
+    from . import forms, prompts
+    when = time.strftime(portable("%b %-d, %-I:%M %p"), time.localtime(watch["answered"])) if watch.get("answered") else ""
+    if browser is not None and forms.open_form(
+            browser, f"Answer · {watch['title']}",
+            [forms.section({"kind": "hint", "text": watch["question"] + (f" ({when})" if when else "")},
+                           {"kind": "block", "text": watch["answer"], "height": 300})],
+            [{"id": "done", "label": "Done", "role": "default"}], lambda *_: None, width=560, height=460,
+            on_page=forms.native_page_of(parent)) is not None:
+        return
+    prompts.tell(parent, f"Answer · {watch['title']}", watch["question"] + "\n\n" + watch["answer"])
 
 
 def show_changes(parent, watch, browser=None):

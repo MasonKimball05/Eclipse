@@ -12,7 +12,7 @@ from PyQt6.QtCore import QRect, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                              QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                             QMessageBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QToolButton,
+                             QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QToolButton,
                              QVBoxLayout, QWidget)
 
 from . import (brand, clean_links, dark_pages, macos, passwords, prompts, shortcuts, sidebar_native, spelling,
@@ -23,6 +23,7 @@ from .downloads import DownloadSettingsForm, find_tool, install_hint
 from .external_links import all_rules as external_rules, set_allowed as set_external
 from .motion import FadesIn
 from .permissions import set_capture_rule
+from .sidebar_common import MAX_TAB_SIZE, MIN_TAB_SIZE, TAB_SIZE
 from .theme import FittedLabel, quiet_scrollbars, stylesheet
 from .timefmt import portable
 from .webview import DEFAULT_PROFILE
@@ -292,6 +293,13 @@ class SettingsWindow(FadesIn, QWidget):
             finally:
                 widget.blockSignals(False)
 
+    def _space_name_switch(self):
+        from .space_name import SETTING
+        box = QCheckBox()
+        box.setChecked(bool(self.store.settings.get(SETTING, True)))
+        box.toggled.connect(lambda on: (self._setting(SETTING, on), self.browser.feature("space_name").update()))
+        return box
+
     def _native_sidebar_switch(self):
         box = QCheckBox()
         box.setChecked(bool(self.store.settings.get(sidebar_native.SETTING, True)))
@@ -309,6 +317,30 @@ class SettingsWindow(FadesIn, QWidget):
         self.side_box = box
         # (each of these also changed from menus: shown as it was, a click on what it already was did nothing)
         return self._mirror(box, lambda: "right" if self.browser.sidebar_on_right else "left")
+
+    def _tab_size_field(self):
+        from .sidebar_common import TAB_SIZE_SETTING, tab_size
+        box = QSpinBox()
+        box.setRange(MIN_TAB_SIZE, MAX_TAB_SIZE)
+        box.setSuffix(" px")
+        box.setKeyboardTracking(False)  # (typed: used once it's all there, not at the 1 of 16)
+        box.setValue(tab_size(self.store.settings.get(TAB_SIZE_SETTING)))
+        reset = QPushButton("Reset")
+        reset.setVisible(box.value() != TAB_SIZE)
+        reset.clicked.connect(lambda: box.setValue(TAB_SIZE))
+
+        def changed(size):
+            self._setting(TAB_SIZE_SETTING, size)
+            self.browser.sidebar.tab_size_changed()
+            reset.setVisible(size != TAB_SIZE)
+        box.valueChanged.connect(changed)
+        self.tab_size_box = box
+        both = QWidget()
+        row = QHBoxLayout(both)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(reset)
+        row.addWidget(box)
+        return both
 
     def _dark_switch(self):
         box = QCheckBox()
@@ -400,11 +432,18 @@ class SettingsWindow(FadesIn, QWidget):
         install = QPushButton("Update && Restart")
         install.setObjectName("PermissionAllow")
         install.clicked.connect(lambda: updater.update_and_restart())
+        cancel = QPushButton("Cancel Download")
+        cancel.clicked.connect(lambda: updater.cancel())
+        pause = QPushButton("Pause")
+        pause.clicked.connect(lambda: updater.pause())
+        wait = QPushButton("Install When I Quit")
+        wait.clicked.connect(lambda: updater.fetch_for_quit())
         below = QWidget()
         b = QHBoxLayout(below)
         b.setContentsMargins(0, 6, 0, 0)
-        b.addWidget(install)
-        b.addWidget(bar)
+        b.setSpacing(12)
+        for widget in (install, wait, bar, pause, cancel):
+            b.addWidget(widget)
         b.addStretch(1)
         row.layout().itemAt(0).layout().addWidget(below)
         version = this_version()
@@ -425,16 +464,38 @@ class SettingsWindow(FadesIn, QWidget):
                 "unavailable": status.get("reason", "Couldn't check."),
                 "downloading": f"Downloading {status.get('version', 'the update')}… {status.get('percent', 0)}%",
                 "failed": status.get("reason", "The update didn't work."),
+                "ready": f"{status.get('version') or 'A new version'} is ready, and goes in when you quit {brand.NAME}.",
             }
+            if status.get("canceled"):
+                words["available"] = f"Download canceled. {found}."
+            if status.get("detail"):  # (how fast, how long, and why it's slow or stopped)
+                started = status["title"].startswith("Downloading")
+                words["downloading"] = f"{words['downloading'] if started else status['title']}\n{status['detail']}"
+            elif status.get("title"):
+                words["downloading"] = status["title"]
+            retry = state == "failed" and "build" in updater._found
+            install.setText("Try Again" if retry else "Restart Now" if state == "ready" else "Update && Restart")
+            pause.setText("Resume" if status.get("paused") else "Pause")
+            pause.setVisible(state == "downloading" and bool(status.get("can_pause")))
+            wait.setVisible(state == "available" and "build" in status)
             line.setText(f"{version}\n{words.get(state, '')}")
             bar.setVisible(state == "downloading")
             bar.setValue(status.get("percent", 0))
-            install.setVisible(state == "available")
-            below.setVisible(state in ("available", "downloading"))
+            install.setVisible(state in ("available", "ready") or retry)
+            cancel.setVisible(state == "downloading")
+            below.setVisible(state in ("available", "downloading", "ready") or retry)
             check.setEnabled(state not in ("checking", "downloading"))
         updater.status_changed.connect(show)
         show()
         return row
+
+    def _updates_on_quit_row(self):
+        from .self_update import ON_QUIT
+        box = QCheckBox()
+        box.setChecked(bool(self.store.settings.get(ON_QUIT, False)))
+        box.toggled.connect(lambda on: self._setting(ON_QUIT, on))
+        return self._row("Install updates when you quit", "New versions download by themselves while you browse, and go "
+                         f"in when you quit {brand.NAME}, so nothing restarts while you're using it.", box)
 
     def _verified_row(self):
         """This copy of Eclipse: Verified (a signed release, unchanged), or why not."""
@@ -584,6 +645,12 @@ class SettingsWindow(FadesIn, QWidget):
             self._card([self._row("Look", "Each Space has its own name, icon, color and theme. "
                                           "Right-click a Space to change it.", appearance),
                         self._row("Sidebar", "Which side of the window the sidebar is on.", self._side_combo()),
+                        *([self._row("Space's name at the top", "Beside the window's buttons, rather than over its "
+                                     "tabs. Click it to edit the Space, or go to another profile.", self._space_name_switch())]
+                          if self.browser.feature("space_name") is not None else []),
+                        self._row("Tab size", f"How big the sidebar's tab titles are, in pixels. Rows and icons follow. "
+                                              f"From {MIN_TAB_SIZE} to {MAX_TAB_SIZE}; the default is {TAB_SIZE}.",
+                                  self._tab_size_field()),
                         *([self._row("Native sidebar", "Your Spaces' tabs drawn by macOS itself: smoother "
                                      "switching (a swipe follows your fingers, at your display's own rate). Turn it "
                                      "off for the classic sidebar.", self._native_sidebar_switch())]
@@ -595,11 +662,86 @@ class SettingsWindow(FadesIn, QWidget):
                                               "after the next app build." if sys.platform == "darwin" else
                                               "Changes in the taskbar and the window right away.", None),
                         self._icon_choices()]),
+            self._top_bar_card(),
             self._card([self._row("Backup", "Spaces, tabs, settings, notes, Boosts, userscripts, extensions, "
                                             "passwords and passkeys (locked with your recovery PIN) in one file. "
                                             "Cookies aren't included.", backup_box),
-                        *([self._updates_row(updater)] if updater is not None else [])]),
+                        *([self._import_row()] if self.browser.feature("welcome") is not None else []),
+                        *([self._updates_row(updater)] if updater is not None else []),
+                        *([self._updates_on_quit_row()] if updater is not None and updater.release else [])]),
         )
+
+    def _top_bar_card(self):
+        """Dia's touches, each off until it's turned on."""
+        bar = self.browser.feature("top_bar")
+
+        def switch(key, title, hint, needs_bar=False):
+            box = QCheckBox()
+            box.setChecked(bool(self.store.settings.get(key, False)))
+            self._mirror(box, lambda: bool(self.store.settings.get(key, False)))
+
+            def changed(on):
+                self._setting(key, on)
+                if bar is not None:
+                    bar.setting_changed()
+                self.browser.sidebar.update_nav()  # (the address, as it's now to be shown)
+                ext = self.browser.feature("extensions")
+                if ext is not None:
+                    ext.update_pill(self.browser.current_tab)
+            box.toggled.connect(changed)
+            row = self._row(title, hint, box)
+            if needs_bar and bar is None:
+                row.hide()
+            return row
+
+        def show_add():
+            """The Add button's option, part of the top bar's: there only while the bar's on."""
+            on = bar is not None and bool(self.store.settings.get("top_bar", False))
+            add.setVisible(on)
+            if getattr(add, "separator", None) is not None:
+                add.separator.setVisible(on)
+            return on
+        add = switch("top_bar_add", "“Add” button", "A + Add button at the end of the top bar, for a new tab (⌘T).")
+        add.sub_option = True  # (indented under the row above: here, and by native Settings)
+        add.layout().setContentsMargins(24, 10, 0, 10)
+        top = switch("top_bar", "Top bar", "The window's buttons, back, forward, reload and the address in one slim "
+                     "bar across the top of the window, as Dia has it. The sidebar keeps your tabs.", needs_bar=True)
+        box = top.setting[2]
+        box.toggled.connect(lambda _on: show_add())
+        self._mirror(box, show_add)  # (and each time this window shows, with the switch itself)
+        card = self._card([
+            top,
+            add,
+            switch("address_shows_title", "Show the page's title in the address", "“github.com / Pull requests” "
+                   "rather than the site alone: the site first, so whose page it is always shows."),
+            switch("extension_icons_shown", "Show every extension's icon", "Each extension gets its own button "
+                   "beside the address, as if pinned, rather than waiting in the puzzle piece's menu."),
+        ])
+        show_add()
+        return card
+
+    def _import_row(self):
+        """Bring things over again from Arc, Chrome, Safari… (import_screen.py, in a window of its own)."""
+        button = QPushButton("Import…")
+        button.clicked.connect(lambda: self.browser.feature("welcome").show())
+        return self._row("Import from another browser", "Pick from the browsers on this computer: Arc's Spaces and "
+                         "tabs, or another's bookmarks, history and passwords. Importing again replaces the pinned "
+                         "tabs that came from that browser with what it has now.", button)
+
+    def _start_parts(self) -> list:
+        """A switch for each part of the start view, under its own."""
+        from .start_view import PARTS, hidden_parts
+        rows = []
+        for part, label in PARTS:
+            box = QCheckBox()
+            box.setChecked(part not in hidden_parts(self.store))
+            box.toggled.connect(lambda on, p=part: self.browser.content.empty.set_part(p, on))
+            self._mirror(box, lambda p=part: p not in hidden_parts(self.store))  # (also from its right-click menu)
+            row = self._row(label, "", box)
+            row.sub_option = True
+            row.layout().setContentsMargins(24, 10, 0, 10)
+            rows.append(row)
+        return rows
 
     def _tabs(self):
         archive = _combo(ARCHIVE_CHOICES, self.store.settings.get("archive_after_hours", 12))
@@ -631,7 +773,17 @@ class SettingsWindow(FadesIn, QWidget):
         swipes.toggled.connect(lambda on: self._setting("swipe_navigation", on))
         start = QCheckBox()
         start.setChecked(self.store.settings.get("start_view", True))
-        start.toggled.connect(lambda on: (self._setting("start_view", on), self.browser.content.empty.refresh()))
+        start.toggled.connect(lambda on: (self._setting("start_view", on), self.browser.content.empty.refresh(),
+                                          show_parts()))
+        parts = self._start_parts()
+
+        def show_parts():  # (there only while the start view is)
+            on = bool(self.store.settings.get("start_view", True))
+            for row in parts:
+                row.setVisible(on)
+                if getattr(row, "separator", None) is not None:
+                    row.separator.setVisible(on)
+            return on
         memory_row = self._feature_box("memory_saver", "Sleep tabs when memory runs low",
                                        "When your " + ("PC" if sys.platform == "win32" else "Mac") + " is short "
                                        "of memory, the tabs you've gone longest without using sleep first, so "
@@ -640,9 +792,9 @@ class SettingsWindow(FadesIn, QWidget):
         banners.setChecked(not self.store.settings.get("notifications_dnd", False))
         banners.toggled.connect(lambda on: self._setting("notifications_dnd", not on))
         self._mirror(banners, lambda: not self.store.settings.get("notifications_dnd", False))
-        return self._stack(self._card([
+        card = self._card([
             self._row("Archive Today tabs after", "Unpinned tabs you haven't used for this long move to the "
-                                                  "archive (the box icon at the bottom of the sidebar).", archive),
+                                                  "archive (in the search button at the bottom of the sidebar).", archive),
             self._row("Put idle tabs to sleep after", "Sleeping tabs free their memory and reload, where you'd "
                                                       "scrolled to, when you click them. Tabs playing audio never "
                                                       "sleep.", sleep),
@@ -654,6 +806,7 @@ class SettingsWindow(FadesIn, QWidget):
                                                      "background, like Arc's. For Spaces that haven't chosen: "
                                                      "each can choose for itself (right-click the Space).",
                       start),
+            *parts,
             self._row("Tidy tab titles", "Like Arc Max: the sidebar leaves the site's name out of a tab's title "
                                          "(its icon says it), so “Q3 plan - Google Docs” shows as “Q3 plan”.",
                       tidy),
@@ -671,7 +824,10 @@ class SettingsWindow(FadesIn, QWidget):
             self._row("Notification banners", "Sites you've allowed to notify you show a banner in the corner "
                                               "of the window. Off is Do Not Disturb: unread badges still update.",
                       banners),
-        ]))
+        ])
+        show_parts()
+        self._mirror(start, show_parts)
+        return self._stack(card)
 
     def _autoplay_box(self):
         from .window import AUTOPLAY_SETTING
@@ -1420,6 +1576,9 @@ class SettingsWindow(FadesIn, QWidget):
         others = self.browser.feature("other_tabs")
         if others is not None:
             others.setting_changed()  # (it goes through Sync: on and off with it)
+        passkeys = self.browser.feature("passkey_sync")
+        if passkeys is not None:
+            passkeys.setting_changed()
         if on:
             feature.sync.run()
         self.sync_status.setText(self._sync_text())

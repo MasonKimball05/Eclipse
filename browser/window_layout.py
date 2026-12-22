@@ -126,8 +126,13 @@ class Layout:
         The hidden sidebar brings them out with it when it slides out (see floating_sidebar.py)."""
         if not MAC or not self.isVisible():
             return  # (before it's shown: asking for the native window then would make it too soon)
+        if (top_bar := self.feature("top_bar")) is not None:
+            top_bar.lights_placed()
         if self._fullscreen or self.isFullScreen():  # (full screen: where macOS puts them, in its menu bar)
             self.traffic_lights.place(True, 0, 0)
+            return
+        if getattr(self, "top_bar_on", False):  # (in the top bar, across the window: there with or without the sidebar)
+            self.traffic_lights.place(True)
             return
         if self.floating_sidebar.active:
             return

@@ -17,8 +17,8 @@ import re
 import sys
 
 import qtawesome as qta
-from PyQt6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PyQt6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QSpacerItem,
                              QToolButton, QVBoxLayout, QWidget)
 
@@ -34,7 +34,7 @@ from .sidebar_common import (COMPACT_WIDTH, ElidedLabel, FAVORITE_COLUMNS, FOLDE
                              GITHUB_SECTION_ICONS, HoverFade, INDENT, IconButton, LIGHTS_GAP, LIGHTS_ROW_SPACING,
                              PILL_FONT_PX, PILL_ICON, PILL_ICON_DROP, PILL_MIN_FONT_PX, PILL_PADDING,
                              PILL_PLACEHOLDER, ROW_BUTTON, ROW_BUTTON_ICON, ROW_HEIGHT, ROW_SPACING, SPACE_BUTTON,
-                             SPACE_BUTTON_SMALLEST, SPACE_MORE, SPACE_SHOWN, SpokenTooltips, TABS_MIME, TAB_MIME,
+                             SPACE_BUTTON_SMALLEST, SPACE_MORE, SIDEBAR_MAX, SIDEBAR_MIN, SPACE_SHOWN, SpokenTooltips, TABS_MIME, TAB_MIME,
                              WAKE_AHEAD_MS, _row_icon, _row_icons, _with_alpha, compact, faded, home_icon,
                              is_answer_page, is_away, left_its_site, pill_icon, repolish, set_shown, site_labels,
                              spoken, tab_icon)
@@ -45,6 +45,7 @@ from .sidebar_sections import (DropGap, DropZone, FavoritesGrid, ListFade, RowRe
 
 
 
+ADDRESS_TITLE = "address_shows_title"  # (Settings → General → Top bar: the address as "site / page title")
 TOP_MARGIN = 9  # (the top row's room above it, until it lines up with the traffic lights)
 
 
@@ -54,10 +55,12 @@ class Sidebar(QWidget):
     def __init__(self, browser, parent=None):
         super().__init__(parent)
         self.browser = browser
+        from .sidebar_common import TAB_SIZE_SETTING, set_tab_size
+        set_tab_size(browser.store.settings.get(TAB_SIZE_SETTING))  # (before any row's made)
         self.setObjectName("Sidebar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)  # only painted when floating
-        self.setMinimumWidth(190)
-        self.setMaximumWidth(420)
+        self.setMinimumWidth(SIDEBAR_MIN)
+        self.setMaximumWidth(SIDEBAR_MAX)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, TOP_MARGIN, 4, 10)
@@ -73,7 +76,8 @@ class Sidebar(QWidget):
         top.addItem(self._lights_gap)
         # (the row keeps its height with its buttons hidden, the collapsed sidebar's: or what's below rose under the
         # traffic lights)
-        top.addItem(QSpacerItem(0, 26, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed))
+        self._row_room = QSpacerItem(0, 26, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        top.addItem(self._row_room)
         self.toggle_btn = IconButton("msc.layout-sidebar-left", "Toggle Sidebar (⌘S)")
         # (Phosphor's arrows fill less of their square than the toggle and reload do: drawn a little bigger to match)
         self.back_btn = IconButton("ph.arrow-left", "Back (⌘[)", icon_size=19)
@@ -99,8 +103,10 @@ class Sidebar(QWidget):
             if i:
                 top.addItem(QSpacerItem(LIGHTS_ROW_SPACING, 0, QSizePolicy.Policy.Preferred))  # (can give way)
             top.addWidget(btn)
+        self.top_row = top
         layout.addLayout(top)
-        layout.addSpacing(6)
+        self._row_gap = QSpacerItem(0, 6, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        layout.addItem(self._row_gap)
 
         self.url_pill = QPushButton()
         self.url_pill.setObjectName("UrlPill")
@@ -223,31 +229,28 @@ class Sidebar(QWidget):
         self.scroll.viewport().installEventFilter(self)
         overlay_scrollbar(self.scroll)
         self.list_fade = ListFade(self, self.scroll)
+        from .sidebar_jump import JumpPill
+        self.jump_pill = JumpPill(self, self.scroll, ListFade.HEIGHT)
         layout.addWidget(self.scroll, 1)
 
         self.cards = browser.gather("sidebar_cards")
         for card in self.cards:  # (Up Next, Now Playing…)
             layout.addWidget(card)
 
-        # Bottom: archive, the Space switcher, and "new Space"
+        # Bottom: the Space switcher, and "new Space" (and Search: search_panel.py, where the archive and downloads
+        # are too. As buttons here they left a narrow sidebar room for two Spaces)
         bottom = QHBoxLayout()
         bottom.setSpacing(2)
-        self.archive_btn = IconButton("ph.archive", "Archived tabs")
-        self.archive_btn.clicked.connect(
-            lambda: browser.show_archive_menu(self.archive_btn.mapToGlobal(QPoint(0, 0))))
-        self.downloads_btn = IconButton("ph.download-simple", "Downloads (⌥⌘L)")
-        self.downloads_btn.clicked.connect(lambda: browser.show_downloads())
         self.new_space_btn = IconButton("ph.plus", "New Space")
         self.new_space_btn.clicked.connect(browser.new_space)
         self.switcher = QHBoxLayout()
         self.switcher.setSpacing(2)
         self.space_buttons: list[QToolButton] = []
-        bottom.addWidget(self.archive_btn)
-        bottom.addWidget(self.downloads_btn)
-        self._bottom_buttons = [self.archive_btn, self.downloads_btn, self.new_space_btn]
-        for button in browser.gather("sidebar_buttons"):  # (a feature's own, beside Downloads)
-            bottom.addWidget(button)
+        self._bottom_buttons = [self.new_space_btn]
+        for button in browser.gather("sidebar_buttons"):  # (a feature's own)
             self._bottom_buttons.append(button)
+            if not button.property("row_end"):
+                bottom.addWidget(button)
         bottom.addStretch(1)
         # With Spaces hidden (more than fit), an arrow on the side they're on: click it (or swipe) for them
         self.switcher_more = []
@@ -267,6 +270,9 @@ class Sidebar(QWidget):
         bottom.addLayout(self.switcher)
         bottom.addWidget(self.switcher_more[1])
         bottom.addStretch(1)
+        for button in self._bottom_buttons:  # (and one that goes at the far end: Search)
+            if button.property("row_end"):
+                bottom.addWidget(button)
         bottom.addWidget(self.new_space_btn)
         layout.addLayout(bottom)
         # Icon-only buttons say what their tooltip says (less any shortcut), and keep saying it as
@@ -277,18 +283,87 @@ class Sidebar(QWidget):
 
     # --- Rebuilding ----------------------------------------------------------
 
+    in_top_bar = False  # (its buttons and address up in the window's top bar: top_bar.py)
+
+    def lights_room(self) -> int:
+        """How much of the top row is left clear for the traffic lights."""
+        return self._lights_full
+
+    _lights_full = 66 if sys.platform == "darwin" else 0  # (that room, before any of it is given back)
+    _lights_closer = 0
+
+    def _set_lights_room(self, width: int):
+        self._lights_full = width
+        self._lights_gap.changeSize(max(width - self._lights_closer, 0), 0, QSizePolicy.Policy.Fixed)
+
+    def set_lights_closer(self, by: int):
+        """The row starts `by` points nearer the lights (space_name.py: words need less room there than a button)."""
+        if by != self._lights_closer:
+            self._lights_closer = by
+            self._set_lights_room(self._lights_full)
+            self.layout().invalidate()
+
+    def _update_profile(self):
+        button = self.browser.feature("space_name")
+        if button is not None:
+            button.update()
+
+    def tab_size_changed(self):
+        """Settings → Appearance → Tab size: every row drawn again at the new size (the native sidebar's too)."""
+        from .sidebar_common import TAB_SIZE_SETTING, row_height, set_tab_size
+        set_tab_size(self.browser.store.settings.get(TAB_SIZE_SETTING))
+        for row in self.findChildren(QFrame):
+            if isinstance(row, (TabRow, FolderRow)):
+                row.setFixedHeight(row_height())
+                row._elided = None  # (its title drawn again, in the new font)
+                row.refresh()
+                if isinstance(row, TabRow):
+                    row._lay_out()
+        self.new_tab_row.set_color(self.browser.theme.text)
+        self.rebuild()
+        if self.native is not None:
+            self.native.push()
+
+    def top_bar_changed(self, on: bool):
+        """The top bar (top_bar.py) turned on: this row's buttons give way to the bar's, and the address has gone up
+        into it; turned off, they're back."""
+        self.in_top_bar = on
+        for button in (self.toggle_btn, self.back_btn, self.forward_btn, self.reload_btn):
+            button.setVisible(not on and not self.compact)
+        self.compact_search.setVisible(self.compact and not on)  # (the address is in the bar, or isn't anywhere)
+        if on:
+            self._set_lights_room(0)
+            self._row_room.changeSize(0, 0, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self._row_gap.changeSize(0, 0, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            margins = self.layout().contentsMargins()
+            self.layout().setContentsMargins(margins.left(), 2, margins.right(), margins.bottom())
+        else:
+            self._row_room.changeSize(0, 26, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self._row_gap.changeSize(0, 6, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self.url_pill.setVisible(not self.compact)
+            self.align_with_traffic_lights()
+        self.layout().invalidate()
+        self._update_profile()
+
     def align_with_traffic_lights(self, at: QPoint | None = None):
         """Center the top-row buttons on the traffic lights, just to their right (like Arc). `at`: where
         the sidebar will be in the window, if that isn't where it is yet (the hidden one, about to slide out)."""
+        if self.in_top_bar:
+            return  # (they're the top bar's, which lines itself up)
         window = self.window()
         if window.isFullScreen() or getattr(window, "_fullscreen", False):
             # (full screen: the lights are up in the menu bar, not beside the row; lined up with where they were,
             # the row went to the bottom of the window)
             margins = self.layout().contentsMargins()
             self.layout().setContentsMargins(margins.left(), TOP_MARGIN, margins.right(), margins.bottom())
-            self._lights_gap.changeSize(0, 0, QSizePolicy.Policy.Fixed)  # (and no room left for them beside it)
+            self._set_lights_room(0)  # (and no room left for them beside it)
             self.layout().invalidate()
+            self._update_profile()  # (it has the room they had)
             return
+        if at is None and getattr(window, "traffic_lights", None) is not None:
+            # (macOS puts its own back now and then, till the next look puts them right: measured in between, the row
+            # went 5 points above the ones you see, and stayed there)
+            macos.shift_traffic_lights(self, *window.traffic_lights.offset)
         lights = macos.traffic_lights(self)
         if lights is None:
             return
@@ -302,8 +377,9 @@ class Sidebar(QWidget):
         # A little more room after the lights than between them (~9pt), minus the button's padding (on the
         # right too: they move over into the sidebar), so the row doesn't feel crammed
         gap = max(round(right + LIGHTS_GAP - offset.x() - margins.left() - 4), 0)
-        self._lights_gap.changeSize(gap, 0, QSizePolicy.Policy.Fixed)
+        self._set_lights_room(gap)
         layout.invalidate()
+        self._update_profile()
 
     compact = False
 
@@ -312,12 +388,12 @@ class Sidebar(QWidget):
         what needs words (the address, the Space's name, Clear, the cards, the buttons along the bottom) gives way,
         and the search button opens ⌘T in the pill's place."""
         self.compact = on
-        self.setMinimumWidth(COMPACT_WIDTH if on else 190)
-        self.setMaximumWidth(COMPACT_WIDTH if on else 420)
-        for widget in (self.toggle_btn, self.back_btn, self.forward_btn, self.reload_btn, self.url_pill,
-                       *self._bottom_buttons):
+        self.setMinimumWidth(COMPACT_WIDTH if on else SIDEBAR_MIN)
+        self.setMaximumWidth(COMPACT_WIDTH if on else SIDEBAR_MAX)
+        up = (self.toggle_btn, self.back_btn, self.forward_btn, self.reload_btn, self.url_pill)
+        for widget in (*(() if self.in_top_bar else up), *self._bottom_buttons):
             widget.setVisible(not on)
-        self.compact_search.setVisible(on)
+        self.compact_search.setVisible(on and not self.in_top_bar)
         self.new_tab_row.text_label.setVisible(not on)
         self.pinned.hint.setText("" if on else "Drag tabs here to pin them")
         for card in self.cards:  # (they show and hide themselves: held at no height instead)
@@ -345,7 +421,7 @@ class Sidebar(QWidget):
         space = store.active_space
         theme = self.browser.theme
         for btn in (self.toggle_btn, self.back_btn, self.forward_btn, self.reload_btn,
-                    self.archive_btn, self.downloads_btn, self.new_space_btn, self.compact_search):
+                    self.new_space_btn, self.compact_search):
             btn.set_color(theme.text)
         self.new_tab_row.set_color(theme.text)
 
@@ -357,6 +433,7 @@ class Sidebar(QWidget):
         self.profile_badge.setText(space.profile)
         self.profile_badge.setToolTip(f"This Space uses the “{space.profile}” profile (its own logins and cookies)")
         self.profile_badge.setVisible(space.profile != "default" and not self.compact)
+        self._update_profile()
         self.favorites.set_tabs(store.favorites)
         # Rows slide in and out for changes within a Space; switching Spaces just shows the new one
         same_space = getattr(self, "_built_space", None) == space.id
@@ -589,6 +666,8 @@ class Sidebar(QWidget):
             self.native.schedule()
         # A tab you switch to that's scrolled out of sight comes into view (only on switching: a refresh
         # doesn't pull the list back from where you've scrolled it)
+        if current is not getattr(self, "_scrolled_to", None):
+            self.jump_pill.tab_changed()
         if current is not None and current is not getattr(self, "_scrolled_to", None):
             self._scrolled_to = current
             row = next((r for r in self.pinned.rows + self.today.rows if r.tab is current and r.isVisibleTo(self)), None)
@@ -637,7 +716,13 @@ class Sidebar(QWidget):
             else:
                 self.url_pill.setIcon(pill_icon("ph.lock-simple" if secure else "ph.globe-simple",
                                                color=_with_alpha(theme.text, 0.55)))
-            self._set_pill_text(display_host(tab.url) or tab.url, host=bool(display_host(tab.url)))
+            host = display_host(tab.url)
+            title = (tab.title or "").strip()
+            if host and title and self.browser.store.settings.get(ADDRESS_TITLE, False) and title != host:
+                # (Dia's "site / page title": the site first, so whose page it is always shows)
+                self._set_pill_text(host, host=True, title=title)
+            else:
+                self._set_pill_text(host or tab.url, host=bool(host))
             self.url_pill.setToolTip(tab.url)
         else:
             self.url_pill.setIcon(pill_icon("ph.magnifying-glass", color=_with_alpha(theme.text, 0.55)))
@@ -673,11 +758,13 @@ class Sidebar(QWidget):
         """A feature's chip came or went: the address makes room."""
         self._fit_pill_text()
 
-    def _set_pill_text(self, text, host=False):
-        """host: it's a site's address (cut from the left when it doesn't fit, so whose site it is shows)."""
+    def _set_pill_text(self, text, host=False, title=""):
+        """host: it's a site's address (cut from the left when it doesn't fit, so whose site it is shows). title: the
+        page's, after it, in what room is left."""
         self._pill_text = text
         self._pill_host = host
-        self.url_pill.setText(text)
+        self._pill_title = title
+        self.url_pill.setText(f"{text} / {title}" if title else text)
 
     def _fit_pill_text(self):
         # Long hosts are cut short with "…" instead of running under the shield and puzzle buttons
@@ -742,18 +829,38 @@ class Sidebar(QWidget):
             self.url_pill.setStyleSheet("" if size == PILL_FONT_PX else f"QPushButton#UrlPill {{ font-size: {size}px; }}")
         font.setPixelSize(size)
         metrics = QFontMetrics(font)
-        self.url_pill.setText(metrics.elidedText(text, elide, max(room, 20)))
+        shown = metrics.elidedText(text, elide, max(room, 20))
+        # (the title only after the whole of the site: "accounts.google.com.ev…" could be anyone's)
+        title, left = getattr(self, "_pill_title", ""), room - metrics.horizontalAdvance(text + " / ")
+        if host and title and shown == text and left > 30:
+            shown = f"{text} / {metrics.elidedText(title, Qt.TextElideMode.ElideRight, left)}"
+        self.url_pill.setText(shown)
+
+    def paintEvent(self, event):
+        """Out over the page, its own card: the Space's gradient, and a faint edge."""
+        if self.property("floating") is not True:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        card, edge = QPainterPath(), QPainterPath()
+        card.addRoundedRect(QRectF(self.rect()), 12, 12)
+        self.browser.theme.paint(p, card, self.width(), self.height())
+        edge.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 11.5, 11.5)
+        p.strokePath(edge, _with_alpha(self.browser.theme.text, 0.10))
+        p.end()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._fit_pill_text()
         self._fit_switcher()
         self.favorites.refit()
+        self.jump_pill.place()
 
     def _fit_switcher(self):
         """The Space buttons share what room the bottom bar has: full size when there's room, smaller and closer
         together (to two-thirds of it) when there are many Spaces or the sidebar's narrow, never on top of each
-        other. At most SPACE_SHOWN at once: with more, the ones round the Space you're in show."""
+        other. As many as fit at full size; when that's
+        fewer than SPACE_SHOWN, they shrink to show that many. The rest are a swipe away."""
         buttons = [b for b in self.space_buttons if not sip.isdeleted(b)]
         if not buttons:
             return
@@ -761,10 +868,14 @@ class Sidebar(QWidget):
         others = [b for b in self._bottom_buttons if not sip.isdeleted(b) and b.isVisibleTo(self)]
         room = self.width() - margins.left() - margins.right() - sum(b.sizeHint().width() for b in others) \
             - 2 * (len(others) + 1)
-        fit = min(SPACE_SHOWN, max(1, room // (SPACE_BUTTON_SMALLEST + 1)))  # (how many fit at the smallest)
+
+        def fits(room):
+            full = room // (SPACE_BUTTON + 2)
+            return full if full >= SPACE_SHOWN else min(SPACE_SHOWN, max(1, room // (SPACE_BUTTON_SMALLEST + 1)))
+        fit = fits(room)
         if fit < len(buttons):  # (some will be hidden: room for the arrows that say so)
             room -= 2 * (SPACE_MORE + 2)
-            fit = min(SPACE_SHOWN, max(1, room // (SPACE_BUTTON_SMALLEST + 1)))
+            fit = fits(room)
         crowded = room < min(fit, len(buttons)) * (SPACE_BUTTON + 2)
         self.switcher.setSpacing(1 if crowded else 2)
         self._switcher_fit = fit
@@ -805,15 +916,27 @@ class Sidebar(QWidget):
         if self.native is not None:
             self.native.schedule()
 
+    def _name_at_top(self):
+        """The Space's name up beside the traffic lights (space_name.py), if it's there and can be seen."""
+        feature = self.browser.feature("space_name")
+        name = feature.shown() if feature is not None else None
+        return name if name is not None and name.isVisible() else None
+
     def space_title_rect(self) -> QRect:
         """The Space's name row, global (the native view's top, while it's shown)."""
-        native = self.native
+        native, top = self.native, self._name_at_top()
+        if top is not None:  # (as far as the sidebar goes: what opens beside it is beside that)
+            corner = top.mapToGlobal(QPoint(0, 0))
+            edge = self.mapToGlobal(QPoint(self.width(), 0)).x() if self.isVisible() else 0
+            return QRect(corner, QSize(max(top.width(), edge - corner.x()), top.height()))
         if native is not None and native.container.isVisible():
             return QRect(native.container.mapToGlobal(QPoint(0, 2)), QSize(native.container.width(), 30))
         return QRect(self.space_title.mapToGlobal(QPoint(0, 0)), self.space_title.size())
 
     def space_title_anchor(self) -> QPoint:
         """Where the Space editor opens: under the Space's name (in the native view, while it's shown)."""
+        if (top := self._name_at_top()) is not None:
+            return top.mapToGlobal(QPoint(0, top.height() + 4))
         if self.native is not None and self.native.container.isVisible():
             return self.native.anchor()
         return self.space_title.mapToGlobal(QPoint(0, self.space_title.height() + 4))

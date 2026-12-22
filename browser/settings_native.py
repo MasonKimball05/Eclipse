@@ -16,7 +16,7 @@ from PyQt6.QtCore import QObject, Qt, QTimer
 from PyQt6.QtGui import QKeySequence, QTextDocument
 from PyQt6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton,
-                             QScrollArea, QToolButton, QWidget)
+                             QScrollArea, QSpinBox, QToolButton, QWidget)
 
 from . import native
 from .native import png
@@ -212,7 +212,8 @@ class NativeSettings(QObject):
             lines = [plain(w.text()) for w in below if isinstance(w, QLabel) and not pictured(w) and w.text().strip()]
             extras = [self._control(w) for w in below if not isinstance(w, QLabel) or pictured(w)]
             return [{"kind": "row", "title": plain(title.text()), "description": "\n".join(lines), "extras": extras,
-                     "control": self._control(control) if control is not None and not hidden(control) else None}]
+                     "control": self._control(control) if control is not None and not hidden(control) else None,
+                     **({"sub": True} if getattr(widget, "sub_option", False) else {})}]
         name = widget.objectName()
         if self._is_named_line(widget):
             # A line of its own making with a name at the start (a shortcut's row): as a row, the rest its control
@@ -233,7 +234,7 @@ class NativeSettings(QObject):
             text = plain(widget.text())
             return [{"kind": "note", "text": text, "dim": name == "Hint"}] if text.strip() else []
         if container(widget) and not isinstance(widget.layout(), (QHBoxLayout, QGridLayout)) and \
-                not isinstance(widget, (QAbstractButton, QComboBox, QLineEdit, QListWidget, QLabel)):
+                not isinstance(widget, (QAbstractButton, QComboBox, QLineEdit, QListWidget, QLabel, QSpinBox)):
             return [i for child in self._layout_widgets(widget) for i in self._items(child)]
         return [{"kind": "control", "control": self._control(widget)}]
 
@@ -261,6 +262,9 @@ class NativeSettings(QObject):
         if isinstance(widget, QLineEdit):
             return {**base, "type": "text", "text": widget.text(), "placeholder": widget.placeholderText(),
                     "secure": widget.echoMode() != QLineEdit.EchoMode.Normal, "readonly": widget.isReadOnly()}
+        if isinstance(widget, QSpinBox):
+            return {**base, "type": "number", "value": widget.value(), "least": widget.minimum(),
+                    "most": widget.maximum(), "unit": widget.suffix().strip()}
         if isinstance(widget, QPlainTextEdit):
             return {**base, "type": "textarea", "text": widget.toPlainText(), "readonly": widget.isReadOnly()}
         if isinstance(widget, QProgressBar):
@@ -332,6 +336,8 @@ class NativeSettings(QObject):
             if 0 <= value < widget.count() and value != widget.currentIndex():
                 widget.setCurrentIndex(value)
                 widget.activated.emit(value)
+        elif name == "number" and isinstance(widget, QSpinBox) and isinstance(value, int):
+            widget.setValue(value)  # (kept to its range)
         elif name == "press" and isinstance(widget, QAbstractButton):
             widget.click()
         elif name == "menu_item" and isinstance(widget, (QPushButton, QToolButton)) and widget.menu() is not None:

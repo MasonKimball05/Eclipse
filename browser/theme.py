@@ -6,11 +6,13 @@
 import html
 import random
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
 
 from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer
-from PyQt6.QtGui import QColor, QCursor, QFont, QGuiApplication, QIcon, QImage, QLinearGradient, QPainter, QPixmap
+from PyQt6.QtGui import (QBrush, QColor, QCursor, QFont, QGuiApplication, QIcon, QImage, QLinearGradient, QPainter,
+                         QPainterPath, QPixmap, QTransform)
 from PyQt6.QtWidgets import QComboBox, QLabel, QMenu, QStyledItemDelegate, QWidget
 
 PALETTE = [
@@ -133,9 +135,19 @@ class Theme:
             g.setColorAt(i / max(len(self.stops) - 1, 1), color)
         return g
 
-    def qss_gradient(self) -> str:
-        stops = ", ".join(f"stop:{i / max(len(self.stops) - 1, 1):.2f} {rgba(c)}" for i, c in enumerate(self.stops))
-        return f"qlineargradient(x1:0, y1:0, x2:0.6, y2:1, {stops})"
+    def paint(self, p, target, width: float, height: float, offset_x: float = 0, offset_y: float = 0):
+        """That gradient, painted into `target` (a rect, or a path) without the lines between its shades: see
+        _smooth_gradient."""
+        ratio = p.device().devicePixelRatioF()
+        image = _smooth_gradient(self, max(1, round(width * ratio)), max(1, round(height * ratio)))
+        if isinstance(target, QPainterPath):
+            brush = QBrush(image)
+            brush.setTransform(QTransform().translate(-offset_x, -offset_y).scale(1 / ratio, 1 / ratio))
+            p.fillPath(target, brush)
+            return
+        target = QRectF(target)
+        p.drawImage(target, image, QRectF((target.x() + offset_x) * ratio, (target.y() + offset_y) * ratio,
+                                          target.width() * ratio, target.height() * ratio))
 
 
 def make_theme(color: str, dark: bool | None = None, colors=None, intensity=0.5, mode="auto",
@@ -189,6 +201,45 @@ def noise_pixmap() -> QPixmap:
                 image.setPixelColor(x, y, QColor(v, v, v, rng.randint(6, 22)))
         _noise = QPixmap.fromImage(image)
     return _noise
+
+
+_dither = None
+_smooth = OrderedDict()  # (stops, width, height): its picture, the last used at the end
+SMOOTH_BYTES = 48 * 1024 * 1024  # kept at once (two at least: a fade goes from one to another)
+
+
+def _dither_tile() -> QImage:
+    """Random amounts under one of the screen's steps, in each color."""
+    global _dither
+    if _dither is None:
+        size, rng = 128, random.Random(11)
+        _dither = QImage(size, size, QImage.Format.Format_RGBA64)
+        for y in range(size):
+            for x in range(size):
+                _dither.setPixelColor(x, y, QColor.fromRgba64(*(rng.randrange(258) for _ in range(3)), 65535))
+    return _dither
+
+
+def _smooth_gradient(theme, width: int, height: int) -> QImage:
+    """The gradient at this size (in the screen's own pixels), without bands. A dark one goes through a dozen shades
+    across a whole window, and where one ends and the next begins showed as diagonal lines. Worked out finer than the
+    screen's steps, with noise smaller than a step added before it's rounded to them, one shade melts into the next.
+    (A few ms for a big window, then kept.)"""
+    key = (tuple(c.rgba() for c in theme.stops), width, height)
+    image = _smooth.get(key)
+    if image is not None:
+        _smooth.move_to_end(key)
+        return image
+    fine = QImage(width, height, QImage.Format.Format_RGBX64)
+    p = QPainter(fine)
+    p.fillRect(fine.rect(), theme.gradient(width, height))
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+    p.fillRect(fine.rect(), QBrush(_dither_tile()))
+    p.end()
+    image = _smooth[key] = fine.convertToFormat(QImage.Format.Format_RGB32)
+    while len(_smooth) > 2 and sum(i.sizeInBytes() for i in _smooth.values()) > SMOOTH_BYTES:
+        _smooth.popitem(last=False)
+    return image
 
 
 class PlainMenu(QMenu):
@@ -255,7 +306,7 @@ class ThemedBackground(QWidget):
     def paintEvent(self, event):
         theme = self.browser.theme
         p = QPainter(self)
-        p.fillRect(self.rect(), theme.gradient(self.width(), self.height()))
+        theme.paint(p, self.rect(), self.width(), self.height())
         if theme.grain:
             p.drawTiledPixmap(self.rect(), noise_pixmap())
 
@@ -708,7 +759,14 @@ def stylesheet(t: Theme) -> str:
     QFrame#TabRow QLabel[unloaded="true"] {{ color: {rgba(t.text, 0.72)}; }}
     QFrame#TabRow QLabel[fresh="true"] {{ font-weight: 700; }}
 
-    QToolButton#FavoriteTile {{ background: {tile}; border: none; border-radius: 10px; }}
+    QToolButton#JumpPill {{
+        background: {rgba(t.text, 0.10) if t.dark else rgba(white, 0.85)};
+        border: 1px solid {rgba(t.text, 0.14)}; border-radius: 13px; padding: 0;
+    }}
+    QToolButton#JumpPill:hover {{ background: {rgba(t.text, 0.16) if t.dark else rgba(white, 1.0)}; }}
+
+    QToolButton#FavoriteTile {{ background: {tile}; border: none; border-radius: 14px; }}
+    /* (the one you're on: lit, and ringed in its site's own color, drawn by the tile: see FavoriteTile) */
     QToolButton#FavoriteTile[selected="true"] {{ background: {selected}; }}
 
     QToolButton#SpaceDot {{
@@ -853,14 +911,31 @@ def stylesheet(t: Theme) -> str:
         padding: 8px 10px; font-size: 13px; font-weight: 500; text-align: left;
     }}
     QPushButton#PageChatStarter:hover {{ background: {hover}; }}
+    QPushButton#PageChatAdd {{
+        background: transparent; color: {dim}; border: 1px solid {rgba(t.text, 0.14)}; border-radius: 13px;
+        padding: 4px 10px; font-size: 12px; font-weight: 500;
+    }}
+    QPushButton#PageChatAdd:hover {{ background: {hover}; color: {text}; }}
+    QPushButton#PageChatAdd:disabled {{ color: {rgba(t.text, 0.3)}; }}
+    QPushButton#PageChatChip {{
+        background: {tile}; color: {text}; border: none; border-radius: 8px;
+        padding: 5px 8px; font-size: 12px; text-align: left;
+    }}
+    QPushButton#PageChatChip:hover {{ background: {hover}; }}
     QLineEdit#PageChatInput {{
         background: {tile}; color: {text}; border: 1px solid transparent; border-radius: 10px;
         padding: 8px 10px; font-size: 13px; selection-background-color: {rgba(t.accent, 0.45)};
     }}
     QLineEdit#PageChatInput:focus {{ border: 1px solid {rgba(t.accent_text, 0.7)}; }}
     #TabPreview {{ {floating} border-radius: 16px; }}
+    #SearchPanel {{ {floating} border-radius: 16px; }}
+    #SearchPanelInput {{ background: {rgba(t.panel_text, 0.07)}; border: none; border-radius: 10px; padding: 8px 8px;
+                        color: {panel_text}; font-size: 13px; }}
+    #SearchPanelList {{ background: transparent; border: none; outline: 0; }}
     #TabPreviewTitle {{ color: {panel_text}; font-size: 13px; font-weight: 600; }}
     #TabPreviewHost {{ color: {rgba(t.panel_text, 0.6)}; font-size: 11px; }}
+    QToolButton#TabPreviewPlay {{ background: {rgba(t.panel_text, 0.08)}; border: none; border-radius: 15px; }}
+    QToolButton#TabPreviewPlay:hover {{ background: {rgba(t.panel_text, 0.16)}; }}
     #TabPreviewLive {{ color: {panel_text}; font-size: 12px; background: {rgba(t.panel_text, 0.05)}; border-radius: 7px; }}
     #PreviewHost {{ color: {rgba(t.accent_text)}; font-size: 11px; font-weight: 600; }}
     #PreviewTitle {{ color: {panel_text}; font-size: 14px; font-weight: 600; }}
@@ -955,7 +1030,7 @@ def stylesheet(t: Theme) -> str:
     *[panel="true"] QLabel#InfoTitle {{ font-size: 14px; font-weight: 600; }}
     QLabel#Hint, QLabel#DownloadStatus {{ color: {panel_dim}; font-size: 12px; }}
     QLabel#DownloadTitle {{ font-weight: 500; }}
-    *[panel="true"] QLineEdit, *[panel="true"] QComboBox {{
+    *[panel="true"] QLineEdit, *[panel="true"] QComboBox, *[panel="true"] QSpinBox {{
         background: {rgba(t.panel_text, 0.06)}; color: {panel_text}; border: 1px solid {panel_line};
         border-radius: 7px; padding: 6px 9px; font-size: 13px; selection-background-color: {rgba(t.accent, 0.45)}; selection-color: {panel_text};
     }}
@@ -1055,8 +1130,7 @@ def stylesheet(t: Theme) -> str:
     }}
 
     #Sidebar[floating="true"] {{
-        background: {t.qss_gradient()};
-        border: 1px solid {faint}; border-radius: 12px;
+        background: transparent; border: 1px solid transparent; border-radius: 12px;  /* (Sidebar.paintEvent's) */
     }}
 
     QMenu {{

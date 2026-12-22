@@ -107,6 +107,7 @@ struct SearchResults: View {
             }
         }
         .formStyle(.grouped)
+        .modifier(TitleBarBacking())
         .navigationTitle("Search")
     }
 
@@ -171,6 +172,7 @@ struct PageForm: View {
             }
         }
         .formStyle(.grouped)
+        .modifier(TitleBarBacking())
     }
 }
 
@@ -182,6 +184,7 @@ struct ItemView: View {
         case "row":
             RowView(title: item.str("title"), description: item.str("description"), control: item["control"] as? JSON,
                     extras: item.list("extras"))
+                .padding(.leading, item.flag("sub") ? 24 : 0)  // (an option of the row above's)
         case "note":
             Text(item.str("text")).font(item.flag("dim") ? .callout : .body)
                 .foregroundStyle(item.flag("dim") ? .secondary : .primary)
@@ -220,11 +223,22 @@ struct RowView: View {
 
     var label: RowLabel { RowLabel(title: title, description: description, extras: extras) }
 
+    /// The row's words, and its control beside them in the middle of the row's height (a Form puts it level with
+    /// the title, at the top: a row with two lines of description had its switch up in the corner).
+    private func beside<Control: View>(@ViewBuilder _ control: () -> Control) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            label.frame(maxWidth: .infinity, alignment: .leading)
+            control()
+        }
+    }
+
     var body: some View {
         if let control, control.str("type") == "toggle", control.str("text").isEmpty {
-            ToggleControl(control: control) { label }.id(control.controlId)  // (its own state: see ControlView)
+            beside {  // (the title still names it, for VoiceOver: hidden, not gone)
+                ToggleControl(control: control) { Text(title) }.labelsHidden().id(control.controlId)
+            }
         } else if let control, control.str("type") == "menu" {
-            MenuControl(control: control) { label }.id(control.controlId)
+            beside { MenuControl(control: control) { Text(title) }.labelsHidden().fixedSize().id(control.controlId) }
         } else if let control, ["group", "list", "textarea"].contains(control.str("type")),
                   control.str("axis") != "h" {
             VStack(alignment: .leading, spacing: 10) {  // (too big to sit beside the title: under it)
@@ -232,11 +246,7 @@ struct RowView: View {
                 ControlView(control: control, wide: true)
             }
         } else if let control {
-            LabeledContent {
-                ControlView(control: control)
-            } label: {
-                label
-            }
+            beside { ControlView(control: control) }
         } else {
             label
         }
@@ -326,6 +336,8 @@ struct ControlView: View {
             IconChoice(control: control)
         case "text":
             TextControl(control: control).frame(maxWidth: wide ? .infinity : 260)
+        case "number":
+            NumberControl(control: control)
         case "textarea":
             TextAreaControl(control: control)
         case "progress":
@@ -467,6 +479,54 @@ struct TextControl: View {
     func send(finished: Bool, submit: Bool = false) {
         guard text != control.str("text") || finished else { return }
         model.act("text", ["id": control.controlId, "value": text, "finished": finished, "submit": submit])
+    }
+}
+
+/// A number to type, or step with the arrows, kept between its least and most.
+struct NumberControl: View {
+    @EnvironmentObject var model: PageModel
+    let control: JSON
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var actual: Int { control.int("value") ?? 0 }
+    private var least: Int { control.int("least") ?? 0 }
+    private var most: Int { control.int("most") ?? 100 }
+    private var typed: Int? { Int(text.trimmingCharacters(in: .whitespaces)) }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField("", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .labelsHidden()
+                .frame(width: 44)
+                .focused($focused)
+                .onSubmit { use(typed) }
+            Text(control.str("unit")).foregroundStyle(.secondary)
+            Stepper("", onIncrement: { use((typed ?? actual) + 1) }, onDecrement: { use((typed ?? actual) - 1) })
+                .labelsHidden()
+        }
+        .onAppear { text = String(actual) }
+        .onChange(of: actual) { new in if !focused || typed == nil { text = String(new) } }
+        .onChange(of: focused) { now in if !now { use(typed) } }
+        .task(id: text) {  // (as it's typed, once it's a size there is: the 1 of 16 waits for the 6)
+            guard focused, let typed, typed != actual, (least...most).contains(typed) else { return }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if !Task.isCancelled { send(typed) }
+        }
+    }
+
+    /// Done with: the nearest it can be, or as it was if that's no number.
+    private func use(_ number: Int?) {
+        let value = min(max(number ?? actual, least), most)
+        text = String(value)
+        send(value)
+    }
+
+    private func send(_ value: Int) {
+        if value != actual { model.act("number", ["id": control.controlId, "value": value]) }
     }
 }
 

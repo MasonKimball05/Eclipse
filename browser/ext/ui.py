@@ -42,7 +42,11 @@ def fetch(network, url, done, fail):
     reply.finished.connect(finished)
 
 
+ALL_EXTENSION_ICONS = "extension_icons_shown"  # (Settings → General → Top bar)
+
+
 # --- Installing -------------------------------------------------------------------------------------
+
 
 class UserscriptDialog(QDialog):
     """Arc/Tampermonkey-style "Install this script?" with what it runs on and what it can do."""
@@ -736,7 +740,10 @@ class ExtensionsFeature(Feature):
     def pinned_extensions(self):
         pinned = self.window.store.settings.get("pinned_extensions", [])
         exts = self.host.extensions
-        return [exts[i] for i in pinned if i in exts and exts[i].enabled]
+        chosen = [exts[i] for i in pinned if i in exts and exts[i].enabled]
+        if self.window.store.settings.get(ALL_EXTENSION_ICONS, False):  # (Dia's way: every one's icon, as pinned)
+            chosen += [e for e in exts.values() if e.enabled and e not in chosen]
+        return chosen
 
     def toggle_pinned_extension(self, ext):
         store = self.window.store

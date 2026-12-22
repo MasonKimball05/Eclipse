@@ -4,11 +4,13 @@
 import qtawesome as qta
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, QRectF, QSize, QTimer, Qt
-from PyQt6.QtGui import QColor, QDrag, QFont, QFontMetrics, QIcon, QPainter, QPixmap
+from PyQt6.QtGui import (QBrush, QColor, QConicalGradient, QDrag, QFont, QFontMetrics, QIcon, QPainter, QPen,
+                         QPixmap)
 from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QToolTip
 
 from .models import PINNED, TODAY, display_host, walk_tabs
-from .sidebar_common import (GITHUB_SECTION_ICONS, HoverFade, INDENT, ROW_BUTTON, ROW_BUTTON_ICON, ROW_HEIGHT,
+from .sidebar_common import (GITHUB_SECTION_ICONS, HoverFade, INDENT, ROW_BUTTON, ROW_BUTTON_ICON,
+                             row_font_size, row_height, row_icon_size,
                              ROW_SPACING, TABS_MIME, TAB_MIME, WAKE_AHEAD_MS, _row_icon, _with_alpha, compact,
                              home_icon, is_away, left_its_site, repolish, tab_icon)
 from .tab_titles import shown_title
@@ -176,7 +178,7 @@ class TabRow(HoverFade, DraggableTab, QFrame):
         self.setObjectName("TabRow")
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setMouseTracking(True)  # (which of its buttons the pointer is over)
-        self.setFixedHeight(ROW_HEIGHT)
+        self.setFixedHeight(row_height())
         self.shows_away = False
         self.icon_picture = QPixmap()
         self._title = self._badge = self._title_tip = ""
@@ -236,15 +238,16 @@ class TabRow(HoverFade, DraggableTab, QFrame):
             icon = _row_icon("ph.arrow-u-up-left", theme.text)
         else:
             icon = tab_icon(self.tab, theme)
-        self.icon_picture = icon.pixmap(16, 16)
+        size = row_icon_size()
+        self.icon_picture = icon.pixmap(QSize(size, size), self.devicePixelRatioF())
         self.update()
 
     def _fonts(self):
         title = QFont(self.font())
-        title.setPixelSize(13)
+        title.setPixelSize(row_font_size(13))
         title.setWeight(QFont.Weight.Bold if self._fresh else QFont.Weight.Medium)
         small = QFont(self.font())
-        small.setPixelSize(11)
+        small.setPixelSize(row_font_size(11))
         badge = QFont(self.font())
         badge.setPixelSize(10)
         badge.setWeight(QFont.Weight.Bold)
@@ -254,16 +257,17 @@ class TabRow(HoverFade, DraggableTab, QFrame):
         """Where everything goes, as the old row's layout put it: icon, "/", title, then the badge and buttons
         on the right (a hidden one takes no room)."""
         _, small, badge_font = self._fonts()
-        mid = ROW_HEIGHT // 2
+        height, icon = row_height(), row_icon_size()
+        mid = height // 2
         if compact(self.browser):  # (the collapsed sidebar: the icon alone, in the middle; its preview says the rest)
-            self.parts = {"icon": QRect(self.width() // 2 - 8, mid - 8, 16, 16)}
+            self.parts = {"icon": QRect(self.width() // 2 - icon // 2, mid - icon // 2, icon, icon)}
             return
         x = 10 + self.depth * INDENT
-        parts = {"icon": QRect(x, mid - 8, 16, 16)}
-        x += 16 + ROW_SPACING
+        parts = {"icon": QRect(x, mid - icon // 2, icon, icon)}
+        x += icon + ROW_SPACING
         if self.shows_away:
             width = QFontMetrics(small).horizontalAdvance("/")
-            parts["slash"] = QRect(x, 0, width, ROW_HEIGHT)
+            parts["slash"] = QRect(x, 0, width, height)
             x += width + ROW_SPACING
         right = self.width() - 5
         for name, shown in (("close", self._show_close), ("audio", self._audible or self._muted)):
@@ -274,7 +278,7 @@ class TabRow(HoverFade, DraggableTab, QFrame):
             width = max(16, QFontMetrics(badge_font).horizontalAdvance(self._badge) + 10)
             parts["badge"] = QRect(right - width, mid - 8, width, 16)
             right -= width + ROW_SPACING
-        parts["title"] = QRect(x, 0, max(10, right - x), ROW_HEIGHT)
+        parts["title"] = QRect(x, 0, max(10, right - x), height)
         self.parts = parts
 
     def _part_at(self, pos):
@@ -449,7 +453,7 @@ class FolderRow(HoverFade, QFrame):
         self._press_pos = None
         self.setObjectName("TabRow")
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setFixedHeight(ROW_HEIGHT)
+        self.setFixedHeight(row_height())
         self.icon_picture = QPixmap()
         self.count_text = ""
         self._elided = None
@@ -467,7 +471,8 @@ class FolderRow(HoverFade, QFrame):
             tint = QColor(self.folder.color) if self.folder.color else color
             name = self.folder.icon or ("ph.folder-open" if self.folder.expanded else "ph.folder")
             icon = _row_icon(name, tint)
-        self.icon_picture = icon.pixmap(16, 16)
+        size = row_icon_size()
+        self.icon_picture = icon.pixmap(QSize(size, size), self.devicePixelRatioF())
         self.setAccessibleName(f"{self.folder.name}, folder, {'open' if self.folder.expanded else 'closed'}")
         fresh = sum(1 for t in walk_tabs(self.folder.children) if t.fresh)
         # Only a Live Folder's new items get a count, like Arc; how many tabs a folder holds is in its tooltip
@@ -481,14 +486,16 @@ class FolderRow(HoverFade, QFrame):
         super().paintEvent(event)  # (its stylesheet's highlight, and the hover fading over it)
         text = QColor(self.browser.theme.text)
         name_font = QFont(self.font())
-        name_font.setPixelSize(13)
+        name_font.setPixelSize(row_font_size(13))
         name_font.setWeight(QFont.Weight.Medium)
         small = QFont(self.font())
-        small.setPixelSize(11)
+        small.setPixelSize(row_font_size(11))
+        height, size = row_height(), row_icon_size()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         if compact(self.browser):  # (collapsed: its icon alone, and a dot if it has something new)
-            icon = QRect(self.width() // 2 - 8, ROW_HEIGHT // 2 - 8, 16, 16)
+            icon = QRect(self.width() // 2 - size // 2, height // 2 - size // 2, size, size)
             p.drawPixmap(icon, self.icon_picture)
             if self.count_text:
                 p.setPen(Qt.PenStyle.NoPen)
@@ -497,17 +504,17 @@ class FolderRow(HoverFade, QFrame):
             p.end()
             return
         x = 10 + self.depth * INDENT
-        p.drawPixmap(QRect(x, ROW_HEIGHT // 2 - 8, 16, 16), self.icon_picture)
-        x += 16 + ROW_SPACING
+        p.drawPixmap(QRect(x, height // 2 - size // 2, size, size), self.icon_picture)
+        x += size + ROW_SPACING
         right = self.width() - 10
         if self.count_text:
             width = QFontMetrics(small).horizontalAdvance(self.count_text)
             p.setFont(small)
             p.setPen(_with_alpha(text, 0.55))
-            p.drawText(QRect(right - width, 0, width, ROW_HEIGHT), Qt.AlignmentFlag.AlignVCenter, self.count_text)
+            p.drawText(QRect(right - width, 0, width, height), Qt.AlignmentFlag.AlignVCenter, self.count_text)
             right -= width + ROW_SPACING
         width = max(10, right - x)
-        self._elided = _draw_title(p, QRect(x, 0, width, ROW_HEIGHT), self.folder.name, name_font, QColor(text),
+        self._elided = _draw_title(p, QRect(x, 0, width, height), self.folder.name, name_font, QColor(text),
                                    self.devicePixelRatioF(), self._elided)
         p.end()
 
@@ -539,14 +546,97 @@ class FolderRow(HoverFade, QFrame):
         self.browser.show_folder_menu(self.folder, event.globalPos())
 
 
+SWEEP = 24  # (the ring's colors, one for each slice of the way around)
+
+
+def site_sweep(icon: QIcon, fallback: QColor) -> list[QColor]:
+    """The ring around a Favorite, as Dia draws it: each part of the way around takes the color of the part of the
+    icon that's that way from its middle (LeetCode's orange at the bottom, its black on the left, its gray line on
+    the right; X's red dot at the top right of its black). SWEEP colors, counterclockwise from three o'clock as
+    QConicalGradient goes. The icon's outer pixels count for more than its middle; a slice with nothing in it
+    takes its neighbors'. An icon with no color in it at all (GitHub's black and white) has `fallback` all round."""
+    import math
+    image = icon.pixmap(QSize(24, 24)).toImage()
+    size = image.width()
+    if size < 2:  # (a site's icon of a single dot has no sides)
+        return [QColor(fallback)] * SWEEP
+    middle = (size - 1) / 2
+    sums = [[0.0, 0.0, 0.0, 0.0] for _ in range(SWEEP)]  # weight, red, green, blue
+    colorful = 0
+    for y in range(image.height()):
+        for x in range(size):
+            pixel = image.pixelColor(x, y)
+            if pixel.alpha() < 128:
+                continue
+            dx, dy = x - middle, middle - y  # (y up, as the gradient's angles go)
+            reach = math.hypot(dx, dy) / middle
+            if reach < 0.2:
+                continue  # (the very middle is no way round)
+            saturation, value = pixel.hsvSaturationF(), pixel.valueF()
+            if value < 0.3:
+                kind = 0.3  # (black, dark: the icon's own, often, but less than a color)
+            elif saturation >= 0.35:
+                kind = 1 + 3 * saturation  # (a color: what the ring is for)
+                colorful += 1
+            elif value > 0.8:
+                kind = 0.04  # (white, near white: an icon's background or padding, mostly, which washed rings out)
+            else:
+                kind = 0.15  # (gray)
+            # (outer pixels, and colorful ones, say more about that side)
+            weight = reach * reach * kind * pixel.alphaF()
+            i = int((math.degrees(math.atan2(dy, dx)) % 360) / 360 * SWEEP) % SWEEP
+            total = sums[i]
+            total[0] += weight
+            total[1] += pixel.red() * weight
+            total[2] += pixel.green() * weight
+            total[3] += pixel.blue() * weight
+    if colorful < 4:
+        return [QColor(fallback)] * SWEEP
+    colors = [QColor(round(r / w), round(g / w), round(b / w)) if w > 0 else None for w, r, g, b in sums]
+    for _ in range(SWEEP):  # (an empty slice: its nearest neighbor's)
+        if all(c is not None for c in colors):
+            break
+        colors = [c or colors[i - 1] or colors[(i + 1) % SWEEP] for i, c in enumerate(colors)]
+    if any(c is None for c in colors):
+        return [QColor(fallback)] * SWEEP
+    # (softened with its neighbors, so it flows round rather than jumping slice to slice)
+    soft = []
+    for i in range(SWEEP):
+        a, b, c = colors[i - 1], colors[i], colors[(i + 1) % SWEEP]
+        soft.append(QColor(*(round((getattr(a, part)() + 2 * getattr(b, part)() + getattr(c, part)()) / 4)
+                             for part in ("red", "green", "blue"))))
+    return soft
+
+
+def site_color(icon: QIcon, fallback: QColor) -> QColor:
+    """A site's main color, from its icon: the average of its colorful pixels, weighted by how colorful (YouTube's
+    red, LeetCode's orange). An icon with none (GitHub's black and white) has `fallback`."""
+    image = icon.pixmap(QSize(24, 24)).toImage()
+    red = green = blue = weight = 0.0
+    for y in range(image.height()):
+        for x in range(image.width()):
+            pixel = image.pixelColor(x, y)
+            if pixel.alpha() < 200:
+                continue
+            saturation, value = pixel.hsvSaturationF(), pixel.valueF()
+            if saturation < 0.35 or value < 0.3:
+                continue
+            w = saturation * value
+            red, green, blue, weight = red + pixel.red() * w, green + pixel.green() * w, blue + pixel.blue() * w, weight + w
+    if weight < 3:  # (a few stray pixels aren't the site's color)
+        return QColor(fallback)
+    return QColor(round(red / weight), round(green / weight), round(blue / weight))
+
+
 class FavoriteTile(HoverFade, DraggableTab, QToolButton):
-    _hover_radius = 10
+    _hover_radius = 14
 
     def __init__(self, browser, tab, parent=None):
         super().__init__(parent)
         self._init_drag(browser, tab)
         self.setObjectName("FavoriteTile")
-        self.setFixedHeight(44)
+        self.setFixedHeight(48)
+        self._color_key = self._color = None  # (the site's color, worked out once per icon)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setIconSize(QSize(20, 20))
         self.press = 1.0  # the icon's size while pressed: a little smaller, springing back on release
@@ -557,6 +647,9 @@ class FavoriteTile(HoverFade, DraggableTab, QToolButton):
         self.setIcon(home_icon(self.tab, self.browser.theme))
         tip = (f"{display_host(self.tab.home_url)}\nNow: {self.tab.label}" if left_its_site(self.tab)
                else self.tab.label)
+        unread = self.tab.unread or self.tab.app_unread
+        if unread:
+            tip += f"\n{unread} unread"  # (the dot shows no number)
         self.setToolTip(plain_tip(tip))
         self.setAccessibleName(self.tab.label)
         self.update()  # the unread badge
@@ -609,26 +702,56 @@ class FavoriteTile(HoverFade, DraggableTab, QToolButton):
         picture = icon.pixmap(QSize(20, 20), ratio)
         painter.drawPixmap(target, picture, QRectF(picture.rect()))  # (source: the picture's own pixels)
         painter.end()
+        if self.property("selected") is True:
+            self._ring(icon)
         badge = self.tab.unread or self.tab.app_unread or ("" if not self.tab.notified else "•")
         if not badge:
             return
-        # Arc's unread marker: a small pill on the icon's top-right corner
+        # Something new: a dot on the icon's lower right, ringed in the sidebar's own color (its gradient's middle)
+        # so it stands off the icon, as Dia does. The count is in the tooltip, not on a tile this small.
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        font = p.font()
-        font.setPixelSize(9)
-        font.setBold(True)
-        p.setFont(font)
-        text = "" if badge == "•" else badge
-        w = max(10, p.fontMetrics().horizontalAdvance(text) + 7) if text else 9
-        center = self.rect().center()
-        rect = QRect(center.x() + 4, center.y() - 15, w, 13 if text else 9)
-        p.setPen(Qt.PenStyle.NoPen)
+        center = QRectF(self.rect()).center()
+        dot = QRectF(center.x() + 4.5, center.y() + 3.5, 8, 8)
+        stops = [QColor(c) for c in self.browser.theme.stops] or [QColor("#000")]
+        ring = QColor(*(round(sum(getattr(c, part)() for c in stops) / len(stops)) for part in ("red", "green", "blue")))
+        p.setPen(QPen(ring, 2))
         p.setBrush(QColor(self.browser.theme.accent))
-        p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
-        if text:
-            p.setPen(QColor(self.browser.theme.on_accent))
-            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        p.drawEllipse(dot)
+        p.end()
+
+
+    def _ring(self, icon):
+        """The Favorite you're on, as Dia shows it: a ring in its icon's own colors, each where it is on the icon,
+        glowing a little inside, the tile tinted with the site's main color."""
+        key = (icon.cacheKey(), QColor(self.browser.theme.text).rgba())
+        if key != self._color_key:
+            self._color_key = key
+            fallback = _with_alpha(self.browser.theme.text, 0.85)
+            self._color = (site_sweep(icon, fallback), site_color(icon, fallback))
+        sweep_colors, main = self._color
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tile = QRectF(self.rect())
+
+        def paint(alpha):
+            # (around the tile, each part in the color of the icon's part that way, back to the first: no seam)
+            sweep = QConicalGradient(tile.center(), 0)
+            for i, color in enumerate([*sweep_colors, sweep_colors[0]]):
+                color = QColor(color)
+                color.setAlphaF(alpha)
+                sweep.setColorAt(i / len(sweep_colors), color)
+            return QBrush(sweep)
+
+        def ring(inset, width, alpha, fill=None):
+            p.setPen(QPen(paint(alpha), width))
+            p.setBrush(fill if fill is not None else Qt.BrushStyle.NoBrush)
+            radius = 14 - inset
+            p.drawRoundedRect(tile.adjusted(inset, inset, -inset, -inset), radius, radius)
+        tint = QColor(main)
+        tint.setAlphaF(0.14)
+        ring(4.5, 3, 0.25, tint)  # (the glow, inside the ring, and the tint)
+        ring(1.75, 3.5, 0.95)  # (the ring)
         p.end()
 
 
@@ -692,21 +815,27 @@ class NewTabRow(HoverFade, QFrame):
         self.browser = browser
         self.setObjectName("TabRow")
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setFixedHeight(34)
+        self.setFixedHeight(row_height())
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName("New Tab")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 0, 5, 0)
         layout.setSpacing(9)
         self.icon_label = QLabel()
-        self.icon_label.setFixedSize(16, 16)
+        self.icon_label.setFixedSize(row_icon_size(), row_icon_size())
         self.text_label = QLabel("New Tab")
         layout.addWidget(self.icon_label)
         layout.addWidget(self.text_label, 1)
+        self._color = None
 
     def set_color(self, color):
-        self.icon_label.setPixmap(qta.icon("ph.plus", color=_with_alpha(color, 0.6)).pixmap(16, 16))
-        self.text_label.setStyleSheet(f"color: rgba({color.red()},{color.green()},{color.blue()},150);")
+        self._color = QColor(color)
+        size = row_icon_size()
+        self.setFixedHeight(row_height())  # (and the tab size, which may have changed)
+        self.icon_label.setFixedSize(size, size)
+        self.icon_label.setPixmap(qta.icon("ph.plus", color=_with_alpha(color, 0.6)).pixmap(size, size))
+        self.text_label.setStyleSheet(f"color: rgba({color.red()},{color.green()},{color.blue()},150); "
+                                      f"font-size: {row_font_size(13)}px;")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:

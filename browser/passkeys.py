@@ -9,10 +9,16 @@
 #     the key's PIN (or a new one), "touch your security key", what went wrong with Try Again.
 #
 # A small script in each page (in the page's own world, wrapping navigator.credentials) hands every passkey
-# request to the browser first, which answers it: with one of Eclipse's passkeys, by passing it on to Chromium
+# request to another in a world of its own, which the site can't reach: that one says where the frame is, whether it may
+# ask, and tells the browser, which answers it: with one of Eclipse's passkeys, by passing it on to Chromium
 # for a security key, or with an error. What a site gets is made here, for the address Qt says the page is at;
 # the page script only describes the request. Qt only hands over a security key's steps once one is plugged
 # in, so until then the card says to plug one in, with Cancel.
+#
+# A sign-in form in an embedded frame can ask too, if the page around it lets it (allow="publickey-credentials-get"):
+# the card says which page it's in, what's signed says so to the site, and only frames at that address are answered.
+# A site may also use the passkeys of another of its company's domains, once that domain's own list says so
+# (passkey_store.related).
 #
 # Passkeys kept in iCloud Keychain or on a phone can't be used yet: macOS lets a browser reach those only with
 # an entitlement Apple grants browser makers (with a Developer ID), and Qt WebEngine doesn't connect to them.
@@ -20,15 +26,34 @@
 import hmac
 import json
 import secrets
+import sys
+from typing import NamedTuple
 
-from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWebEngineCore import QWebEngineScript, QWebEngineWebAuthUxRequest
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 import qtawesome as qta
 
-from . import macos, motion, passkey_store, recovery, prompt_keys
+from . import brand, macos, motion, passkey_store, prompt_keys, recovery, windows_hello
 from .permissions import ARM_MS
+
+WINDOWS = sys.platform == "win32"
+HERE = "this PC" if WINDOWS else "this Mac"
+CHECK = "Windows Hello" if WINDOWS else "Touch ID or your Mac's password"  # (how it's checked that it's you)
+
+
+def can_check_owner() -> bool:
+    return macos.can_verify_owner() or windows_hello.available()
+
+
+def check_owner(view, reason: str, done) -> bool:
+    """Touch ID or the Mac's password, or Windows Hello: done(bool), later. False if it couldn't be asked."""
+    if macos.can_verify_owner():
+        return macos.verify_owner(reason, done)
+    return windows_hello.verify(int(view.window().winId()), f"Eclipse wants to {reason}", done)
+
 
 R = QWebEngineWebAuthUxRequest
 State, Failure = R.WebAuthUxState, R.RequestFailureReason
@@ -62,26 +87,87 @@ PIN_ERRORS = {
 
 MARK = "__eclipse_passkey__:"  # (how the page script's messages start)
 SCRIPT_NAME = "eclipse-passkeys"
-TOKEN = secrets.token_hex(16)  # (this launch's: see SOURCE)
+TOKEN = secrets.token_hex(16)  # (this launch's: see GUARD)
+WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+# The browser's own half, in a world of its own: the page shares its document but none of its objects or functions, so
+# nothing a site does to its own (it can get at a frame's before any script in it runs) reaches the token here, or
+# changes what's said about who's asking. It takes the wrapper's requests (SOURCE), which are only what the site could
+# say itself, adds where they're from, refuses what this frame isn't let ask, and passes the answers back.
+# The two talk through an element that's in no page (each world has its own object for the same one), handed over as the
+# page starts: an event on the document would stop working in a page that writes itself again (document.open).
+GUARD = r"""
+(() => {
+  if (globalThis.__eclipsePasskeysIn === document) return;
+  globalThis.__eclipsePasskeysIn = document;
+  globalThis.__eclipsePasskeys = () => {};
+  const ORIGIN = self.origin;  // ("null" when sandboxed, whatever its address says)
+  if (ORIGIN === 'null' || !/^https?:$/.test(location.protocol)) return;
+  const above = Array.from(location.ancestorOrigins || []);  // the page itself, a frame with only its own site around
+  const PLACE = window === window.top ? 'page' : above.length && above.every(o => o === ORIGIN) ? 'same' : 'cross';
+  const policy = document.featurePolicy, may = {};
+  for (const kind of ['create', 'get'])
+    may[kind] = policy ? policy.allowsFeature('publickey-credentials-' + kind) : PLACE !== 'cross';
+  const say = said => console.debug(%(mark)s + %(token)s + ' ' + PLACE + ' ' + ORIGIN + ' ' + JSON.stringify(said));
+  const NAME = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16)).join('');
+  const pending = new Map();  // the browser's name for a request → the wrapper's
+  let line = null, next = 0;
+  const reply = (id, answer) => line.dispatchEvent(
+    new CustomEvent('answer', {detail: JSON.stringify({id, answer})}));
+  const asked = event => {
+    let said;
+    try { said = JSON.parse(event.detail); } catch (error) { return; }
+    if (!said || typeof said.id !== 'string') return;
+    if (said.done) {
+      for (const [name, id] of pending) if (id === said.id) { pending.delete(name); say({id: name, done: true}); }
+      return;
+    }
+    if (said.kind !== 'create' && said.kind !== 'get') return;
+    const conditional = said.conditional === true;
+    if (!may[said.kind] || (said.kind === 'create' && PLACE === 'cross' && !navigator.userActivation.isActive)) {
+      reply(said.id, {error: 'NotAllowedError', message: 'An embedded frame needs a click first'});
+      return;
+    }
+    const name = NAME + '-' + ++next;
+    pending.set(name, said.id);
+    say({id: name, kind: said.kind, conditional, options: said.options});
+  };
+  document.addEventListener('eclipse-passkeys', event => {
+    if (line || !event.relatedTarget) return;
+    line = event.relatedTarget;
+    line.addEventListener('ask', asked);
+  });
+  document.dispatchEvent(new Event('eclipse-passkeys-ready'));
+  globalThis.__eclipsePasskeys = (name, answer) => {
+    const id = pending.get(name);
+    if (id === undefined) return;
+    if (answer.use !== 'key') pending.delete(name);
+    reply(id, answer);
+  };
+  // (a frame taken away takes its requests with it: the page's own go when it does, _left)
+  if (PLACE !== 'page') window.addEventListener('pagehide', () => {
+    for (const name of pending.keys()) say({id: name, done: true});
+    pending.clear();
+  });
+})();
+""" % {"mark": json.dumps(MARK), "token": json.dumps(TOKEN)}
 # In the page's own world, before the site's scripts: every passkey request goes to the browser first (described:
-# challenge, site, account, which passkeys the site will take), and waits for its answer, through
-# window.__eclipsePasskeys(id, answer): {credential} (one of Eclipse's: built into the objects a site expects),
+# challenge, site, account, which passkeys the site will take), through GUARD, and waits for its answer: {credential} (one of Eclipse's: built into the objects a site expects),
 # {use: "key"} (on to Chromium, for a security key; Cancel then aborts it), or {error, message}. Passkey
 # autofill (mediation: "conditional": a sign-in page waiting in the background for you to pick a passkey)
 # goes to the browser too, which only says anything if it has a passkey for the site. Sites ask whether this
 # browser has passkeys of its own, and autofill, before offering them: it has both.
 SOURCE = r"""
 (() => {
-  const credentials = navigator.credentials, MARK = %(mark)s, TOKEN = %(token)s, PKC = window.PublicKeyCredential;
-  if (!credentials || !PKC || window.__eclipsePasskeys) return;
-  const pending = new Map(), originals = {};
-  const debug = console.debug.bind(console);  // (kept now: a site may silence its console later)
-  // Every message carries this launch's token, which only this closure knows: a frame inside the page (an ad)
-  // writes to the same console, but can't pass off a passkey request as the page's
-  // (put together now, before the site's scripts run, and only ever added to: no method a site could replace
-  // ever sees the token)
-  const PREFIX = MARK + '{"token":"' + TOKEN + '",', SKIP = MARK.length + 1;
-  const say = text => debug(PREFIX + text.slice(SKIP));
+  const credentials = navigator.credentials, PKC = window.PublicKeyCredential;
+  if (!credentials || !PKC || self.origin === 'null' || !/^https?:$/.test(location.protocol)) return;
+  // (what isn't let ask goes on to Chromium, which refuses it in its own words: GUARD is what holds)
+  const policy = document.featurePolicy, may = {};
+  for (const kind of ['create', 'get']) may[kind] = !policy || policy.allowsFeature('publickey-credentials-' + kind);
+  const pending = new Map(), originals = {}, line = document.createElement('i');
+  const meet = () => document.dispatchEvent(new FocusEvent('eclipse-passkeys', {relatedTarget: line}));
+  document.addEventListener('eclipse-passkeys-ready', meet, {once: true});  // (whichever of the two runs first)
+  meet();
+  const say = said => line.dispatchEvent(new CustomEvent('ask', {detail: JSON.stringify(said)}));
   let next = 0;
   const b64 = value => {
     if (value == null) return null;
@@ -97,17 +183,33 @@ SOURCE = r"""
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
     return bytes.buffer;
   };
+  const inputs = values => values ? {first: b64(values.first), second: b64(values.second)} : null;
+  const prfOf = prf => prf ? {eval: inputs(prf.eval), by: Object.fromEntries(
+    Object.entries(prf.evalByCredential || {}).map(([id, values]) => [id, inputs(values)]))} : null;
+  // What the PRF extension refuses outright (WebAuthn 3, 10.1.4)
+  const refused = (kind, key) => {
+    const prf = key.extensions && key.extensions.prf;
+    if (!prf) return null;
+    const by = Object.keys(prf.evalByCredential || {}), allow = (key.allowCredentials || []).map(c => b64(c.id));
+    if (kind === 'create' ? prf.evalByCredential : by.length && !allow.length)
+      return new DOMException('evalByCredential needs allowCredentials', 'NotSupportedError');
+    if (by.some(id => !allow.includes(id.replace(/=+$/, ''))))
+      return new DOMException('evalByCredential names a passkey not in allowCredentials', 'SyntaxError');
+    if ([prf.eval, ...Object.values(prf.evalByCredential || {})].some(v => v && v.first == null))
+      return new TypeError('A PRF input needs a first value');
+    return null;
+  };
   const describe = (kind, key) => {
-    const chosen = key.authenticatorSelection || {};
+    const chosen = key.authenticatorSelection || {}, prf = prfOf(key.extensions && key.extensions.prf);
     return kind === 'create' ? {
       challenge: b64(key.challenge), rp: {id: key.rp && key.rp.id, name: key.rp && key.rp.name},
       user: {id: b64(key.user.id), name: key.user.name, displayName: key.user.displayName},
       algs: (key.pubKeyCredParams || []).map(p => p.alg), exclude: (key.excludeCredentials || []).map(c => b64(c.id)),
       attachment: chosen.authenticatorAttachment || null, userVerification: chosen.userVerification || 'preferred',
-      credProps: !!(key.extensions && key.extensions.credProps)
+      credProps: !!(key.extensions && key.extensions.credProps), prf
     } : {
       challenge: b64(key.challenge), rpId: key.rpId || null, allow: (key.allowCredentials || []).map(c => b64(c.id)),
-      userVerification: key.userVerification || 'preferred'
+      userVerification: key.userVerification || 'preferred', prf
     };
   };
   const own = (object, values) => {
@@ -132,38 +234,49 @@ SOURCE = r"""
       json = {clientDataJSON: made.clientDataJSON, authenticatorData: made.authenticatorData,
               signature: made.signature, userHandle: made.userHandle || null};
     }
-    const extensions = made.credProps ? {credProps: {rk: true}} : {};
+    const extensions = made.credProps ? {credProps: {rk: true}} : {}, written = {...extensions};
+    if (made.prf) {
+      extensions.prf = {...made.prf};
+      written.prf = made.prf;
+      if (made.prf.results) extensions.prf.results = Object.fromEntries(
+        Object.entries(made.prf.results).map(([name, value]) => [name, unb64(value)]));
+    }
     return own(Object.create(PKC.prototype), {
       id: made.id, rawId: unb64(made.id), type: 'public-key', authenticatorAttachment: 'platform', response,
       getClientExtensionResults: () => extensions,
       toJSON: () => ({id: made.id, rawId: made.id, type: 'public-key', authenticatorAttachment: 'platform',
-                      clientExtensionResults: extensions, response: json})});
+                      clientExtensionResults: written, response: json})});
   };
   for (const kind of ['create', 'get']) {
     const original = originals[kind] = credentials[kind].bind(credentials);
     credentials[kind] = function (options) {
-      if (!options || !options.publicKey) return original(options);
+      if (!options || !options.publicKey || !may[kind]) return original(options);  // (not let: Chromium refuses it)
       const conditional = options.mediation === 'conditional';
       if (conditional && kind !== 'get') return original(options);
       const theirs = options.signal;
       if (theirs && theirs.aborted) return Promise.reject(theirs.reason);
-      let described;
-      try { described = describe(kind, options.publicKey); } catch (error) { return original(options); }
-      const id = ++next;
+      let described, wrong;
+      try {
+        wrong = refused(kind, options.publicKey);
+        described = describe(kind, options.publicKey);
+      } catch (error) { return original(options); }
+      if (wrong) return Promise.reject(wrong);
+      const id = String(++next);
       return new Promise((resolve, reject) => {
         const request = {kind, options, resolve, reject, controller: null};
         pending.set(id, request);
         if (theirs) theirs.addEventListener('abort', () => {
           if (request.controller) return;  // (with a key: Chromium hears it through our signal)
           pending.delete(id);
-          say(MARK + JSON.stringify({id, done: true}));
+          say({id, done: true});
           reject(theirs.reason);
         });
-        say(MARK + JSON.stringify({id, kind, conditional, options: described}));
+        say({id, kind, conditional, options: described});
       });
     };
   }
-  Object.defineProperty(window, '__eclipsePasskeys', {value: (id, answer) => {
+  line.addEventListener('answer', event => {
+    const {id, answer} = JSON.parse(event.detail);
     const request = pending.get(id);
     if (!request) return;
     if (answer.use === 'key' && !request.controller) {
@@ -171,7 +284,7 @@ SOURCE = r"""
       if (theirs) theirs.addEventListener('abort', () => controller.abort(theirs.reason));
       originals[request.kind]({...request.options, signal: controller.signal})
         .then(request.resolve, request.reject)
-        .finally(() => { pending.delete(id); say(MARK + JSON.stringify({id, done: true})); });
+        .finally(() => { pending.delete(id); say({id, done: true}); });
       return;
     }
     if (answer.credential) {
@@ -183,25 +296,29 @@ SOURCE = r"""
     if (request.controller) { request.controller.abort(error); return; }
     pending.delete(id);
     request.reject(error);
-  }});
+  });
   const yes = () => Promise.resolve(true);
   Object.defineProperty(PKC, 'isUserVerifyingPlatformAuthenticatorAvailable', {value: yes});
   Object.defineProperty(PKC, 'isConditionalMediationAvailable', {value: yes});
   Object.defineProperty(PKC, 'getClientCapabilities', {value: () => Promise.resolve({
     passkeyPlatformAuthenticator: true, userVerifyingPlatformAuthenticator: true, conditionalCreate: false,
-    conditionalGet: true, hybridTransport: false, relatedOrigins: false})});
+    conditionalGet: true, hybridTransport: false, relatedOrigins: true, 'extension:credProps': true,
+    'extension:prf': true})});
 })();
-""" % {"mark": json.dumps(MARK), "token": json.dumps(TOKEN)}
+"""
 
 
-def script() -> QWebEngineScript:
-    s = QWebEngineScript()
-    s.setName(SCRIPT_NAME)
-    s.setSourceCode(SOURCE)
-    s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)  # (before the site's own scripts)
-    s.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
-    s.setRunsOnSubFrames(False)
-    return s
+def scripts() -> list[QWebEngineScript]:
+    made = []
+    for source, world in ((GUARD, WORLD), (SOURCE, QWebEngineScript.ScriptWorldId.MainWorld)):
+        s = QWebEngineScript()
+        s.setName(SCRIPT_NAME)
+        s.setSourceCode(source)
+        s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)  # (before the site's own scripts)
+        s.setWorldId(world)
+        s.setRunsOnSubFrames(True)  # (a sign-in form in a frame: only where the page around it lets it ask)
+        made.append(s)
+    return made
 
 
 def site_of(request) -> str:
@@ -306,7 +423,8 @@ class PasskeyCard(PageCard):
     def __init__(self, manager, view, host, request, waiting=None, offer=None):
         super().__init__(manager, view, host)
         self.request = request
-        self.waiting = waiting  # (no request from Qt yet: the page script's id for the site's request)
+        self.asker = waiting if waiting is not None else (offer or {}).get("asker")
+        self.waiting = waiting  # (no request from Qt yet: who's asking, an Asker)
         self.offer = offer  # (one of Eclipse's own passkeys can answer it: what the site asked)
         if offer is not None:
             self.show_offer()
@@ -321,13 +439,13 @@ class PasskeyCard(PageCard):
         """One of Eclipse's passkeys can answer: save one, or sign in with one (or use a security key)."""
         self._clear()
         offer = self.offer
-        site = offer["rp_id"].removeprefix("www.")
+        site = _escape(offer["rp_id"].removeprefix("www."))
         key = ("Use a Security Key", lambda: self.manager.use_key(self), False)
         cancel = ("Cancel", lambda: self.manager.refuse(self, "NotAllowedError"), False)
         if checking:
             self._set_icon("ph.fingerprint")
             self._text(f"<b>{site}</b>")
-            self._text("Checking it's you: use Touch ID or your Mac's password.", detail=True)
+            self._text(f"Checking it's you: use {CHECK}.", detail=True)
         elif offer.get("already"):
             self._set_icon("ph.key")
             self._text(f"You already have a passkey for <b>{site}</b> in Eclipse")
@@ -337,20 +455,23 @@ class PasskeyCard(PageCard):
             user = offer["options"].get("user") or {}
             self._set_icon("ph.key")
             self._text(f"Save a passkey for <b>{site}</b>?")
-            where = "on this Mac, with your recovery PIN" if recovery.is_set() else "on this Mac"
+            where = f"on {HERE}, with your recovery PIN" if recovery.is_set() else f"on {HERE}"
             self._text(f"For {_escape(user.get('name') or user.get('displayName') or 'your account')}. Eclipse keeps "
-                       f"it {where}, and you sign in with Touch ID or your Mac's password.", detail=True)
+                       f"it {where}, and you sign in with {CHECK}.", detail=True)
+            self._asked_from()
             self._buttons(key, cancel, ("Save Passkey", lambda: self.manager.use_eclipse(self), True))
         elif not offer["passkeys"]:
             self._set_icon("ph.key")
             self._text(f"<b>{site}</b> wants to sign you in with a passkey")
             self._text(f"You don't have a passkey for {site} in Eclipse yet. Sign in another way, then add a passkey "
                        f"in the site's settings and Eclipse will offer to save it. Or use a security key.", detail=True)
+            self._asked_from()
             self._buttons(key, cancel)
         else:
             self._set_icon("ph.key")
             self._text(f"Sign in to <b>{site}</b> with your passkey?" if offer.get("conditional")
                        else f"Sign in to <b>{site}</b> with a passkey")
+            self._asked_from()
             for passkey in offer["passkeys"]:
                 button = QPushButton(passkey.get("user_name") or passkey.get("display_name") or "Your account")
                 button.setObjectName("PermissionAllow")
@@ -363,12 +484,26 @@ class PasskeyCard(PageCard):
         self.arm()
         self.place()
 
+    def _asked_from(self):
+        """Who's really asking, when it isn't simply the page you're on for its own site."""
+        asker, rp_id = self.offer["asker"], self.offer["rp_id"]
+        host = passkey_store.host_of(QUrl(asker.origin)).removeprefix("www.")
+        said = []
+        if self.offer.get("related"):
+            said.append(f"Asked by {_escape(host)}, which {_escape(rp_id)} lists as one of its own sites.")
+        if asker.top is not None:
+            page = passkey_store.host_of(QUrl(asker.top)).removeprefix("www.")
+            said.append(f"Asked by a part of this page that's from {_escape(host)}, not {_escape(page)}.")
+        if said:
+            self._text(" ".join(said), detail=True)
+
     def _waiting_for_a_key(self):
-        site = self.view.url().host().removeprefix("www.") or "This site"
+        site = _escape(passkey_store.host_of(QUrl(self.waiting.origin)).removeprefix("www.")) or "This site"
         self._set_icon("ph.key")
         self._text(f"<b>{site}</b> wants to use a passkey or security key")
-        self._text("Plug in your security key, then touch it. Passkeys kept in iCloud Keychain or on your phone "
-                   "can't be used here yet.", detail=True)
+        self._text(f"{brand.NAME} has no passkey of its own for this. If yours is on a security key, plug it in and "
+                   "touch it. If it's in iCloud Keychain or on your phone, sign in another way: those can't be used "
+                   "here yet.", detail=True)
         self._buttons(("Cancel", lambda: self.manager.cancel_waiting(self), False))
         self.place()
 
@@ -446,6 +581,53 @@ class PasskeyCard(PageCard):
 
 
 
+class Asker(NamedTuple):
+    """Who a request is from: the page itself, or a frame in it."""
+    id: str
+    origin: str               # its address, as the script found it before the site's own scripts ran
+    framed: bool = False
+    top: str | None = None    # the page's address, for a frame inside another site's page
+
+
+def _frames(frame):
+    yield frame
+    for child in frame.children():
+        yield from _frames(child)
+
+
+def _frames_of(view, asker) -> list:
+    """The frames an answer to `asker` may go to, as Qt has them now: the page itself while it's still at that address,
+    or the frames in it that are. (Which of those asked, the request's id says: only it has it.)"""
+    main = view.page().mainFrame()
+    if not asker.framed:
+        return [main] if passkey_store.origin_of(view.url()) == asker.origin else []
+    if asker.top is not None and passkey_store.origin_of(view.url()) != asker.top:
+        return []
+    return [f for f in _frames(main) if not f.isMainFrame() and passkey_store.origin_of(f.url()) == asker.origin]
+
+
+def prf_asked(options, passkey_id=None) -> dict | None:
+    """The PRF inputs meant for this passkey ({"first", "second"?}, base64url), or None: its own, or everyone's."""
+    asked = options.get("prf")
+    if not isinstance(asked, dict):
+        return None
+    by = asked.get("by") if isinstance(asked.get("by"), dict) else {}
+    own = next((v for k, v in by.items() if passkey_id is not None and k.rstrip("=") == passkey_id), None)
+    values = own if own is not None else asked.get("eval")
+    if not isinstance(values, dict) or not isinstance(values.get("first"), str):
+        return None
+    found = {k: values[k] for k in ("first", "second") if isinstance(values.get(k), str)}
+    try:
+        for value in found.values():
+            passkey_store.unb64url(value)
+    except ValueError:
+        return None
+    return found
+
+
+RELATED_MS, RELATED_BYTES = 10_000, 256 * 1024
+
+
 class _Answer(QObject):
     """macOS's answer (Touch ID or the password), which comes on a thread of its own, brought back to Qt's."""
     answered = pyqtSignal(bool)
@@ -467,77 +649,145 @@ class Passkeys(QObject):
         super().__init__(browser)
         self.browser = browser
         self._cards: dict[int, PasskeyCard] = {}  # id(view) → its card
+        self._waiting: dict[int, set[str]] = {}  # id(view) → the requests asked and not over
+        self._network = None  # (made the first time a site asks for another domain's passkey)
 
     def attach_profile(self, profile):
-        scripts = profile.scripts()
-        for old in scripts.find(SCRIPT_NAME):
-            scripts.remove(old)
-        scripts.insert(script())
+        kept = profile.scripts()
+        for old in kept.find(SCRIPT_NAME):
+            kept.remove(old)
+        for made in scripts():
+            kept.insert(made)
 
     def attach(self, view):
         view.page().webAuthUxRequested.connect(lambda request, v=view: self._requested(v, request))
         view.page().console_message.connect(lambda message, v=view: self._said(v, message))
         view.page().loadStarted.connect(lambda v=view: self._left(v))
-        view.destroyed.connect(lambda _=None, key=id(view): self._cards.pop(key, None))
+        view.destroyed.connect(lambda _=None, key=id(view): (self._cards.pop(key, None),
+                                                             self._waiting.pop(key, None)))
 
     def _said(self, view, message, tries=0):
-        """The page script: a site asked for a passkey ({id, kind, options}), or one that went to a security key is
-        over ({id, done})."""
+        """The script in a page (or a frame of it): a site asked for a passkey ({id, kind, options}), or one that went
+        to a security key is over ({id, done})."""
         if not message.startswith(MARK):
             return
         try:
-            said = json.loads(message[len(MARK):])
-            request_id = int(said["id"])
-        except (ValueError, KeyError, TypeError):
+            token, place, origin, text = message[len(MARK):].split(" ", 3)
+            if not hmac.compare_digest(token.encode(), TOKEN.encode()):
+                return  # (not the browser's own script: something else in the page)
+            said = json.loads(text)
+            request_id = said["id"]
+        except (ValueError, KeyError, TypeError, RecursionError):
             return
-        if not hmac.compare_digest(str(said.get("token", "")), TOKEN):
-            return  # (not the page's own script: a frame in it, say)
-        if view.url().isEmpty() and tries < 20:
-            # (a sign-in page asking as it arrives can speak before Qt's told the view its address: then which
-            # site it is isn't known yet, so it's heard again in a moment)
-            QTimer.singleShot(50, lambda: not _gone(view) and self._said(view, message, tries + 1))
+        if not isinstance(request_id, str) or place not in ("page", "same", "cross"):
             return
         card = self._cards.get(id(view))
+        waiting = self._waiting.setdefault(id(view), set())
         if said.get("done"):
-            if card is not None and card.request is None and request_id in (card.waiting, (card.offer or {}).get("id")):
+            waiting.discard(request_id)
+            if card is not None and card.request is None and card.asker is not None and card.asker.id == request_id:
                 self.close(card)
             return
         if said.get("kind") not in ("create", "get") or not isinstance(said.get("options"), dict):
+            return
+        if tries == 0:
+            waiting.add(request_id)
+        elif request_id not in waiting:
+            return  # (given up while it waited to be heard)
+        page = passkey_store.origin_of(view.url())
+        asker = Asker(request_id, origin, place != "page", page if place == "cross" else None)
+        if view.url().isEmpty() or not _frames_of(view, asker):
+            # (a sign-in page asking as it arrives can speak before Qt's told the view its address: then which
+            # site it is isn't known yet, so it's heard again in a moment)
+            if tries < 20:
+                QTimer.singleShot(50, lambda: not _gone(view) and self._said(view, message, tries + 1))
             return
         conditional = bool(said.get("conditional"))
         if card is not None:
             if card.request is not None or conditional:
                 return  # (Qt's already asking about a security key, or the site asked outright: that card stays)
+            if asker.framed and not (card.offer or {}).get("conditional") and \
+                    not (card.asker is not None and card.asker.framed):
+                self._answer(view, asker, {"error": "NotAllowedError", "message": "The page is asking already"})
+                return  # (a frame doesn't take away what the page itself asked you)
+            if card.asker is not None and not (card.offer or {}).get("conditional"):  # (autofill just goes on waiting)
+                self._answer(view, card.asker, {"error": "NotAllowedError", "message": "Something else asked since"})
             self.close(card)
-        self._asked(view, request_id, said["kind"], said["options"], conditional)
+        self._asked(view, asker, said["kind"], said["options"], conditional)
 
-    def _asked(self, view, request_id, kind, options, conditional=False):
+    def _asked(self, view, asker, kind, options, conditional=False):
         """A site asked: offer one of Eclipse's passkeys if one can answer, or else a security key. Autofill
         (conditional) only ever offers Eclipse's, and says nothing when there are none, as a sign-in page that
         waits in the background for a passkey should be left alone."""
-        url = view.url()
-        # (nor a page whose certificate you trusted anyway: it may not be that site at all, and a passkey's answer,
-        # signed for the real site, could be passed on to it)
-        secure = passkey_store.secure(url) and not self.browser.certificates.overridden(url, view.page().profile())
-        if conditional and not secure:
-            return
+        url, profile = QUrl(asker.origin), view.page().profile()
+        # (nor a page whose certificate you trusted anyway, or a frame in one: it may not be that site at all, and a
+        # passkey's answer, signed for the real site, could be passed on to it)
+        secure = all(passkey_store.secure(u) and not self.browser.certificates.overridden(u, profile)
+                     for u in (url, view.url()))
         if not secure:
-            self._answer(view, request_id, {"use": "key"})  # (Chromium refuses it, as it should)
+            if not conditional:
+                self._answer(view, asker, {"use": "key"})  # (Chromium refuses it, as it should)
             return
-        host = url.host().lower()
+        host = passkey_store.host_of(url)
         asked_for = (options.get("rp") or {}).get("id") if kind == "create" else options.get("rpId")
         rp_id = str(asked_for or host).lower()
-        if not passkey_store.rp_id_allowed(rp_id, host):
-            self._answer(view, request_id, {"error": "SecurityError", "message": "That site isn't this page's"})
+        if passkey_store.rp_id_allowed(rp_id, host):
+            self._offer(view, asker, kind, options, conditional, rp_id)
             return
-        if conditional and not passkey_store.rp_id_allowed(rp_id, host):
+        if conditional and not passkey_store.for_site(rp_id):
             return
-        offer = {"id": request_id, "kind": kind, "rp_id": rp_id, "options": options,
-                 "origin": passkey_store.origin_of(url), "conditional": conditional}
+        # Another domain's: only if that domain says this one's its own too
+        self._ask_if_related(rp_id, asker.origin, lambda yes: self._related(view, asker, kind, options, conditional,
+                                                                            rp_id, yes))
+
+    def _related(self, view, asker, kind, options, conditional, rp_id, yes):
+        if _gone(view) or asker.id not in self._waiting.get(id(view), ()) or not _frames_of(view, asker):
+            return  # (left, or given up, while its list was fetched)
+        if not yes:
+            if not conditional:
+                self._answer(view, asker, {"error": "SecurityError", "message": "That site isn't this page's"})
+            return
+        if self._cards.get(id(view)) is not None:  # (something else asked meanwhile)
+            if not conditional:
+                self._answer(view, asker, {"error": "NotAllowedError", "message": "Another request is waiting"})
+            return
+        self._offer(view, asker, kind, options, conditional, rp_id, related=True)
+
+    def _ask_if_related(self, rp_id, origin, done):
+        """Whether rp_id's own list (https://rp_id/.well-known/webauthn) names `origin`: done(bool). Asked without
+        cookies or a word of which page it's for; anything but a proper answer is a no."""
+        address = passkey_store.related_address(rp_id)
+        if address is None:
+            done(False)
+            return
+        if self._network is None:
+            self._network = QNetworkAccessManager(self)
+        request = QNetworkRequest(QUrl(address))
+        A, manual = QNetworkRequest.Attribute, QNetworkRequest.LoadControl.Manual
+        for attribute in (A.CookieLoadControlAttribute, A.CookieSaveControlAttribute, A.AuthenticationReuseAttribute):
+            request.setAttribute(attribute, manual)
+        request.setAttribute(A.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
+        request.setMaximumRedirectsAllowed(5)
+        request.setTransferTimeout(RELATED_MS)
+        reply = self._network.get(request)
+        reply.downloadProgress.connect(lambda got, _all: reply.abort() if got > RELATED_BYTES else None)
+
+        def finished():
+            reply.deleteLater()
+            kind = str(reply.header(QNetworkRequest.KnownHeaders.ContentTypeHeader) or "").split(";")[0].strip().lower()
+            good = (reply.error() == QNetworkReply.NetworkError.NoError and reply.url().scheme() == "https"
+                    and reply.attribute(A.HttpStatusCodeAttribute) == 200 and kind == "application/json")
+            body = bytes(reply.readAll()) if good else b""
+            done(good and len(body) <= RELATED_BYTES and passkey_store.related(body, origin))
+        reply.finished.connect(finished)
+
+    def _offer(self, view, asker, kind, options, conditional, rp_id, related=False):
+        offer = {"asker": asker, "kind": kind, "rp_id": rp_id, "options": options, "conditional": conditional,
+                 "related": related}
         if kind == "create":
             algs = [a for a in options.get("algs") or [] if isinstance(a, int)]
             if (algs and passkey_store.ES256 not in algs) or options.get("attachment") == "cross-platform":
-                self._to_key(view, request_id)  # (the site wants a security key, or what Eclipse can't make)
+                self._to_key(view, asker)  # (the site wants a security key, or what Eclipse can't make)
                 return
             excluded = set(options.get("exclude") or [])
             offer["already"] = any(p["id"] in excluded for p in passkey_store.for_site(rp_id))
@@ -546,29 +796,37 @@ class Passkeys(QObject):
             offer["passkeys"] = [p for p in passkey_store.for_site(rp_id, allowed or None) if passkey_store.has_key(p)]
             if not offer["passkeys"] and conditional:
                 return  # (nothing to offer: the page carries on as it is)
+        if WINDOWS:
+            windows_hello.look()  # (set up since Eclipse opened, maybe: known by the time a button's clicked)
         self._cards[id(view)] = PasskeyCard(self, view, self.browser.permissions._host_for(view), None, offer=offer)
         self._mention_if_hidden(view, "wants to use a passkey")
 
-    def _answer(self, view, request_id, answer):
-        view.page().runJavaScript(f"window.__eclipsePasskeys && window.__eclipsePasskeys({int(request_id)}, "
-                                  f"{json.dumps(answer)})", 0)  # (the page's own world, where the script is)
+    def _answer(self, view, asker, answer):
+        """Tell whoever asked, and nobody else: only frames still at its address hear it, and of those only the one
+        with that request does anything with it."""
+        if answer.get("use") != "key":
+            self._waiting.get(id(view), set()).discard(asker.id)
+        call = (f"location.origin === {json.dumps(asker.origin)} && window.__eclipsePasskeys && "
+                f"window.__eclipsePasskeys({json.dumps(asker.id)}, {json.dumps(answer)})")
+        for frame in _frames_of(view, asker):
+            frame.runJavaScript(call, WORLD.value)  # (GUARD's world: it passes it on)
 
-    def _to_key(self, view, request_id):
+    def _to_key(self, view, asker):
         """On to Chromium, for a security key: the card says to plug one in."""
-        self._answer(view, request_id, {"use": "key"})
-        self._cards[id(view)] = PasskeyCard(self, view, self.browser.permissions._host_for(view), None, request_id)
+        self._answer(view, asker, {"use": "key"})
+        self._cards[id(view)] = PasskeyCard(self, view, self.browser.permissions._host_for(view), None, asker)
         self._mention_if_hidden(view, "wants to use your security key")
 
     def use_key(self, card):
         self.close(card)
-        self._to_key(card.view, card.offer["id"])
+        self._to_key(card.view, card.asker)
 
     def refuse(self, card, error, message="Cancelled"):
-        self._answer(card.view, card.offer["id"], {"error": error, "message": message})
+        self._answer(card.view, card.asker, {"error": error, "message": message})
         self.close(card)
 
     def cancel_waiting(self, card):
-        self._answer(card.view, card.waiting, {"error": "NotAllowedError", "message": "Cancelled"})
+        self._answer(card.view, card.asker, {"error": "NotAllowedError", "message": "Cancelled"})
         self.close(card)
 
     def use_eclipse(self, card, passkey_id=None):
@@ -576,10 +834,12 @@ class Passkeys(QObject):
         offer = card.offer
         site = offer["rp_id"].removeprefix("www.")
         wanted = offer["options"].get("userVerification", "preferred")
-        if wanted == "discouraged" or not macos.can_verify_owner():
+        # (the PRF extension's secrets are only ever given to someone checked, whatever the site said)
+        if (wanted == "discouraged" and prf_asked(offer["options"], passkey_id) is None) or not can_check_owner():
             if wanted == "required":
-                self.refuse(card, "NotAllowedError", "This Mac can't check it's you")
-                self.browser.toast("This Mac can't check it's you (Touch ID or its password), so the passkey "
+                self.refuse(card, "NotAllowedError", f"T{HERE[1:]} can't check it's you")
+                self.browser.toast("Set up Windows Hello in Windows' settings to use passkeys here" if WINDOWS else
+                                   "This Mac can't check it's you (Touch ID or its password), so the passkey "
                                    "can't be used")
                 return
             self._finish(card, passkey_id, verified=False)
@@ -588,7 +848,7 @@ class Passkeys(QObject):
         answer.answered.connect(lambda ok: self._checked(card, passkey_id, ok))
         card.show_offer(checking=True)
         reason = f"save a passkey for {site}" if offer["kind"] == "create" else f"use your passkey for {site}"
-        if not macos.verify_owner(reason, answer.answered.emit):
+        if not check_owner(card.view, reason, answer.answered.emit):
             self._checked(card, passkey_id, False)
 
     def _checked(self, card, passkey_id, ok):
@@ -601,7 +861,11 @@ class Passkeys(QObject):
 
     def _finish(self, card, passkey_id, verified):
         offer, view = card.offer, card.view
-        options = offer["options"]
+        options, asker = offer["options"], card.asker
+        if not _frames_of(view, asker):  # (gone while it was checked it's you: nothing's made for nobody)
+            self.close(card)
+            return
+        inputs = prf_asked(options, passkey_id)
         first = not passkey_store.all_passkeys()
         try:
             if offer["kind"] == "create":
@@ -609,17 +873,21 @@ class Passkeys(QObject):
                 made = passkey_store.create(offer["rp_id"], str(rp.get("name") or offer["rp_id"]),
                                             str(user.get("id") or ""), str(user.get("name") or ""),
                                             str(user.get("displayName") or ""), str(options.get("challenge") or ""),
-                                            offer["origin"], verified)
+                                            asker.origin, verified, asker.top, inputs)
                 made["credProps"] = bool(options.get("credProps"))
             else:
-                made = passkey_store.sign_in(passkey_id, str(options.get("challenge") or ""), offer["origin"],
-                                             verified, [str(i) for i in options.get("allow") or []])
+                made = passkey_store.sign_in(passkey_id, str(options.get("challenge") or ""), asker.origin,
+                                             verified, [str(i) for i in options.get("allow") or []], asker.top, inputs)
         except (OSError, StopIteration, ValueError) as error:
-            self._answer(view, offer["id"], {"error": "NotAllowedError", "message": "The passkey couldn't be used"})
+            self._answer(view, card.asker, {"error": "NotAllowedError", "message": "The passkey couldn't be used"})
             self.close(card)
             self.browser.toast(str(error) if isinstance(error, OSError) else "The passkey couldn't be used")
             return
-        self._answer(view, offer["id"], {"credential": made})
+        results = made.pop("prf", None)
+        if isinstance(options.get("prf"), dict):
+            made["prf"] = {**({"enabled": verified or can_check_owner()} if offer["kind"] == "create" else {}),
+                           **({"results": results} if results else {})}
+        self._answer(view, card.asker, {"credential": made})
         self.close(card)
         if offer["kind"] == "create":
             site = offer["rp_id"].removeprefix("www.")
@@ -644,6 +912,7 @@ class Passkeys(QObject):
 
     def _left(self, view):
         """The page is going: its requests went with it (Qt's own security key request ends itself)."""
+        self._waiting.pop(id(view), None)
         card = self._cards.get(id(view))
         if card is not None and card.request is None:
             self.close(card)

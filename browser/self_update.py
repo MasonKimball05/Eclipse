@@ -14,6 +14,7 @@
 import hashlib
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 import threading
@@ -37,6 +38,7 @@ def venv_python() -> Path:
     return VENV / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 CHECK_EVERY_SECONDS = 6 * 3600  # (and once soon after it opens, if the last look was longer ago than that)
 FIRST_CHECK_MS = 20_000
+ON_QUIT = "app_updates_on_quit"  # (new versions download by themselves, and go in as you quit)
 GIT_TIMEOUT = 60
 
 
@@ -179,7 +181,7 @@ def relaunch_after(pid: int, command: list[str]) -> list[str]:
 class SelfUpdater(QObject):
     checked = pyqtSignal(dict)
     applied = pyqtSignal(bool, str)
-    progressed = pyqtSignal(int)  # (a release's download, in percent)
+    prepared = pyqtSignal(object, object, str)  # (a release's download, then the checked app or None, and why)
     status_changed = pyqtSignal()  # (status: for Settings' Updates row)
 
     def __init__(self, browser):
@@ -193,8 +195,13 @@ class SelfUpdater(QObject):
         self.checked.connect(self._checked)
         self.applied.connect(self._applied)
         self.status = {"state": "idle"}  # (idle, checking, then what inspect found; downloading; failed)
-        self.progressed.connect(lambda percent: self._set_status({**self._found, "state": "downloading",
-                                                                  "percent": percent}))
+        self.prepared.connect(self._prepared)
+        self.download = None  # (a release coming down: release_update.Download)
+        self._stopped = None  # (one that failed: the next carries on from what it got)
+        self._staged_for = {}  # (the version that's downloaded, checked, and waiting to go in)
+        self.on_quit = False  # (what's downloading goes in as you quit, rather than restarting into it)
+        self._quiet = False  # (nobody asked for this one just now: a problem's only said in Settings)
+        self._watch = QTimer(self, interval=1000, timeout=self._show_download)
         self._timer = QTimer(self, interval=3600 * 1000, timeout=self._maybe_check)
         self._timer.start()
         QTimer.singleShot(FIRST_CHECK_MS, self._maybe_check)
@@ -234,10 +241,20 @@ class SelfUpdater(QObject):
 
     def _checked(self, result):
         self._busy = False
-        self._found = result if result.get("state") in ("available", "blocked") else {}
-        self._set_status(result)
+        if getattr(self, "_preparing", False):
+            return  # (an update started coming down while this looked: what it is isn't changed under it)
         state = result.get("state")
-        if state == "available":
+        if self._staged is not None and not (state == "available" and
+                                             result.get("build", 0) > self._staged_for.get("build", 0)):
+            self._show_ready(toast=self._manual)  # (offline, or nothing newer than what's waiting to go in)
+            return
+        self._found = result if state in ("available", "blocked") else {}
+        self._set_status(result)
+        if state == "available" and "build" in result and not self._manual and self.settings.get(ON_QUIT):
+            from .update_window import SKIP_SETTING
+            if result["build"] != self.settings.get(SKIP_SETTING):
+                self.fetch_for_quit(result, quiet=True)
+        elif state == "available":
             self._offer(result)
         elif self._manual:
             if state == "current":
@@ -272,16 +289,85 @@ class SelfUpdater(QObject):
     def update_and_restart(self, found=None):
         """Install `found`, the update the window shows (or the last one found). Read from the last check instead,
         a check since (hourly, or one that failed offline) changed what was installed, or found nothing to."""
-        found = found or self._found
+        found = found or self._found or self._staged_for
+        if self.status.get("state") == "failed" and self.status.get("on_quit"):
+            self.fetch_for_quit(found)  # (Try Again, of one that was to wait until you quit)
+            return
+        if self._staged is not None and found.get("build") == self._staged_for.get("build"):
+            self._restart()  # (downloaded already, waiting for a quit)
+            return
         self.browser.toast(f"Updating {brand.NAME}…")
+        self._start(found)
+
+    def fetch_for_quit(self, found=None, quiet=False):
+        """Download a release and go on as you are: it's put in place when you quit."""
+        self._start(found or self._found, on_quit=True, quiet=quiet)
+
+    def _start(self, found, on_quit=False, quiet=False):
         if getattr(self, "_preparing", False):
             return  # (already on its way: a second click, or Settings' button as well as the window's)
+        self.on_quit, self._quiet = on_quit, quiet
         self._preparing = True
         if (bundle := release_bundle()) is not None and "build" in found:
-            self._set_status({**found, "state": "downloading", "percent": 0})
-            threading.Thread(target=lambda: self._prepare(bundle, found), daemon=True).start()  # (a few hundred MB)
+            self._found = found
+            self.download = download = release_update.start(found, self._stopped)
+            self._stopped = None
+            self._show_download()
+            self._watch.start()
+            threading.Thread(target=lambda: self._prepare(bundle, download), daemon=True).start()  # (a few hundred MB)
             return
         threading.Thread(target=self._apply_checkout, daemon=True).start()  # pip can be slow
+
+    def _show_download(self):
+        """How the download's going, once a second: its speed, what's left, and why when it's slow or stopped."""
+        if self.download is None:
+            self._watch.stop()
+            return
+        status = {**self.download.found, "state": "downloading", "on_quit": self.on_quit, "paused": self.download.paused,
+                  "can_pause": self.download.can_pause, **self.download.view()}
+        if status != self.status:
+            self._set_status(status)
+
+    def pause(self, on=None):
+        """Pause the download, or carry on with it (None: whichever it isn't)."""
+        if self.download is not None and self.download.can_pause:
+            self.download.pause(not self.download.paused if on is None else on)
+            self._show_download()
+
+    def _show_ready(self, toast=False):
+        self._set_status({**self._staged_for, "state": "ready"})
+        if toast:
+            self.browser.toast(f"{self._staged_for.get('version', 'The new version')} is ready: it goes in when you "
+                               "quit", self._restart, "Restart Now")
+
+    def install_on_quit(self):
+        """Quitting: what's waiting goes in once this process has gone, and nothing's opened."""
+        bundle, app = release_bundle(), self._staged
+        if bundle is None or app is None:
+            return
+        self._staged = None
+        swap = release_update.swap_command(bundle, app, os.getpid(), opening=False)
+        QProcess.startDetached(swap[0], swap[1:])
+
+    def cancel(self):
+        """Stop a release's download: at once here, whatever its thread's waiting for (it deletes what it got)."""
+        if self.download is None:
+            return
+        found = self.download.found
+        self.download.cancel()
+        self._download_over()
+        self._set_status({**found, "state": "available", "canceled": True})
+
+    def discard(self):
+        """An update that's downloaded and waiting isn't wanted after all."""
+        app, self._staged = self._staged, None
+        if app is not None:
+            threading.Thread(target=lambda: shutil.rmtree(app.parent, ignore_errors=True), daemon=True).start()
+            self._set_status({**self._staged_for, "state": "available"})
+
+    def _download_over(self):
+        self.download, self._preparing = None, False
+        self._watch.stop()
 
     def _apply_checkout(self):
         try:
@@ -290,26 +376,36 @@ class SelfUpdater(QObject):
             crash.log_exception(type(error), error, error.__traceback__)
             self.applied.emit(False, "The update didn't finish: try again, or pull it yourself (git pull)")
 
-    def _prepare(self, bundle, found):
-        shown = [-1]
-
-        def progress(fraction):
-            percent = int(fraction * 100) // 10 * 10
-            if percent != shown[0]:
-                shown[0] = percent
-                self.progressed.emit(percent)
+    def _prepare(self, bundle, download):
         try:
-            self._staged, why = release_update.prepare(found, bundle, progress)
+            app, why = release_update.prepare(download, bundle)
         except Exception as error:  # (an unpacking problem, say: otherwise "downloading" for good, and no check)
             crash.log_exception(type(error), error, error.__traceback__)
-            self._staged, why = None, "The update couldn't be unpacked: try again in a while"
-        self.applied.emit(self._staged is not None, why or "Updated")
+            app, why = None, "The update couldn't be unpacked: try again in a while"
+        self.prepared.emit(download, app, why)
+
+    def _prepared(self, download, app, why):
+        if download is not self.download:  # (canceled just as it finished: never swapped in)
+            if app is not None:
+                threading.Thread(target=lambda: shutil.rmtree(app.parent, ignore_errors=True), daemon=True).start()
+            return
+        self._download_over()
+        if app is None:  # (one that was waiting already still is)
+            self._stopped = download
+        else:
+            before, self._staged, self._staged_for = self._staged, app, download.found
+            if before is not None:
+                threading.Thread(target=lambda: shutil.rmtree(before.parent, ignore_errors=True), daemon=True).start()
+            if self.on_quit:
+                self._show_ready(toast=True)
+                return
+        self._applied(app is not None, why or "Updated")
 
     def _applied(self, ok, message):
         self._preparing = False
         if not ok:
-            self._set_status({"state": "failed", "reason": message})
-            if self.window is None or sip.isdeleted(self.window):  # (the update window says so itself)
+            self._set_status({**self._found, "state": "failed", "reason": message, "on_quit": self.on_quit})
+            if not self._quiet and (self.window is None or sip.isdeleted(self.window)):  # (the window says so itself)
                 prompts.tell(self.browser, "Couldn't Update", message, warning=True)
             return
         if message != "Updated":  # (something to read first: Eclipse restarts once it's put away)
@@ -321,6 +417,7 @@ class SelfUpdater(QObject):
         self.browser.store.save()
         if (bundle := release_bundle()) is not None and self._staged is not None:
             swap = release_update.swap_command(bundle, self._staged, os.getpid())
+            self._staged = None  # (this is what puts it in, not install_on_quit as well)
             QProcess.startDetached(swap[0], swap[1:])
             QApplication.instance().quit()
             return
@@ -336,6 +433,7 @@ class UpdatesFeature(Feature):
     def __init__(self, window):
         super().__init__(window)
         self.updater = SelfUpdater(window)
+        self.release = release_bundle() is not None  # (a checkout's updates are pulled, not downloaded)
         if release_bundle() is not None and not storage.throwaway():
             # Started: said so after a few seconds (an update's swap is waiting to hear it, or puts the old copy
             # back), and what the last update left (the old copy) cleared a while after that, not at once
@@ -351,6 +449,9 @@ class UpdatesFeature(Feature):
         if getattr(self.updater, "_staged", None) is not None:
             return  # (an update's ready in it, waiting for the restart)
         threading.Thread(target=release_update.tidy, daemon=True).start()
+
+    def shutdown(self):
+        self.updater.install_on_quit()
 
     def check(self):
         self.updater.check(manual=True)

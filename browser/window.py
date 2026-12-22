@@ -29,7 +29,7 @@ from .mini_player import SKIP, MiniPlayer
 from .notify import NotificationCenter
 from .devmode import DevMode, is_dev_url
 from .cert_errors import CertificateGuard
-from .crash import CrashWatcher, logs_dir as crash_logs_dir
+from .crash import CrashWatcher, log_exception, logs_dir as crash_logs_dir
 from .page_index import PageIndex
 from .private import PrivateSession
 from .reader import ReaderView
@@ -135,10 +135,12 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
 
     def __init__(self, store, profile):
         super().__init__()
+        macos.only_drag_while_held()  # (a page's link flicked and let go: no drag starting after that, stuck)
         self.store = store
         self.profile = profile
         self.theme = theme_for_space(store.active_space)
         self.current_tab: Tab | None = None
+        self._left_for_start = None                 # the tab you were on when you went to the start page
         self._mru: list[str] = []                   # tab ids, most recently used first
         self._closed: list[tuple[dict, str]] = []   # (tab data, space id) for ⇧⌘T
         self._extra_windows: list[QWidget] = []     # Little windows and DevTools
@@ -307,7 +309,12 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
     def emit(self, hook, *args):
         """Tell every feature something (a Feature hook)."""
         for feature in list(self.features.values()):
-            getattr(feature, hook)(*args)
+            try:
+                getattr(feature, hook)(*args)
+            except Exception as error:
+                if hook != "shutdown":
+                    raise
+                log_exception(type(error), error, error.__traceback__)  # (the others still get to finish up)
 
     def gather(self, hook, *args) -> list:
         """What every feature has to add (a Feature hook that returns a list)."""
@@ -695,6 +702,8 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         tab.changed.emit()
         if tab is self.current_tab:
             self.setWindowTitle(tab.label)
+            if self.store.settings.get("address_shows_title"):
+                self.sidebar.update_nav()  # (the address shows the page's title: a new one, as it comes)
         self.store.schedule_save()
 
     def _want_icons(self):
@@ -861,7 +870,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             item.page_url, item.page_title = again_from, ""
         self.downloads_window.add(item)
         download.isFinishedChanged.connect(lambda: self._download_finished(item, download))
-        self.emit("download_started", item, download)  # (its icon flies to the Downloads button: download_arc.py)
+        self.emit("download_started", item, download)  # (its icon flies to the search button: download_arc.py)
         self.toast(f"Downloading {download.downloadFileName()}" + (f" into “{folder}”" if folder else "")
                    + "…  (⌥⌘L shows downloads)")
 
@@ -1058,6 +1067,23 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             self.mini_player.left_tab(previous)  # (a video playing in it goes to the mini player, as for any tab)
             self.emit("tab_left", previous)
         self._float_if_empty()
+
+    def show_start_page(self):
+        """The start page (⇧⌘H) with your tabs left open. Again, back to the tab you were on."""
+        if self.current_tab is None:
+            tab = self._left_for_start
+            if tab is not None and any(t is tab for t in self.store.visible_tabs()):
+                self.activate_tab(tab)
+            return
+        self._left_for_start = self.current_tab
+        if self._fullscreen:
+            self._leave_page_fullscreen()
+        self.content.find_bar.dismiss()  # (while its page is still the current one)
+        self._show_nothing()
+        self.store.active_space.active_tab_id = None  # (coming back to this Space, it's where you left it: here)
+        self.store.schedule_save()
+        for cards in (self.external_links, self.passkeys, self.passwords):
+            cards.view_shown()  # (a card over the page left goes with it)
 
     def _float_if_empty(self, tries=3):
         """No tab open and the sidebar hidden: it comes out over the page, as if pointed at, and stays (there's
@@ -1263,14 +1289,22 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
 
     def show_whats_new(self):
         from .whats_new import window_for
-        shown = getattr(self, "_whats_new", None)
+        self._whats_new = self._show_once(getattr(self, "_whats_new", None), window_for)
+
+    def show_release_notes(self):
+        from .release_notes import window_for
+        self._release_notes = self._show_once(getattr(self, "_release_notes", None), window_for)
+
+    def _show_once(self, shown, window_for):
+        """`shown` to the front if it's open (from the menu, or after an update); else a new one, opened."""
         if shown is not None and isinstance(shown, sip.simplewrapper) and sip.isdeleted(shown):
             shown = None  # (Qt's window deletes itself when closed: asked, the gone one raised, and none opened again)
-        if shown is not None and shown.isVisible():  # (already open, from the menu or after an update: to the front)
+        if shown is not None and shown.isVisible():
             shown.raise_()
-            return
-        self._whats_new = window_for(self)
-        self._whats_new.show()
+            return shown
+        shown = window_for(self)
+        shown.show()
+        return shown
 
     def show_crash_logs(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(crash_logs_dir())))

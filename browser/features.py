@@ -17,10 +17,10 @@ import traceback
 
 # The feature modules, in the order they're loaded (later ones can find earlier ones)
 FEATURE_MODULES = [
-    "self_update", "move_to_applications", "arc_import", "welcome", "addresses", "cards", "member_card", "notes", "highlights", "read_later", "listen", "other_tabs", "easel", "gestures", "page_drag", "now_playing", "media_control", "upnext",
+    "self_update", "move_to_applications", "arc_import", "welcome", "addresses", "cards", "member_card", "notes", "highlights", "read_later", "listen", "other_tabs", "passkey_sync", "easel", "gestures", "page_drag", "now_playing", "media_control", "upnext",
     "integrations_ui", "github_status", "live_folder_dialog", "boosts", "claude_feature", "page_chat",
     "handoff", "sync", "scripting", "spotlight", "power_saver", "memory_saver", "privacy_report", "space_rules", "focus", "recipes",
-    "page_watch", "download_arc", "web_panel", "pdf_markup", "ext.ui",
+    "page_watch", "site_mute", "download_arc", "web_panel", "pdf_markup", "ext.ui", "top_bar", "space_name", "search_panel",
 ]
 CORE_ONLY = "ECLIPSE_CORE_ONLY"
 
@@ -226,7 +226,8 @@ class Feature:
         """The tab on screen, or what's on it, changed: show or hide this feature's chips for it."""
 
     def sidebar_buttons(self) -> list:
-        """Buttons for the sidebar's bottom row, beside Archive and Downloads."""
+        """Buttons for the sidebar's bottom row, before the Spaces (or, with the "row_end" property, after
+        them)."""
         return []
 
     def sidebar_cards(self) -> list:

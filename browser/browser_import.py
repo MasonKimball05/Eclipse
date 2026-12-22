@@ -1,5 +1,6 @@
 # Bookmarks and history from the browser you're coming from: Chrome and the browsers built like it (Brave,
-# Edge, Vivaldi, Chromium), and Safari. (Arc has its own, fuller import: arc_import.py. Passwords are in
+# Edge, Vivaldi, Opera, Dia…), Firefox and the ones built like that (Zen, LibreWolf…), Safari, and any other from the
+# bookmarks file it exports. (Arc has its own, fuller import: arc_import.py. Passwords are in
 # password_store.py.)
 #
 # Each browser's bookmarks become a Space of its own: the bookmarks bar as pinned tabs, its folders as folders,
@@ -9,8 +10,12 @@
 # Safari keeps its bookmarks where macOS asks for Full Disk Access before any other app reads them. Rather than
 # ask for that, Eclipse takes the file Safari exports (File → Export → Bookmarks), which is the same format
 # Firefox and Chrome export too; with Full Disk Access granted it reads Safari's own, history included.
+#
+# Dia has no bookmarks, and its pinned tabs are in files locked with its own key: its history and passwords come over.
 
+import configparser
 import json
+import os
 import plistlib
 import shutil
 import sqlite3
@@ -23,7 +28,7 @@ from pathlib import Path
 from . import storage
 from .arc_import import HISTORY_IMPORT_LIMIT, _read_favicons, _read_history
 from .models import Folder, Space, Tab, walk_tabs
-from .password_store import CHROMIUM_BROWSERS
+from .password_store import CHROMIUM_BROWSERS, WINDOWS, profile_folders
 from .theme import PALETTE
 
 SAFARI = Path.home() / "Library" / "Safari"
@@ -49,6 +54,7 @@ class BrowserImport:
     spaces: list[Space] = field(default_factory=list)
     history: list[dict] = field(default_factory=list)
     favicons: dict[str, bytes] = field(default_factory=dict)
+    adds: bool = False  # (its bookmarks join what an import before it brought, rather than taking their place)
 
     @property
     def bookmark_count(self) -> int:
@@ -56,6 +62,8 @@ class BrowserImport:
 
 
 # --- Chrome and the browsers built like it ------------------------------------------------------------
+
+BOOKMARK_FILES = ("Bookmarks", "AccountBookmarks")  # (this computer's, and those of the account Chrome's signed in to)
 
 def chromium_installed() -> list[str]:
     """The Chromium browsers here with bookmarks or history (Arc left out: it has its own import)."""
@@ -70,8 +78,7 @@ def chromium_profiles(name: str, folder: Path | None = None) -> list[tuple[Path,
     except (OSError, ValueError):
         names = {}
     try:
-        found = [p for p in sorted(folder.iterdir()) if p.is_dir() and
-                 ((p / "Bookmarks").exists() or (p / "History").exists())]
+        found = [p for p in profile_folders(folder) if any((p / f).exists() for f in (*BOOKMARK_FILES, "History"))]
     except OSError:
         return []
     return [(p, (names.get(p.name) or {}).get("name") or p.name) for p in found]
@@ -100,15 +107,40 @@ def chromium_bookmarks(path: Path) -> list:
     return _pruned(nodes)
 
 
+def has_bookmarks(name: str) -> bool:
+    return any((p / f).exists() for p, _label in chromium_profiles(name) for f in BOOKMARK_FILES)
+
+
+def _profile_bookmarks(profile: Path) -> list:
+    """Both of a profile's bookmarks files, the second's only where the first hasn't got them."""
+    nodes = []
+    for name in BOOKMARK_FILES:
+        try:
+            more = chromium_bookmarks(profile / name) if (profile / name).exists() else []
+        except (OSError, ValueError, AttributeError):
+            continue
+        have = {t.url for t in walk_tabs(nodes)}
+        nodes += _pruned(_without(more, have))
+    return nodes
+
+
+def _without(nodes, urls) -> list:
+    kept = []
+    for node in nodes:
+        if isinstance(node, Folder):
+            node.children = _without(node.children, urls)
+        elif node.url in urls:
+            continue
+        kept.append(node)
+    return kept
+
+
 def read_chromium(name: str, folder: Path | None = None) -> BrowserImport:
     result = BrowserImport(name)
-    profiles = chromium_profiles(name, folder)
+    profiles, held = chromium_profiles(name, folder), None
     with tempfile.TemporaryDirectory() as scratch:
         for index, (profile, label) in enumerate(profiles):
-            try:
-                pinned = chromium_bookmarks(profile / "Bookmarks") if (profile / "Bookmarks").exists() else []
-            except (OSError, ValueError):
-                pinned = []
+            pinned = _profile_bookmarks(profile)
             if pinned:
                 title = name if len(profiles) == 1 else f"{name} · {label}"
                 result.spaces.append(_space(title, len(result.spaces), f"{name}-{profile.name}", pinned))
@@ -116,7 +148,8 @@ def read_chromium(name: str, folder: Path | None = None) -> BrowserImport:
             work.mkdir()
             try:
                 result.history += _read_history(profile / "History", work)
-            except (OSError, sqlite3.Error):
+            except (OSError, sqlite3.Error) as error:
+                held = error if isinstance(error, PermissionError) else held
                 pass  # (a history file it was halfway through writing: the bookmarks still come)
         urls = {t.url for s in result.spaces for t in walk_tabs(s.pinned)}
         if profiles:
@@ -124,12 +157,124 @@ def read_chromium(name: str, folder: Path | None = None) -> BrowserImport:
                 result.favicons = _read_favicons(profiles[0][0] / "Favicons", Path(scratch), urls)
             except (OSError, sqlite3.Error):
                 pass
+    if held is not None and not result.spaces and not result.history:
+        raise held  # (its files held open, on Windows: said, rather than "nothing to bring")
     return result
 
 
 def _space(title, index, key, pinned) -> Space:
     slug = "".join(c if c.isalnum() else "-" for c in key.lower())
     return Space(title, PALETTE[(index + 2) % len(PALETTE)][1], "", space_id=f"import-{slug}", pinned=pinned)
+
+
+def _copied(db: Path, scratch: Path) -> Path:
+    """A copy of a database, with what's still to be written into it (-wal: the newest visits are there)."""
+    copy = scratch / db.name
+    shutil.copy2(db, copy)
+    for extra in ("-wal", "-shm"):
+        if Path(f"{db}{extra}").exists():
+            shutil.copy2(f"{db}{extra}", f"{copy}{extra}")
+    return copy
+
+
+# --- Firefox and the browsers built like it ---------------------------------------------------------------
+
+
+def firefox_folders(windows=WINDOWS, env=os.environ, home=None) -> dict[str, Path]:
+    home = home or Path.home()
+    base = Path(env.get("APPDATA") or home / "AppData" / "Roaming") if windows else home / "Library" / "Application Support"
+    return {"Firefox": base / "Mozilla" / "Firefox" if windows else base / "Firefox", "Zen": base / "zen",
+            "LibreWolf": base / "librewolf", "Waterfox": base / "Waterfox", "Floorp": base / "Floorp"}
+
+
+FIREFOX_BROWSERS = firefox_folders()
+FIREFOX_BAR, FIREFOX_REST = "toolbar_____", (("menu________", "Bookmarks Menu"), ("unfiled_____", "Other Bookmarks"),
+                                               ("mobile______", "Mobile Bookmarks"))
+
+
+def firefox_installed() -> list[str]:
+    return [name for name in FIREFOX_BROWSERS if firefox_profiles(name)]
+
+
+def firefox_profiles(name: str, folder: Path | None = None) -> list[tuple[Path, str]]:
+    """A browser's profiles: (folder, its name), the ones that have been used."""
+    folder = folder or FIREFOX_BROWSERS[name]
+    listed = configparser.ConfigParser(interpolation=None)
+    try:
+        listed.read_string((folder / "profiles.ini").read_text(encoding="utf-8"))
+    except (OSError, ValueError, configparser.Error):
+        return []
+    found = []
+    for section in listed.sections():
+        path = listed[section].get("Path")
+        if section.startswith("Profile") and path:
+            profile = folder / path  # (one kept elsewhere has its whole path: that wins)
+            if (profile / "places.sqlite").exists():
+                found.append((profile, listed[section].get("Name") or profile.name))
+    return found
+
+
+def _firefox_nodes(rows, parent, depth=0) -> list:
+    nodes = []
+    for number, kind, title, url in rows.get(parent, []) if depth < 50 else []:
+        if kind == 1 and str(url or "").startswith(("http://", "https://")):
+            nodes.append(Tab(url, title or "", home_url=url, custom_title=title or None))
+        elif kind == 2:
+            nodes.append(Folder(title or "Folder", _firefox_nodes(rows, number, depth + 1), expanded=False))
+    return nodes
+
+
+def firefox_places(path: Path) -> tuple[list, list[dict]]:
+    """A profile's bookmarks, as pinned tabs and folders, and its history (from places.sqlite, copied)."""
+    with tempfile.TemporaryDirectory() as scratch, closing(sqlite3.connect(_copied(path, Path(scratch)))) as conn:
+        roots, rows = {}, {}
+        for number, kind, parent, title, guid, url in conn.execute(
+                "SELECT b.id, b.type, b.parent, b.title, b.guid, p.url FROM moz_bookmarks b "
+                "LEFT JOIN moz_places p ON p.id = b.fk ORDER BY b.parent, b.position"):
+            roots[guid] = number
+            rows.setdefault(parent, []).append((number, kind, title, url))
+        visits = conn.execute(
+            "SELECT url, title, last_visit_date, visit_count FROM moz_places WHERE hidden = 0 AND "
+            "last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT ?", (HISTORY_IMPORT_LIMIT,)).fetchall()
+    nodes = _firefox_nodes(rows, roots.get(FIREFOX_BAR))
+    for guid, title in FIREFOX_REST:
+        if rest := _firefox_nodes(rows, roots.get(guid)):
+            nodes.append(Folder(title, rest, expanded=False))
+    return _pruned(nodes), [{"url": url, "title": title or "", "ts": when / 1_000_000, "visits": max(count or 1, 1)}
+                            for url, title, when, count in visits if url.startswith(("http://", "https://"))]
+
+
+def firefox_favicons(path: Path, urls: set[str]) -> dict[str, bytes]:
+    """The icons of these pages (PNG ones: Firefox keeps some as SVG)."""
+    icons = {}
+    with tempfile.TemporaryDirectory() as scratch, closing(sqlite3.connect(_copied(path, Path(scratch)))) as conn:
+        for url, image in conn.execute(
+                "SELECT p.page_url, i.data FROM moz_pages_w_icons p JOIN moz_icons_to_pages m ON m.page_id = p.id "
+                "JOIN moz_icons i ON i.id = m.icon_id WHERE i.width <= 256 ORDER BY i.width"):
+            if url in urls and bytes(image or b"").startswith(b"\x89PNG"):
+                icons[url] = bytes(image)
+    return icons
+
+
+def read_firefox(name: str, folder: Path | None = None) -> BrowserImport:
+    result = BrowserImport(name)
+    profiles = firefox_profiles(name, folder)
+    for profile, label in profiles:
+        try:
+            pinned, history = firefox_places(profile / "places.sqlite")
+        except (OSError, sqlite3.Error):
+            if len(profiles) == 1:
+                raise
+            continue  # (one profile's damaged: the others still come)
+        result.history += history
+        if pinned:
+            title = name if len(profiles) == 1 else f"{name} · {label}"
+            result.spaces.append(_space(title, len(result.spaces), f"{name}-{profile.name}", pinned))
+            try:
+                result.favicons.update(firefox_favicons(profile / "favicons.sqlite", {t.url for t in walk_tabs(pinned)}))
+            except (OSError, sqlite3.Error):
+                pass  # (they come as each page is opened)
+    return result
 
 
 # --- Safari -----------------------------------------------------------------------------------------------
@@ -166,12 +311,7 @@ def safari_bookmarks(path: Path | None = None) -> list:
 
 def safari_history(path: Path | None = None) -> list[dict]:
     with tempfile.TemporaryDirectory() as scratch:
-        db = path or SAFARI / "History.db"
-        copy = Path(scratch) / "History.db"
-        shutil.copy2(db, copy)
-        for extra in ("-wal", "-shm"):  # (Safari writes ahead: the newest visits are in these)
-            if Path(f"{db}{extra}").exists():
-                shutil.copy2(f"{db}{extra}", f"{copy}{extra}")
+        copy = _copied(path or SAFARI / "History.db", Path(scratch))
         with closing(sqlite3.connect(copy)) as conn:  # (closed: Windows can't delete an open copy)
             rows = conn.execute(
                 "SELECT i.url, v.title, MAX(v.visit_time), i.visit_count FROM history_items i "
@@ -260,7 +400,8 @@ def read_bookmarks_file(path: Path, name="Safari") -> BrowserImport:
 
 def apply(store, imported: BrowserImport):
     """Add an import's Spaces and history. Importing again refreshes a Space's bookmarks (its pinned tabs) and
-    keeps the rest: its Today tabs, name and color. On a first launch's first import, the empty starter Spaces
+    keeps the rest: its Today tabs, name and color. (From a file, which could be any browser's, only what's new is added:
+    a second browser's file replaced the first one's.) On a first launch's first import, the empty starter Spaces
     make way."""
     for page_url, image in imported.favicons.items():
         storage.save_favicon_png(page_url, image)
@@ -268,7 +409,9 @@ def apply(store, imported: BrowserImport):
         store.spaces = [s for s in store.spaces if s.pinned or s.today or s.id.startswith(("arc-", "import-"))]
     for space in imported.spaces:
         existing = store.space(space.id)
-        if existing is not None:
+        if existing is not None and imported.adds:
+            existing.pinned += _pruned(_without(space.pinned, {t.url for t in walk_tabs(existing.pinned)}))
+        elif existing is not None:
             existing.pinned = space.pinned
         else:
             store.spaces.append(space)
