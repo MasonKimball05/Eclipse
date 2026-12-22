@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -57,6 +58,18 @@ def test_only_a_disk_that_cant_be_written_to(tmp_path, monkeypatch):
     assert release_update.on_installer(translocated)
 
 
+def _attach(image, tries=5):
+    """The image just made, mounted. (GitHub's Macs have refused one straight after making it: tried again, and what
+    hdiutil says is shown if it never works.)"""
+    for left in reversed(range(tries)):
+        done = subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", str(image)], capture_output=True, text=True)
+        if done.returncode == 0:
+            return
+        if left:
+            time.sleep(2)
+    pytest.fail(f"hdiutil attach: {done.returncode}, {done.stderr.strip() or done.stdout.strip()}")
+
+
 @pytest.mark.mac
 @pytest.mark.skipif(sys.platform != "darwin", reason="a disk image is the Mac's")
 def test_from_a_real_installer_disk(tmp_path, places):
@@ -66,7 +79,7 @@ def test_from_a_real_installer_disk(tmp_path, places):
     image = tmp_path / "Test.dmg"
     name = f"EclipseMoveTest{os.getpid()}"
     subprocess.run(["hdiutil", "create", "-quiet", "-volname", name, "-srcfolder", str(here.parent), str(image)], check=True)
-    subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-readonly", str(image)], check=True)
+    _attach(image)
     disk = move.Path("/Volumes") / name
     try:
         app = disk / "Eclipse.app"
