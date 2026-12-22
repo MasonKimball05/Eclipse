@@ -23,6 +23,12 @@ NOTES = """
 - **Dia's top bar, if you'd like it**: Settings → General can put the window's buttons and the address in one bar across
   the top, with an Add button, the page's title after its site, and every extension's icon. Each is off until you
   turn it on.
+- **The top bar's address, out of the way**: it's plain text until you point at it, then a box with the whole address and
+  a button for Site Settings. Click it and it opens right there, with Go, the microphone and *Add tabs or files*.
+- **A smaller sign-in card**: your saved accounts come up in the page's corner, only where there's something to sign in
+  to. Drag the card wherever you like, and the next one comes up there.
+- **Settings → Advanced**: ask before quitting or closing the last tab, archive Today's tabs when you quit, choose whether
+  a question you type goes to Claude or a search, and export your tabs as a bookmarks file.
 - **Pick a browser to import from**: Settings → General → Import… shows the browsers on your computer. Pick one, choose
   what comes with you, and watch it arrive. Firefox, Zen, Dia, Opera and more join Arc, Chrome and Safari, and any
   other browser can come from its exported bookmarks file. It finds the browsers on a Windows PC now, too.
