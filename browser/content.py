@@ -51,8 +51,17 @@ class Corner(QWidget):
             if backdrop.mix > 0:
                 p.setOpacity(backdrop.mix)
                 after.paint(p, corner, window.width(), window.height(), offset.x(), offset.y())
+            p.setOpacity(1)
+            self._joined(p, after if backdrop.mix > 0.5 else before, corner, offset)
             return
         self.browser.theme.paint(p, corner, window.width(), window.height(), offset.x(), offset.y())
+        self._joined(p, self.browser.theme, corner, offset)
+
+    def _joined(self, p, theme, corner, offset):
+        """The top bar's part over the page goes on behind its top corners."""
+        if self.which[0] == "t" and self.window() is self.browser and \
+                (top_bar := self.browser.feature("top_bar")) is not None:
+            top_bar.paint_panel(p, theme, offset.x(), offset.y(), corner)
 
 
 def _open_answer_link(browser, view, url):

@@ -233,6 +233,12 @@ final class PageWindow: NSObject, NSWindowDelegate {
     }
 }
 
+/// A bar's background over what scrolls under it, a line on the side that does.
+struct BarBacking: View {
+    let line: Alignment
+    var body: some View { Color(nsColor: .windowBackgroundColor).overlay(alignment: line) { Divider() } }
+}
+
 /// The title bar's own background, over what scrolls under it: the windows' title bars are clear, so a page's title
 /// (Settings' "General") was drawn right on top of the rows passing by.
 struct TitleBarBacking: ViewModifier {
@@ -240,8 +246,7 @@ struct TitleBarBacking: ViewModifier {
         content.overlay {
             GeometryReader { geometry in
                 let height = geometry.safeAreaInsets.top
-                Color(nsColor: .windowBackgroundColor)
-                    .overlay(alignment: .bottom) { Divider() }
+                BarBacking(line: .bottom)
                     .frame(height: height)
                     .offset(y: -height)
             }

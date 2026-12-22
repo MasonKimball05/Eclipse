@@ -49,8 +49,10 @@ struct SettingsView: View {
             .safeAreaInset(edge: .bottom) {
                 if model.bool("classic") {
                     Button("Classic Settings…") { model.act("classic") }
-                        .buttonStyle(.link).font(.callout).padding(.bottom, 10)
+                        .buttonStyle(.link).font(.callout)
                         .help("The same settings in Eclipse's own window")
+                        .padding(.vertical, 9).frame(maxWidth: .infinity)
+                        .background { BarBacking(line: .top).ignoresSafeArea(edges: .bottom) }
                 }
             }
         } detail: {
@@ -107,6 +109,7 @@ struct SearchResults: View {
             }
         }
         .formStyle(.grouped)
+        .buttonStyle(PlainlyButton())
         .modifier(TitleBarBacking())
         .navigationTitle("Search")
     }
@@ -172,6 +175,7 @@ struct PageForm: View {
             }
         }
         .formStyle(.grouped)
+        .buttonStyle(PlainlyButton())
         .modifier(TitleBarBacking())
     }
 }
@@ -238,7 +242,7 @@ struct RowView: View {
                 ToggleControl(control: control) { Text(title) }.labelsHidden().id(control.controlId)
             }
         } else if let control, control.str("type") == "menu" {
-            beside { MenuControl(control: control) { Text(title) }.labelsHidden().fixedSize().id(control.controlId) }
+            beside { MenuControl(control: control, title: title).id(control.controlId) }
         } else if let control, ["group", "list", "textarea"].contains(control.str("type")),
                   control.str("axis") != "h" {
             VStack(alignment: .leading, spacing: 10) {  // (too big to sit beside the title: under it)
@@ -278,22 +282,72 @@ struct ToggleControl<Label: View>: View {
     }
 }
 
-struct MenuControl<Label: View>: View {
+/// Settings' buttons: words in the text's own color on a fill you can tell from the card. macOS's own took the Space's
+/// color for their words, and in dark mode sat on a fill almost the card's: hard to make out.
+struct PlainlyButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration) }
+
+    private struct Face: View {
+        let configuration: ButtonStyle.Configuration
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.isEnabled) private var enabled
+        @State private var over = false
+
+        var body: some View {
+            let dark = scheme == .dark, shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+            let fill = (dark ? 0.17 : 0.07) + (configuration.isPressed ? 0.10 : over && enabled ? 0.05 : 0)
+            configuration.label
+                .foregroundStyle(Color.primary)
+                .padding(.horizontal, 11).padding(.vertical, 4)
+                .background(shape.fill(Color.primary.opacity(fill)))
+                .overlay(shape.strokeBorder(Color.primary.opacity(dark ? 0.16 : 0.10)))
+                .contentShape(shape)
+                .opacity(enabled ? 1 : 0.45)
+                .onHover { over = $0 }
+        }
+    }
+}
+
+/// What a menu's button says, with the arrow that says it's a menu.
+struct MenuFace: View {
+    let text: String
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(text)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).accessibilityHidden(true)
+        }
+    }
+}
+
+extension View {
+    /// A menu as one of Settings' buttons.
+    func plainlyMenu() -> some View {
+        menuStyle(.button).buttonStyle(PlainlyButton()).menuIndicator(.hidden).fixedSize()
+    }
+}
+
+struct MenuControl: View {
     @EnvironmentObject var model: PageModel
     let control: JSON
-    @ViewBuilder let label: () -> Label
+    var title = ""
     @State private var pending: Int?
 
     var body: some View {
         let actual = control.int("index") ?? 0
         let options = control["options"] as? [String] ?? []
-        Picker(selection: Binding(get: { pending ?? actual }, set: { index in
-            pending = index
-            model.act("choose", ["id": control.controlId, "value": index])
-        })) {
-            ForEach(Array(options.enumerated()), id: \.offset) { index, option in Text(option).tag(index) }
-        } label: { label() }
-        .pickerStyle(.menu)
+        let shown = pending ?? actual
+        Menu {
+            Picker(title, selection: Binding(get: { shown }, set: { index in
+                pending = index
+                model.act("choose", ["id": control.controlId, "value": index])
+            })) {
+                ForEach(Array(options.enumerated()), id: \.offset) { index, option in Text(option).tag(index) }
+            }
+            .pickerStyle(.inline).labelsHidden()
+        } label: { MenuFace(text: options.indices.contains(shown) ? options[shown] : "") }
+        .plainlyMenu()
+        .accessibilityLabel(title)
+        .accessibilityValue(options.indices.contains(shown) ? options[shown] : "")
         .disabled(!control.flag("enabled", true))
         .help(control.str("tip"))
         .onChange(of: actual) { _ in pending = nil }
@@ -327,7 +381,7 @@ struct ControlView: View {
         case "toggle":
             ToggleControl(control: control) { Text(control.str("text")) }
         case "menu":
-            MenuControl(control: control) { EmptyView() }.labelsHidden().fixedSize()
+            MenuControl(control: control)
         case "button":
             ButtonControl(control: control)
         case "keys":
@@ -379,12 +433,12 @@ struct ButtonControl: View {
     var body: some View {
         let text = control.str("text")
         if let items = control["menu"] as? [String] {
-            Menu(text) {
+            Menu {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     Button(item) { model.act("menu_item", ["id": control.controlId, "value": index]) }
                 }
-            }
-            .fixedSize()
+            } label: { MenuFace(text: text) }
+            .plainlyMenu()
         } else {
             let button = Button(text) { model.act("press", ["id": control.controlId]) }
             switch control.str("style") {

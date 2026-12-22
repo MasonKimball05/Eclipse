@@ -2,7 +2,7 @@
 
 import pytest
 
-from live_helpers import open_page, wait_until
+from live_helpers import open_page, pause, wait_until
 
 
 def _set(window, key, on):
@@ -253,5 +253,50 @@ def test_the_top_bars_address_opens_in_its_own_place(window, site):
         assert not bar.in_place
         bar.close_bar()
     finally:
+        _set(window, "top_bar", False)
+        window.close_tab(tab)
+
+
+def test_the_top_bar_shows_where_the_sidebar_ends(window, site):
+    from PyQt6.QtCore import QPoint
+    window.resize(1200, 760)
+    tab = open_page(window, f"{site}/index.html")
+    feature, root = window.feature("top_bar"), window.centralWidget()
+    bar, visible = feature.bar, window.sidebar.isVisible()
+
+    def left(widget):
+        return widget.mapTo(root, QPoint(0, 0)).x()
+
+    def settled():
+        panel = feature.panel()
+        return panel is not None and left(bar.back_btn) >= panel.left() and panel.right() < root.width()
+    try:
+        assert feature.panel() is None  # (no bar, no edge in it)
+        _set(window, "top_bar", True)
+        assert wait_until(settled, 2)
+        panel, page = feature.panel(), left(window.content)
+        assert panel.left() == page and panel.right() + 1 == page + window.content.width()  # (over the page, just)
+        assert panel.bottom() > window.content.mapTo(root, QPoint(0, 0)).y()  # (joined to it)
+        assert wait_until(lambda: abs(left(bar.back_btn) - (page + 6)) <= 1, 2)
+        window._set_sidebar_size(320)
+        assert wait_until(lambda: feature.panel().left() == left(window.content) != page, 2)  # (it goes with the edge)
+        assert wait_until(lambda: abs(left(bar.back_btn) - (left(window.content) + 6)) <= 1, 2)
+        window._on_splitter_moved()
+        docked, back = feature.panel().left(), left(bar.back_btn)
+        window.toggle_sidebar()
+        assert wait_until(lambda: window.sidebar.isHidden(), 2)
+        pause(0.5)
+        assert feature.panel().left() == docked and left(bar.back_btn) == back  # (hidden: nothing in the bar moves)
+        window.toggle_sidebar()
+        assert wait_until(lambda: not window.sidebar.isHidden(), 2)
+        window.set_sidebar_side("right")
+        assert wait_until(lambda: feature.panel().right() + 1 == left(window.content) + window.content.width(), 2)
+        pill = window.sidebar.url_pill
+        assert wait_until(lambda: left(pill) + pill.width() <= feature.panel().right() + 1, 2)
+    finally:
+        window.set_sidebar_side("left")
+        window.reset_sidebar_width()
+        if window.sidebar.isVisible() != visible:
+            window.toggle_sidebar()
         _set(window, "top_bar", False)
         window.close_tab(tab)

@@ -2904,7 +2904,9 @@ def test_release_notes_open_from_whats_new_and_remember_what_you_looked_at(windo
     assert state["updated"] == "Updated from 26.1.8.1" and all(a["unseen"] for a in newest["areas"])
     first = newest["areas"][0]["name"]
     assert wait_until(lambda: first in release_notes.seen(store.settings, newest["version"]), 3)  # (shown: looked at)
-    assert [g["title"] for g in newest["areas"][0]["groups"]] == ["New", "Changed", "Fixed"]
+    sidebar = next(a for a in next(r for r in state["releases"] if r["version"] == "26.1.9.0")["areas"]
+                   if a["name"] == "Sidebar")
+    assert [g["title"] for g in sidebar["groups"]] == ["New", "Changed", "Fixed"]
     if shots := os.environ.get("NATIVE_SHOTS"):
         pause(0.8)
         subprocess.run(["screencapture", "-x", "-o", "-l", str(notes.page.window_number()), f"{shots}/release_notes.png"])
@@ -2917,12 +2919,14 @@ def test_release_notes_open_from_whats_new_and_remember_what_you_looked_at(windo
     assert not notes.state()["releases"][0]["areas"][0]["unseen"]  # (its dot stays gone)
 
 
-def test_release_notes_in_qt(window):
+def test_release_notes_in_qt(window, monkeypatch):
     from browser import release_notes
+    monkeypatch.setattr(release_notes, "NOTES", "# 9.2\n\n## Sidebar\n+ One.\n\n## Tabs\n~ Two.\n\n## General\n! Three.\n"
+                        "\n# 9.1\n\n## Tabs\n+ Four.\n")
     window.store.settings.pop(release_notes.SEEN, None)
     page = release_notes.ReleaseNotes(window)
     try:
-        assert page.list.count() == len(release_notes.releases(False)[0]["areas"]) or page.list.count() > 5
+        assert page.list.count() == 4 and page.list.item(3).text() == "Tabs  ·  9.1"
         page.list.setCurrentRow(1)
         assert page.list.item(1).text() in page.text.toPlainText() and not page.list.item(1).font().bold()
         assert page.list.item(2).font().bold()  # (not looked at yet)
@@ -3013,7 +3017,8 @@ def test_whats_new_and_the_update_window_open_natively_where_built(window, monke
 def test_settings_open_natively_and_drive_their_qt_pages(window, monkeypatch):
     import json
     import subprocess
-    from browser import native, settings_native
+    from browser import macos, native, settings_native
+    monkeypatch.setattr(macos, "default_browser", lambda: "com.apple.safari")  # (whatever this Mac's really is)
     monkeypatch.setenv("ECLIPSE_NATIVE", "1")
     if not native.available():
         pytest.skip("the native pages aren't built (python tools/build_native.py)")

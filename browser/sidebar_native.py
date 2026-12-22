@@ -104,6 +104,10 @@ class SpaceBackdrop(QWidget):
         if self.mix > 0:
             p.setOpacity(self.mix)
             after.paint(p, event.rect(), width, height)
+            p.setOpacity(1)
+        if (top_bar := self.browser.feature("top_bar")) is not None:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            top_bar.paint_panel(p, after if self.mix > 0.5 else before)  # (the page's part of the top bar)
         p.end()
 
 

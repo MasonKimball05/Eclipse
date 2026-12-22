@@ -45,6 +45,16 @@ AREAS = [
 KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed")}
 
 NOTES = """
+# 26.1.9.1
+
+## General
+~ The top bar shows where the sidebar ends: the part over the page is a shade of its own, joined to the page, with Back,
+  Forward, Reload and the address in it. It stays put while the hidden sidebar slides in and out.
+~ Buttons and menus in Settings are easier to see in dark mode.
+! *Classic Settings…* has a bar of its own at the bottom of Settings. It was drawn over the last page's name.
+! The top bar's Add button can be read in light mode when your Mac is in dark mode.
+! Payment Cards has its icon in Settings.
+
 # 26.1.9.0
 
 ## Sidebar

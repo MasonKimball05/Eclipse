@@ -11,19 +11,23 @@
 
 import sys
 
-from PyQt6.QtCore import QEvent, QObject, QTimer, Qt
+from PyQt6 import sip
+from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QTimer, Qt
+from PyQt6.QtGui import QColor, QPainterPath
 from PyQt6.QtWidgets import (QHBoxLayout, QPushButton, QSizePolicy, QSpacerItem, QToolButton, QVBoxLayout,
                              QWidget)
 
 from . import macos
 from .address_pill import PLAIN_SETTING
 from .features import Feature
-from .sidebar_common import IconButton
+from .sidebar_common import COMPACT_WIDTH, IconButton
 from .theme import rgba
+from .window_layout import SIDEBAR_WIDTH
 
 SETTING = "top_bar"
 ADD_SETTING = "top_bar_add"
 HEIGHT = 40
+PANEL_TOP, PANEL_RADIUS, PANEL_PAD = 4, 10, 6  # the page's part of the bar: see TopBarFeature.panel
 LIGHTS_ROOM = 78  # (off macOS, or before the window's there to ask: room for the traffic lights)
 
 
@@ -54,7 +58,10 @@ class TopBar(QWidget):
             button.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0; }")
             button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             button.customContextMenuRequested.connect(lambda _pos, b=button: b.showMenu())
-        for button in (self.toggle_btn, self.back_btn, self.forward_btn, self.reload_btn):
+        row.addWidget(self.toggle_btn)  # (and the Space's name after it: space_name.py)
+        self.before = QSpacerItem(0, 0, QSizePolicy.Policy.Fixed)  # (to where the page's part begins)
+        row.addItem(self.before)
+        for button in (self.back_btn, self.forward_btn, self.reload_btn):
             row.addWidget(button)
         row.addSpacing(8)
         self.address_at = row.count()  # (where the address goes)
@@ -72,7 +79,7 @@ class TopBar(QWidget):
         for button in (self.toggle_btn, self.back_btn, self.forward_btn, self.reload_btn):
             button.set_color(color)
         self.add_btn.setStyleSheet(
-            f"QPushButton#TopBarAdd {{ background: {rgba(color, 0.10)}; border: none; "
+            f"QPushButton#TopBarAdd {{ background: {rgba(color, 0.10)}; color: {rgba(color)}; border: none; "
             f"border-radius: 13px; padding: 5px 14px; font-weight: 600; }}"
             f"QPushButton#TopBarAdd:hover {{ background: {rgba(color, 0.17)}; }}")
 
@@ -80,12 +87,27 @@ class TopBar(QWidget):
         super().resizeEvent(event)
         QTimer.singleShot(0, self.window_.sidebar.fit_pill)  # (once it's laid out: the address has more room, or less)
 
+    def event(self, event):
+        if event.type() == QEvent.Type.LayoutRequest:  # (the Space's name came, went or changed)
+            QTimer.singleShot(0, self.window_.feature("top_bar").place_panel)
+        return super().event(event)
+
+    def names_end(self) -> int:
+        """Where the sidebar's part of it ends at the least: after its button and the Space's name."""
+        x = self.row.contentsMargins().left() + self.lights.sizeHint().width()
+        for i in range(self.row.indexOf(self.back_btn)):
+            widget = self.row.itemAt(i).widget()
+            if widget is not None and not widget.isHidden():
+                x += widget.width() + self.row.spacing()
+        return x
+
     def align(self):
         """Its buttons on the traffic lights' line, just after them (as the sidebar's row is)."""
         if self.window_.isFullScreen():  # (they're in macOS's menu bar: no room left for them)
             self.lights.changeSize(8, 0, QSizePolicy.Policy.Fixed)
             self.row.setContentsMargins(0, 0, self.row.contentsMargins().right(), 0)
             self.row.invalidate()
+            self.window_.feature("top_bar").place_panel()
             return
         lights = macos.traffic_lights(self) if self.isVisible() else None
         if lights is None:
@@ -97,6 +119,7 @@ class TopBar(QWidget):
         self.row.setContentsMargins(margins.left(), max(round(center - top - size / 2), 0), margins.right(), 0)
         self.lights.changeSize(max(round(right + 10), 0), 0, QSizePolicy.Policy.Fixed)
         self.row.invalidate()
+        self.window_.feature("top_bar").place_panel()  # (what's before the page's part is wider, or narrower)
 
 
 class _SameEnabled(QObject):
@@ -119,6 +142,19 @@ class _SameEnabled(QObject):
         return False
 
 
+class _Moved(QObject):
+    """The page's area moved or changed size: the bar's part over it goes with it."""
+
+    def __init__(self, feature):
+        super().__init__(feature.window)
+        self.feature = feature
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            self.feature.place_panel()
+        return False
+
+
 class TopBarFeature(Feature):
     name = "top_bar"
 
@@ -126,6 +162,66 @@ class TopBarFeature(Feature):
         super().__init__(window)
         self.bar = None
         self.on = False
+        self._watch = _Moved(self)
+
+    # --- Where the sidebar ends (as Dia shows it) -----------------------------------------------------------
+    # The page's part of the bar, over the page, is a shade of its own from where the sidebar ends, joined to the page
+    # under it. It's painted on the window's background (theme.ThemedBackground, and the page's rounded corners over
+    # it). With the sidebar hidden it stays where the sidebar would end, so nothing moves as that slides in and out.
+
+    def panel(self) -> QRect | None:
+        """The page's part, in the window; None with the bar off."""
+        window, bar = self.window, self.bar
+        if bar is None or bar.isHidden():
+            return None
+        root, wrap, sidebar = window.centralWidget(), window.content_wrap, window.sidebar
+        margins, corner = window.content_layout.contentsMargins(), wrap.mapTo(window.centralWidget(), QPoint(0, 0))
+        left, right = corner.x() + margins.left(), corner.x() + wrap.width() - margins.right()
+        if sidebar.isHidden() or window.floating_sidebar.active:
+            width = COMPACT_WIDTH if sidebar.compact else window.store.settings.get("sidebar_width", SIDEBAR_WIDTH)
+            width += window.splitter.handleWidth()
+            if window.sidebar_on_right:
+                right = root.width() - width
+            else:
+                left = width
+        if not window.sidebar_on_right:
+            left = max(left, bar.names_end() - PANEL_PAD)
+        return QRect(left, PANEL_TOP, max(right - left, 0), corner.y() + margins.top() + PANEL_RADIUS - PANEL_TOP)
+
+    def place_panel(self):
+        """The bar's buttons and address inside the page's part, wherever that is now."""
+        window, bar = self.window, self.bar
+        if bar is None or sip.isdeleted(bar):
+            return
+        panel = self.panel()
+        if panel is not None:
+            gap = 0 if window.sidebar_on_right else max(panel.left() + PANEL_PAD - bar.names_end(), 0)
+            if gap != bar.before.sizeHint().width():
+                bar.before.changeSize(gap, 0, QSizePolicy.Policy.Fixed)
+                bar.row.invalidate()
+            margins, end = bar.row.contentsMargins(), max(window.centralWidget().width() - panel.right() - 1, 0)
+            if margins.right() != end + PANEL_PAD:
+                bar.row.setContentsMargins(margins.left(), margins.top(), end + PANEL_PAD, 0)
+        if panel != self._panel:
+            self._panel = panel
+            root = window.centralWidget()
+            root.update(0, 0, root.width(), bar.height() + 40)
+            for corner in window.content.corners:
+                corner.update()
+
+    def paint_panel(self, p, theme, offset_x=0.0, offset_y=0.0, clip=None):
+        """Its shade, over the window's own colors: darker in dark mode, as the page is lighter in light. `clip`: only
+        there (a path in the painter's own place, `offset` from the window's)."""
+        panel = self.panel()
+        if panel is None:
+            return
+        at, path, only = QRectF(panel).translated(-offset_x, -offset_y), QPainterPath(), QPainterPath()
+        path.addRoundedRect(at.adjusted(0, 0, 0, PANEL_RADIUS), PANEL_RADIUS, PANEL_RADIUS)
+        only.addRect(at)  # (square at the bottom, where the page's own round corners are over it)
+        path = path.intersected(only)
+        if clip is not None:
+            path = path.intersected(clip)
+        p.fillPath(path, QColor(0, 0, 0, 72) if theme.dark else QColor(255, 255, 255, 120))
 
     def ready(self):
         window = self.window
@@ -145,6 +241,8 @@ class TopBarFeature(Feature):
         sidebar = window.sidebar
         self._enabled = _SameEnabled([(sidebar.back_btn, self.bar.back_btn),
                                       (sidebar.forward_btn, self.bar.forward_btn)], self.bar)
+        self._panel = None
+        window.content_wrap.installEventFilter(self._watch)
         self.bar.theme_changed()
         self.setting_changed()
 
@@ -183,16 +281,19 @@ class TopBarFeature(Feature):
         if window.floating_sidebar.state is not None:
             window.floating_sidebar.place()  # (out over the page: under the bar, or back up)
         QTimer.singleShot(0, bar.align)
+        QTimer.singleShot(0, self.place_panel)
         QTimer.singleShot(0, sidebar.fit_pill)
 
     def fit_fullscreen(self):
         """There while it's on, but not over a video filling the screen."""
         if self.bar is not None:
             self.bar.setVisible(self.on and not self.window._fullscreen)
+            self.place_panel()
 
     def lights_placed(self):
         if self.bar is not None and self.on:
             QTimer.singleShot(0, self.bar.align)
+            QTimer.singleShot(0, self.place_panel)
 
 
 FEATURE = TopBarFeature

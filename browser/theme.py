@@ -329,6 +329,9 @@ class ThemedBackground(QWidget):
         theme = self.browser.theme
         p = QPainter(self)
         theme.paint(p, self.rect(), self.width(), self.height())
+        if self.window() is self.browser and (top_bar := self.browser.feature("top_bar")) is not None:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            top_bar.paint_panel(p, theme)  # (the page's part of the top bar)
         if theme.grain:
             p.drawTiledPixmap(self.rect(), noise_pixmap())
 
@@ -1100,12 +1103,12 @@ def stylesheet(t: Theme) -> str:
         width: 10px; height: 7px; margin-right: 8px;
     }}
     *[panel="true"] QPushButton {{
-        background: {rgba(t.panel_text, 0.08)}; color: {panel_text}; border: none; border-radius: 7px;
+        background: {rgba(t.panel_text, 0.15 if t.dark else 0.08)}; color: {panel_text}; border: none; border-radius: 7px;
         padding: 7px 14px; font-size: 13px;
     }}
     /* (a button with a menu says so with "▾" in its text: Qt's own arrow showed as a stray dot) */
     *[panel="true"] QPushButton::menu-indicator {{ image: none; width: 0; }}
-    *[panel="true"] QPushButton:hover {{ background: {rgba(t.panel_text, 0.14)}; }}
+    *[panel="true"] QPushButton:hover {{ background: {rgba(t.panel_text, 0.21 if t.dark else 0.14)}; }}
     *[panel="true"] QPushButton:disabled {{ color: {panel_dim}; }}
     *[panel="true"] QPushButton#Primary {{
         background: {rgba(t.accent)}; color: {rgba(t.on_accent)}; font-weight: 600; padding: 8px 20px;
