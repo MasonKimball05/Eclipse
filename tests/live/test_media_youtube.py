@@ -143,3 +143,36 @@ def test_any_pages_speed(window, site, video):
     assert wait_until(lambda: found()["speed"] == "1.5", 3)
     with pytest.raises(macos.ScriptError, match="no captions button"):
         ask("CpMd", **{"----": song.id, TO_POSITION: "on"})
+
+
+REFUSED = """<html><body><ytd-watch-flexy><yt-playability-error-supported-renderers id="error-screen"><div id="container">
+<ytd-enforcement-message-view-model id="refused">Ad blockers violate YouTube's Terms of Service</ytd-enforcement-message-view-model>
+</div></yt-playability-error-supported-renderers></ytd-watch-flexy>
+<tp-yt-paper-dialog><ytd-enforcement-message-view-model id="popup">Ad blockers are not allowed</ytd-enforcement-message-view-model>
+</tp-yt-paper-dialog></body></html>"""
+
+
+def test_a_video_youtube_refuses_says_so(window, site):
+    """Its message was hidden in the player too, which left it black; over a video that plays, it's still put away."""
+    tab = open_page(window, f"{site}/index.html")
+    there = []
+    tab.view.loadFinished.connect(there.append)
+    tab.view.setHtml(REFUSED, QUrl("https://www.youtube.com/watch?v=refused"))
+    assert wait_until(lambda: there, 10)  # (asked while the page is being changed, a question is never answered)
+    shown = lambda which: run_js(tab.view, f"document.getElementById('{which}')?.getClientRects().length")
+    assert wait_until(lambda: shown("popup") == 0, 5)
+    pause(0.6)  # (the skipper has had its look)
+    assert shown("refused") == 1 and shown("popup") == 0
+
+
+def test_turning_ad_blocking_off_loads_the_page_again(window, site):
+    tab = open_page(window, f"{site}/index.html")
+    was = window.adblock.enabled
+    try:
+        for _turn in range(2):
+            run_js(tab.view, "window.before = 1")
+            window.toggle_adblock()
+            assert wait_until(lambda: run_js(tab.view, "document.readyState === 'complete' && !window.before"), 8)
+    finally:
+        if window.adblock.enabled != was:
+            window.toggle_adblock()

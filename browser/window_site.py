@@ -125,6 +125,12 @@ class SiteControls:
         self.adblock.set_enabled(enabled)
         self.adblock_action.setChecked(enabled)
         self.sidebar.update_shield()
+        # The page you're on, as for one site, and every YouTube page: what blocking did there stays till it's loaded again
+        for tab in self.store.all_tabs():
+            if isinstance(tab.view, QWebEngineView) and not self.is_sleeping(tab):
+                address = tab.view.url()
+                if address.scheme() in ("http", "https") and (tab is self.current_tab or f".{address.host()}".endswith(".youtube.com")):
+                    tab.view.reload()
         self.toast("Ad blocking on" if enabled else "Ad blocking off")
 
     def allow_ads_here(self):

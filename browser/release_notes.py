@@ -45,6 +45,12 @@ AREAS = [
 KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed")}
 
 NOTES = """
+# 26.1.9.4
+
+## Ad Blocking
+! When YouTube won't play a video because of ad blocking, the player says so. It was left black, with nothing to say why.
+! Turning ad blocking on or off reloads the page you're on, and YouTube, so it takes effect right away.
+
 # 26.1.9.3
 
 ## General

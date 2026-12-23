@@ -13,7 +13,8 @@
 #      small script skips it (mutes it, jumps to its end or plays it at 16×, clicks Skip).
 #      Kept out of YouTube's sight: its checks for a blocker (bait requests, native-looking
 #      functions) find nothing, and its "ad blockers aren't allowed" message is taken out
-#      of what it sends, or put away should it show.
+#      of what it sends, or put away should it show over a video. A video YouTube refuses to
+#      play says so, in the player.
 #
 # Block lists are downloaded in the background and refreshed weekly; a short built-in
 # list covers the biggest ad networks until the first download finishes.
@@ -145,7 +146,7 @@ setInterval(() => {
   // (YouTube's "ad blockers violate YouTube's Terms" message, should one get past the pruner: put away, and the
   // video it paused carries on. Once for each video: it uses the same message, and the same shade behind it, again,
   // and that shade is its other dialogs' too, so it's let go of once the message has gone)
-  const notice = document.querySelector('ytd-enforcement-message-view-model');
+  const notice = document.querySelector('tp-yt-paper-dialog ytd-enforcement-message-view-model');
   if (!notice && putAway.length) {
     putAway.forEach(el => el.style.removeProperty('display'));
     putAway = []; from = '';
@@ -171,7 +172,9 @@ setInterval(() => {
 """
 
 # YouTube's ads in the feed and around the player (hidden; the video's own are taken out before they're planned). A
-# place in the feed is hidden wherever in it the ad is: YouTube has moved it, and a blank space was left
+# place in the feed is hidden wherever in it the ad is: YouTube has moved it, and a blank space was left. Its message
+# about blockers is hidden only as a pop-up: in the player's place, YouTube has refused the video, and that's what says
+# so (hidden there too, the player was plain black)
 YOUTUBE_CSS = (
     "ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, "
     "ytd-promoted-video-renderer, ytd-display-ad-renderer, ytd-banner-promo-renderer, ytd-statement-banner-renderer, "
@@ -179,7 +182,7 @@ YOUTUBE_CSS = (
     ".ytp-ad-overlay-container, .ytp-ad-image-overlay, ytd-rich-item-renderer:has(ytd-ad-slot-renderer), "
     "ytd-rich-section-renderer:has(> #content > ytd-ad-slot-renderer), "
     "ytd-item-section-renderer:has(> #contents > ytd-ad-slot-renderer:only-child), "
-    "ytd-rich-section-renderer:has(ytd-statement-banner-renderer), ytd-enforcement-message-view-model, "
+    "ytd-rich-section-renderer:has(ytd-statement-banner-renderer), "
     "tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)"
     " { display: none !important; }"
 )
