@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, Q
 from . import macos
 from .download_library import SYMBOLS, always_here, host_of, size_said, watch, when_said
 from .motion import FadesIn
+from .page_menu import rounded
 from .theme import FittedLabel, quiet_scrollbars, stylesheet
 
 HOMEBREW_BIN = "/opt/homebrew/bin"
@@ -597,6 +598,7 @@ class DownloadRow(QFrame):
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)
+        rounded(menu)
         path = self._file()
         if path is not None:
             menu.addAction("Open", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
@@ -1223,6 +1225,7 @@ class DownloadsWindow(FadesIn, QWidget):
             watch(self.history, item)
         self._badge()
         self._filter_rows()
+        self.browser.emit("downloads_listed")
 
     # --- From before ---------------------------------------------------------------------------
 
@@ -1339,6 +1342,7 @@ class DownloadsWindow(FadesIn, QWidget):
             self.forget_past(row.item)
         if row.item in self.items:
             self.items.remove(row.item)
+            self.browser.emit("downloads_listed")
         row.hide()
         row.deleteLater()
         self._filter_rows()

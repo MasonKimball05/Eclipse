@@ -116,6 +116,7 @@ class SpaceEditing:
         for folder in list(walk_folders(space.pinned + space.today)):
             self.emit("folder_deleted", folder)  # (a Live Folder's token: gone with it, not left in the Keychain)
         self.store.remove_space(space)
+        self.emit("space_deleted", space)
         if was_active:
             self.apply_theme()
             self._restore_space_tab()

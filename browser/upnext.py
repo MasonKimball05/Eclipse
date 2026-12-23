@@ -62,6 +62,14 @@ def next_event(feed: dict, now: datetime.datetime, hidden=frozenset()) -> dict |
     return None
 
 
+def skip(store, event: dict):
+    """This event's over (or you're not going): the next one shows. Only today's are remembered."""
+    today = datetime.date.today().isoformat()
+    kept = [k for k in store.settings.get(HIDDEN, []) if k[:10] >= today]
+    store.settings[HIDDEN] = [*kept, event["key"]]
+    store.schedule_save()
+
+
 def when_text(event: dict, now: datetime.datetime) -> str:
     if event["live"]:
         left = int((event["end"] - now).total_seconds() // 60)
@@ -224,10 +232,7 @@ class UpNext(QObject):
         """This event's over (or you're not going): the next one shows. Only today's are remembered."""
         if self.event is None:
             return
-        settings, today = self.browser.store.settings, datetime.date.today().isoformat()
-        kept = [k for k in settings.get(HIDDEN, []) if k[:10] >= today]
-        settings[HIDDEN] = [*kept, self.event["key"]]
-        self.browser.store.schedule_save()
+        skip(self.browser.store, self.event)
         self.refresh()
 
     def quiet_today(self):

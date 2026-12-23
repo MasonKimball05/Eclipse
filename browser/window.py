@@ -43,7 +43,7 @@ from .traffic_lights import TrafficLights
 from .space_slide import slide_region
 from .tab_preview import ASPECT, TabPreview
 from .tab_switcher import TabSwitcher
-from . import download_library, page_keys
+from . import download_library, page_keys, page_menu
 # (MainWindow, in parts: each a file of its own)
 from .window_backup import Backups
 from .window_current_page import CurrentPage
@@ -519,16 +519,17 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         link = request.linkUrl()
         copy_link = view.page().action(QWebEnginePage.WebAction.CopyLinkToClipboard)
         if link.isValid() and copy_link in menu.actions():  # copied without its tracking tags
-            clean_copy = QAction(copy_link.text(), menu)
+            clean_copy = page_menu.menu_item(QAction("Copy Link", menu), "link more", "ph.link")
             clean_copy.triggered.connect(lambda _=False, u=bytes(link.toEncoded()).decode(): QGuiApplication.clipboard()
                                          .setText(clean_links.for_copy(u, self.store.settings)))
             menu.insertAction(copy_link, clean_copy)
             menu.removeAction(copy_link)
         if link.isValid() and link.scheme() in ("http", "https"):
-            private = QAction("Open Link in Private Window", menu)
+            private = page_menu.menu_item(QAction("Open Link in Private Window", menu), "link", "ph.ghost")
             private.triggered.connect(lambda _=False, u=link.toString(): self.private.new_window(u))
-            actions = menu.actions()
-            menu.insertAction(actions[2] if len(actions) > 2 else None, private)  # after "Open Link in New Tab/Window"
+            menu.addAction(private)
+        page_menu.arrange(menu, view.page(), getattr(view.window(), "notice_theme", None) or self.theme,
+                          misspelled=bool(request.misspelledWord()), field=request.isContentEditable())
 
     def _selection_actions(self, view, menu, selected):
         """Right-clicking selected text: the features' (ask about it, translate it), then look it up, at the top
@@ -537,12 +538,14 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         first = menu.actions()[0] if menu.actions() else None
         added = self.gather("selection_menu", menu, view, selected)
         if len(selected.split()) <= 3 and len(selected) <= 40:  # a word or a term: the Mac's own Dictionary
-            action = QAction(f"Look Up “{short}” in Dictionary", menu)
+            action = page_menu.menu_item(QAction(f"Look Up “{short}” in Dictionary", menu), "selection", "ph.book-open")
             action.triggered.connect(lambda: QDesktopServices.openUrl(
                 QUrl("dict://" + QUrl.toPercentEncoding(selected).data().decode())))
             added.append(action)
         for action in added:
             action.setText(action.text().replace("&", "&&"))
+            if not action.property("part"):
+                page_menu.menu_item(action, "selection")
             menu.insertAction(first, action) if first else menu.addAction(action)
         if added and first:
             menu.insertSeparator(first)
@@ -593,6 +596,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self.mini_player.release(tab)
         self.emit("view_destroyed", tab)
         view, tab.view = tab.view, None
+        tab.opened_from = None  # (its way back went with its page: Back would close it from wherever you'd got to)
         _save_editor(view)
         if view is not None:
             self.content.remove_view(view)
@@ -779,7 +783,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self.mini_player.page_loaded(tab)  # (a floated tab that went to a new page: its video again, or back)
         self.emit("load_finished", tab, ok)
 
-    def handle_new_window(self, source_tab, request, profile=None):
+    def handle_new_window(self, source_tab, request, profile=None, page=None):
         Dest = QWebEngineNewWindowRequest.DestinationType
         dest = request.destination()
         if request.requestedUrl().scheme() in ("note", "easel", "article"):
@@ -789,14 +793,19 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             return  # (nor an extension's own pages or your files: kept as a tab, it'd load later as if you'd opened it)
         # The new page must share the opener's profile (and so its logins)
         if source_tab is not None and isinstance(source_tab.view, QWebEngineView):
-            profile = source_tab.view.page().profile()
+            page = source_tab.view.page()
+            profile = page.profile()
         profile = profile or self.profile
         if dest == Dest.InNewDialog:
             # window.open() popups (sign-in flows etc.) go to a Little window
             self._track(LittleWindow(self, request=request, profile=profile)).show()
             return
+        chosen = page_menu.asked_for(page) if page is not None else ""  # (from its right-click menu)
+        if chosen == "little":
+            self._track(LittleWindow(self, request=request, profile=profile)).show()
+            return
         loc = source_tab is not None and self.store.locate(source_tab)
-        if (loc and loc[0] in (PINNED, FAVORITES) and dest in (Dest.InNewTab, Dest.InNewWindow)
+        if (chosen != "tab" and loc and loc[0] in (PINNED, FAVORITES) and dest in (Dest.InNewTab, Dest.InNewWindow)
                 and self.store.settings.get("peek_enabled", True)):
             # Arc's Peek: links out of pinned tabs and favorites float over the page
             self.peek.open(profile, request=request)
@@ -819,7 +828,11 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             open_in(request, tab.view.page())
         else:
             tab.view.load(request.requestedUrl())
-        if dest != Dest.InNewBackgroundTab:
+        if chosen == "tab":  # (you stay where you are, told where it went; Back from it comes back here)
+            in_peek = self.peek.view is not None and self.peek.view.page() is page
+            tab.opened_from = self.current_tab if in_peek else source_tab
+            self.notifications.tab_opened(tab, QWebEngineView.forPage(page))
+        elif dest != Dest.InNewBackgroundTab:
             self.activate_tab(tab)
 
     def room_in_split(self) -> bool:
@@ -984,6 +997,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         if loc is None:
             return
         self._kept_from_launch = []
+        self.notifications.tab_seen(tab)
         if self._fullscreen and (tab.view is None or tab.view is not getattr(self, "_fullscreen_view", None)):
             # (another tab: the video filling the screen gives way, or that tab filled it with no sidebar or way out
             # but Esc)
@@ -1735,6 +1749,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         if state != Qt.ApplicationState.ApplicationActive or not self.isHidden() or not self.keeps_running():
             return
         if any(w.isVisible() for w in QApplication.topLevelWidgets() if w is not self and w.isWindow()
+               and w.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose)  # (not a Moon)
                and not w.windowFlags() & (Qt.WindowType.Popup | Qt.WindowType.ToolTip)
                and w.windowType() in (Qt.WindowType.Window, Qt.WindowType.Dialog)):
             return

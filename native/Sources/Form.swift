@@ -88,6 +88,8 @@ struct FormView: View {
     @StateObject private var values = FormValues()
     @State private var confirming: JSON?
     @State private var inputs = 0
+    @State private var sets = 0  // (how many times Python's filled fields in)
+    @State private var loaded = false
     @State private var pendingChange: DispatchWorkItem?
 
     private var sections: [JSON] { model.state["sections"] as? [JSON] ?? [] }
@@ -146,7 +148,8 @@ struct FormView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: work)
                 }
             }
-            takeInput()
+            loaded = true
+            takeInput(model.state)
         }
         .onDisappear {  // (the change hook holds this view: let go of it, so the form's freed with its window)
             values.onChange = nil
@@ -156,10 +159,16 @@ struct FormView: View {
             }
             pendingChange = nil
         }
-        .onChange(of: (model.state["test_input"] as? JSON)?["n"] as? Int) { _ in takeInput() }
-        .onChange(of: (model.state["set"] as? JSON)?["n"] as? Int) { _ in
+        // (not onChange(of:): one that came just after a change could be missed. And once it's stored, as this is told
+        // before: Python's answer to a button pressed here, an error say, would be written over)
+        .onReceive(model.$state.receive(on: DispatchQueue.main)) { state in
+            guard loaded else { return }
+            takeInput(state)
             // (Python filling fields in: a suggested password, say)
-            values.set((model.state["set"] as? JSON)?["values"] as? JSON ?? [:], fields: fields)
+            if let set = state["set"] as? JSON, let n = set["n"] as? Int, n > sets {
+                sets = n
+                values.set(set["values"] as? JSON ?? [:], fields: fields)
+            }
         }
         .confirmationDialog(confirming?.str("confirm") ?? "", isPresented: Binding(
             get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
@@ -171,8 +180,8 @@ struct FormView: View {
 
     /// The tests: fields filled in, then a button pressed, as a person would (each input once, even one that came
     /// before the form appeared).
-    private func takeInput() {
-        guard let input = model.state["test_input"] as? JSON, let n = input["n"] as? Int, n > inputs else { return }
+    private func takeInput(_ state: JSON) {
+        guard let input = state["test_input"] as? JSON, let n = input["n"] as? Int, n > inputs else { return }
         inputs = n
         values.set(input["values"] as? JSON ?? [:], fields: fields)
         if model.bool("live") { values.onChange?() }  // (as if typed: a live form hears of it)

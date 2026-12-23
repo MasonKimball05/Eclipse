@@ -26,6 +26,7 @@ from .address_pill import AddressPill
 from .command_bar import search_url, to_url
 from .content import LOADING_INSET, RADIUS, Corner, FindBar
 from .devmode import dev_label, is_dev_url
+from .little_address import Suggestions
 from .models import Tab, display_host
 from .reader import WORLD, ReaderView
 from .webview import open_in
@@ -84,8 +85,9 @@ class _ThisPage:
         claude = self.little.browser.feature("claude") if name == "claude" else None
         if claude is None:
             return None
-        return SimpleNamespace(is_question=claude.is_question, ask_page=lambda question, then:
-                               claude.ask_page(question, then, tab=self.little.tab))
+        return SimpleNamespace(is_question=claude.is_question, conversation=claude.conversation,
+                               ask_page=lambda question, then, turns=None:
+                               claude.ask_page(question, then, tab=self.little.tab, turns=turns))
 
     def open_url(self, url):
         self.little.browser.open_url(url)
@@ -223,6 +225,7 @@ class LittleWindow(QWidget):
         self.url_edit.returnPressed.connect(self._go)
         self.url_edit.installEventFilter(self)
         self.url_edit.hide()
+        self.suggestions = Suggestions(self)
         self.pin_btn = IconButton("ph.push-pin", "Keep on Top of Other Apps", size=CONTROL, icon_size=15)
         self.pin_btn.clicked.connect(self.toggle_on_top)
         self.more_btn = IconButton("ph.dots-three-bold", "Reader, Listen, Ask and More", size=CONTROL, icon_size=17)
@@ -293,7 +296,7 @@ class LittleWindow(QWidget):
             page.windowCloseRequested.connect(self.close),
             # A video's full screen button: it goes to a tab of its own, and fills the screen from there
             page.fullScreenRequested.connect(self._full_screen),
-            page.newWindowRequested.connect(lambda req: browser.handle_new_window(None, req, page.profile())),
+            page.newWindowRequested.connect(lambda req: browser.handle_new_window(None, req, page.profile(), page)),
         ]
         self.back_btn.clicked.connect(lambda: self.view and self.view.back())
         self.forward_btn.clicked.connect(lambda: self.view and self.view.forward())
@@ -424,6 +427,8 @@ class LittleWindow(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         QTimer.singleShot(0, self._place_corners)  # once the card has its new size
+        self.suggestions.place()
+        self.browser.notifications.relayout()  # (one over this page)
         self._fit_buttons()
         QTimer.singleShot(0, self.fit_pill)
 
@@ -636,6 +641,9 @@ class LittleWindow(QWidget):
                             len(site))
 
     def _on_url(self, url):
+        if url.adjusted(QUrl.UrlFormattingOption.RemoveFragment) != \
+                QUrl(self.tab.url).adjusted(QUrl.UrlFormattingOption.RemoveFragment):
+            self.find_bar.forget()
         self.tab.url = url.toString()
         self.tab.changed.emit()
         if self.reader is not None and self.reader.isVisible() and \
@@ -673,25 +681,30 @@ class LittleWindow(QWidget):
         self.url_edit.selectAll()
 
     def _end_edit(self):
+        self.suggestions.put_away()
         self.url_edit.hide()
         self.pill.show()
         QTimer.singleShot(0, self.fit_pill)
 
     def eventFilter(self, obj, event):
         if obj is self.url_edit and getattr(self, "view", None) is not None:  # events arrive during setup too
+            if event.type() == event.Type.KeyPress and self.suggestions.key(event.key()):
+                return True
             if event.type() == event.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
                 self._end_edit()
                 self.view.setFocus()
                 return True
-            if event.type() == event.Type.FocusOut and not self.view.url().isEmpty():
-                self._end_edit()
+            if event.type() == event.Type.FocusOut:
+                self.suggestions.put_away()
+                if not self.view.url().isEmpty():
+                    self._end_edit()
         return super().eventFilter(obj, event)
 
     def _go(self):
         text = self.url_edit.text().strip()
         if text and self.view is not None:
             engine = self.browser.store.settings.get("search_engine", "google")
-            self.view.load(QUrl(to_url(text) or search_url(text, engine)))
+            self.view.load(QUrl(self.suggestions.chosen(text) or to_url(text) or search_url(text, engine)))
             self._end_edit()
             self.view.setFocus()
 

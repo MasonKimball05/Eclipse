@@ -45,6 +45,88 @@ AREAS = [
 KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed")}
 
 NOTES = """
+# 26.1.9.3
+
+## General
++ Every day of the year has had a solar eclipse. On your card in Settings, the day you started with Eclipse links to the
+  one that fell on it, and says where it was seen.
++ **New since you were here:** go back to a thread or a changelog, and what was added since your last visit is tinted.
+  Click *3 new* by the address to go through it; right-click it to hide it, or turn it off for a site. Settings → Privacy
+  turns it off everywhere. Eclipse keeps no text for it.
+! A blocked ad no longer leaves a blank space on YouTube's home page: the videos close up around it. Other sites' empty ad
+  boxes go too, with the *Advertisement* over them.
+~ A page's right-click menu looks like Eclipse's others: its icons, its words, a touch of your Space's color, and what
+  you clicked on first. *Open Link in Little Window* is new in it.
+~ *Open Link in New Tab* opens it behind the page you're on, and says so at the top right: click that to go to it. Back,
+  from the start of that tab, closes it and returns you to the page you came from. In private windows too.
+! *Open Link in New Tab* always opens a tab. From a pinned tab or a Favorite, it came up in a card over the page.
+! A quick right click on a link no longer opens a menu that's gone at once.
+! A site you add to Settings → Privacy → *Excluded Sites* always shows up in the list at once. Now and then it didn't.
+
+## Sidebar
+! Opening the sidebar with its button or ⌘S is smooth: it slides in all of one piece, pushing the page along. Its tabs
+  used to appear at once over the page, with the rest of it catching up underneath.
+~ With the sidebar closed, the top bar no longer keeps a place for it: the page's part goes all the way across, and the
+  buttons and address move over.
+
+## Start Page
++ **Where Was I?** Come back to a Space after a day or more, and its start page lists the pages you were in the middle of.
+  *Sum It Up* has Claude remind you what you were doing. It's in ⌘T any time.
+
+## Windows
++ **Moons:** pull a piece off a page (a score, a build's status, a price) and it floats over your other apps, still live.
+  Right-click the page and choose *Make a Moon…* (it's in ⌘T and the View menu too), then click a piece to see it as a Moon. *Smaller* and *Bigger* change how much of the page it takes, and *Make Moon* (or a second click) makes it.
++ **New Moon…** in the View menu shows every kind there is, with a picture of each: a piece of the page you're on, or a timer,
+  weather, clock, note, your downloads, the next eclipse and more. Type *moon* in ⌘T for it too.
++ A Moon can tell you when it changes: a new score, a build that's done. Turn it on in its menu, and it gets a ring and a
+  line saying what changed. Hidden Moons tell you too.
++ For a piece of a page, say what counts. *Tell Me When* in its menu has *It Says…* ("In Stock"), *It Stops Saying…*, and
+  *A Number Goes Below…* or *Above…*, for a price or a score.
++ Every Moon gets the name of a real one in our solar system, from Luna to Dysnomia. No name comes up again until all 209
+  have been used.
++ A Moon isn't a tab: it stays out of the sidebar and your history. Drag it anywhere (it lines up with the screen's edges
+  and other Moons), resize it by a corner, an edge or a pinch, double-click it to open its page. Moons come back when
+  Eclipse opens again: each shows how it last looked, and their pages load one at a time.
++ Moons with no page in them, for next to no memory: a **note** is a few lines you write right in it (double-click
+  it, or type *note buy milk* in ⌘T), and a **Downloads Moon** shows what's downloading and how far it is.
++ [mine] A **Next Event Moon** shows what's on now and next today, from Daybook. Double-click it to join once it's near,
+  and it can tell you ten minutes before.
++ A Moon can belong to one Space. *Show In* in its ••• menu has it come and go with that Space, or stay in every one.
+! The three dots on ••• buttons are all the same size.
+! A window closed while it was still fading could, rarely, crash Eclipse.
+! A Little window kept on top stays there when you switch to another app.
++ Choose what a Moon stays on top of, with *Keep on Top* in its ••• menu: every app, just Eclipse, or nothing.
++ **Groups of Moons:** *Group With* in a Moon's ••• menu puts Moons together. Drag one and the others go along; hide one, or
+  bring it back, and they all do.
++ **See-through Moons:** faded while you work, so you can see what's behind them, and solid when you point at them or they
+  have something to tell you. *See-Through Until You Point at It* is in the ••• menu.
++ **Settings → Moons** lists every Moon you have, in whichever Space, to hide, show, rename or remove. It also has what a new
+  Moon stays on top of, whether it's see-through, and whether Moons rest.
++ Hide a Moon with its – and it waits on the start page, with a picture of how it looked. Click it there to bring it back.
+  ⇧⌘M hides or shows them all.
++ Rename a Moon from its ••• menu: *Pasta* for a timer, say, and that's what it says when it's up.
++ The menu also has its size, how often it reloads, *Let Me Click in It* and *Play Its Sound*. Remove one by
+  mistake and *Undo* brings it back.
++ A Moon that isn't changing rests: it shows its picture and uses almost no memory until it's due to reload. *Always Keep It
+  Live* in its menu stops that.
++ **Moons with no page in them:** a service's status page, GitHub checks, the weather, a timer or a clock, drawn by Eclipse
+  itself. A dozen take less memory than one tab, so they're always live. Type *timer 10*, *weather Boston* or *clock Tokyo*
+  in ⌘T.
++ **The Eclipse Moon** counts down to the next solar eclipse, says where it'll be seen, and shows the Moon creeping over the
+  Sun as the day gets closer. Type *eclipse* in ⌘T. It can tell you the day before, and as it happens.
+  The start page offers you one, once.
++ On a status page, or a GitHub repo or pull request, ⌘T and the right-click menu offer one of these. A Moon you already
+  made from a status page has *Use the Lighter Version* in its menu. (GitHub needs its command line tool, gh. Weather looks
+  up the place you type with Open-Meteo.)
+! The mini player no longer disappears while you're in another app.
+! YouTube's ads no longer show as what's playing, in the sidebar's card or in other apps that ask Eclipse.
++ Scripts can set a video's speed and captions, like it, read its chapters and put it in the mini player: see *media* in
+  Eclipse's AppleScript dictionary.
++ Little windows suggest addresses as you type: sites you use are filled in, and pages from your history are listed.
+
+## Ask About This Page
++ Ask a follow-up in a Little window: the conversation stays until you go to another page.
+
 # 26.1.9.2
 
 ## Sidebar

@@ -320,7 +320,8 @@ def test_closing_a_tab_and_clearing_today_slide_rows_away(window, site):
     window.clear_today()
     assert wait_until(lambda: len(today._reveals) == 3, 1)
     assert wait_until(lambda: not today._reveals, 3)
-    assert today.rows == [] and not today.findChildren(RowReveal)
+    # (what's left of an animation is let go on the next pass, not in the middle of its end: motion._let_go)
+    assert today.rows == [] and wait_until(lambda: not today.findChildren(RowReveal), 1)
 
 
 def test_picking_an_app_icon_changes_the_dock_icon(window):
@@ -532,7 +533,7 @@ def test_the_hidden_sidebar_slides_out_stays_and_turns_round(window, site, monke
     assert fs.state == "in" and window.sidebar.x() == floating_sidebar.MARGIN
     pointer["at"] = QPoint(window.sidebar.geometry().right() + 200, 300)  # off over the page
     assert wait_until(lambda: fs.state == "out", 1.5)
-    pause(0.04)  # (a few frames into sliding away, which takes ~180 ms)
+    assert wait_until(lambda: window.sidebar.x() < floating_sidebar.MARGIN, 1)  # (sliding away, which takes ~180 ms)
     halfway = window.sidebar.x()
     pointer["at"] = QPoint(4, 300)  # back before it's gone: it turns round from where it is
     fs._check()  # (what its pointer watch does next; called now so the test doesn't race the slide)

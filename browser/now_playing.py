@@ -69,10 +69,35 @@ TRACK_DETACHED = """
   });
 })();
 """
+# On YouTube, never one of the ads and previews that play in its lists (hidden by the ad blocker, they still play). `ad`:
+# what plays is an ad, in the player or in a list. `said`: what the page says is playing. YouTube says it of its ads too, and
+# can leave an ad's words up over the video after it, so there the player's own title is what counts.
 FIND = """
-  const media = [...document.querySelectorAll('video, audio')];
-  const el = media.find((m) => !m.paused && !m.ended) || window.__pbNowPlaying ||
-             media.find((m) => m.currentTime > 0);
+  const youtube = /(^|\\.)youtube\\.com$/.test(location.hostname);
+  const player = youtube && document.querySelector('#movie_player, #shorts-player');
+  const listed = (m) => youtube && !!m.closest('ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ' +
+    'ytd-promoted-video-renderer, ytd-promoted-sparkles-web-renderer, ytd-video-preview, #inline-preview-player');
+  const everything = [...document.querySelectorAll('video, audio')];
+  const media = everything.filter((m) => !listed(m));
+  const goes = (m) => !m.paused && !m.ended;
+  const last = window.__pbNowPlaying;
+  const el = media.find((m) => player && player.contains(m) && goes(m)) || media.find(goes) ||
+             (last && !listed(last) ? last : null) || media.find((m) => m.currentTime > 0);
+  const ad = el ? !!player && player.contains(el) && /(^|\\s)ad-(showing|interrupting)(\\s|$)/.test(player.className)
+                : everything.some((m) => listed(m) && goes(m));
+  const words = (s) => { const found = document.querySelector(s); return found ? found.textContent.trim() : ''; };
+  const meta = navigator.mediaSession && navigator.mediaSession.metadata;
+  const covers = [...((meta && meta.artwork) || [])].map((a) => a.src).filter((s) => s.startsWith('https://'));
+  let said = {title: (meta && meta.title) || '', artist: (meta && meta.artist) || '', album: (meta && meta.album) || '',
+              artwork: covers.pop() || ''};
+  const watching = youtube && location.pathname === '/watch' ? new URLSearchParams(location.search).get('v') : null;
+  if (player && el && player.contains(el) && said.title) {
+    const named = words('#movie_player .ytp-title-link');
+    const page = document.title.replace(/^\\(\\d+\\) /, '').replace(/ - YouTube$/, '');
+    if (named && named !== said.title && (!watching || named === page))
+      said = {title: named, artist: watching ? words('ytd-watch-metadata ytd-channel-name a') : '', album: '',
+              artwork: watching ? `https://i.ytimg.com/vi/${encodeURIComponent(watching)}/hqdefault.jpg` : ''};
+  }
   const root = document.documentElement;
   const detached = !el && root.getAttribute('data-pb-media');
   const send = (command) => {
@@ -83,8 +108,7 @@ FIND = """
   const next = """ + NEXT_BUTTON + """;
 """
 INFO = "(() => {" + FIND + """
-  const meta = navigator.mediaSession && navigator.mediaSession.metadata;
-  return {title: (meta && meta.title) || '', artist: (meta && (meta.artist || meta.album)) || '',
+  return {title: said.title, artist: said.artist || said.album, ad,
           paused: el ? el.paused : detached ? detached === 'paused' : null, next: !!next};
 })()"""
 # What the tab has to play: paused or not, null when nothing. (Not a video that plays with its own sound off, as ads and
@@ -207,6 +231,7 @@ class NowPlaying(QObject):
         self.card: NowPlayingCard | None = None
         self.dismissed = None  # (a tab whose card you dismissed: not shown again till it stops, or you visit it)
         self._paused = False
+        self._said = None  # (the last thing its page said that was no ad)
         self._has_next = False
         self._info = {}
         self._poll = QTimer(self, interval=POLL_MS, timeout=self.refresh)
@@ -284,6 +309,10 @@ class NowPlaying(QObject):
         if tab is not self.tab or self.card is None:
             return
         info = info if isinstance(info, dict) else {}
+        if info.get("ad"):  # (the video's own words stay up, not the ad's)
+            info = {**info, "title": "", "artist": "", **(self._said if self._said and self._said["url"] == tab.url else {})}
+        else:
+            self._said = {"title": info.get("title"), "artist": info.get("artist"), "url": tab.url}
         if info.get("paused") is None and not self.browser.tab_audio(tab)[0]:
             self._hide()  # nothing to control any more (the page navigated away)
             return

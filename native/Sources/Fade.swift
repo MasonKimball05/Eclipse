@@ -62,6 +62,45 @@ public func eclipseNativeFadeHeld(_ number: Int, _ seconds: Double) -> Bool {
     }
 }
 
+/// A held picture moved to the rect (x, y, w, h: points, from the top left; stretched to it) in `seconds`, easing out as
+/// Qt's OutCubic does, over the held picture `over` (0: where it is). From `fades` (0 to 1) of the way in time, it fades
+/// away too (1: it doesn't). It stays, moved, till it's faded or its time is up. False if it's already gone.
+@_cdecl("eclipse_native_move_held")
+public func eclipseNativeMoveHeld(_ number: Int, _ over: Int, _ x: Double, _ y: Double, _ w: Double, _ h: Double,
+                                  _ seconds: Double, _ fades: Double) -> Bool {
+    MainActor.assumeIsolated {
+        guard let picture = Pictures.held[number], let root = picture.superlayer else { return false }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let under = Pictures.held[over], under.superlayer === root { root.insertSublayer(picture, above: under) }
+        let top = root.isGeometryFlipped ? y : Double(root.bounds.height) - y - h
+        let from = picture.frame, to = CGRect(x: x, y: top, width: w, height: h)
+        picture.frame = to
+        let move = CABasicAnimation(keyPath: "position")
+        move.fromValue = CGPoint(x: from.midX, y: from.midY)
+        move.toValue = CGPoint(x: to.midX, y: to.midY)
+        let stretch = CABasicAnimation(keyPath: "bounds")
+        stretch.fromValue = CGRect(origin: .zero, size: from.size)
+        stretch.toValue = CGRect(origin: .zero, size: to.size)
+        for (key, animation) in [("move", move), ("stretch", stretch)] {
+            animation.duration = seconds
+            animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.215, 0.61, 0.355, 1)
+            picture.add(animation, forKey: key)
+        }
+        if fades < 1 {
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [1, 1, 0]
+            fade.keyTimes = [0, NSNumber(value: fades), 1]
+            fade.duration = seconds
+            picture.opacity = 0
+            picture.add(fade, forKey: "fade")
+        }
+        CATransaction.commit()
+        CATransaction.flush()
+        return true
+    }
+}
+
 @MainActor
 enum Pictures {
     static var held: [Int: CALayer] = [:]

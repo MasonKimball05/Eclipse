@@ -518,16 +518,20 @@ class Sidebar(QWidget):
         """As Qt's, with the native view's picture where it is (Qt's own pictures can't see a native view: the
         floating sidebar's slide out, say, would show it empty)."""
         picture = super().grab(rect)
+        area = rect if rect.isValid() else QRect(QPoint(0, 0), self.size())
+        self.draw_native(picture, -area.topLeft())
+        return picture
+
+    def draw_native(self, picture, at: QPoint):
+        """The native view's part on a picture that has the sidebar at `at`."""
         body = self.native
         if body is not None and body.container.isVisible():
             shot = body.page.snapshot()
             if not shot.isNull():
                 shot.setDevicePixelRatio(shot.width() / max(1, body.container.width()))
-                area = rect if rect.isValid() else QRect(QPoint(0, 0), self.size())
                 p = QPainter(picture)
-                p.drawPixmap(body.container.geometry().topLeft() - area.topLeft(), shot)
+                p.drawPixmap(at + body.container.geometry().topLeft(), shot)
                 p.end()
-        return picture
 
     def _show_native(self):
         native_shown = self.native is not None
@@ -699,7 +703,7 @@ class Sidebar(QWidget):
         tab = self.browser.current_tab
         view = self.browser._current_view()  # None for notes, which have no history
         history = view.history() if view else None
-        self.back_btn.setEnabled(bool(history and history.canGoBack()))
+        self.back_btn.setEnabled(bool(history and (history.canGoBack() or self.browser.back_leaves(view))))
         self.forward_btn.setEnabled(bool(history and history.canGoForward()))
         self.reload_btn.setEnabled(view is not None)
 

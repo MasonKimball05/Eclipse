@@ -58,16 +58,16 @@ def test_only_a_disk_that_cant_be_written_to(tmp_path, monkeypatch):
     assert release_update.on_installer(translocated)
 
 
-def _attach(image, tries=5):
-    """The image just made, mounted. (GitHub's Macs have refused one straight after making it: tried again, and what
-    hdiutil says is shown if it never works.)"""
+def _disk(what, *args, tries=5):
+    """hdiutil, to make an image or mount it. (A busy Mac refuses either now and then: tried again, and what it says is
+    shown if it never works.)"""
     for left in reversed(range(tries)):
-        done = subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", str(image)], capture_output=True, text=True)
+        done = subprocess.run(["hdiutil", what, *map(str, args)], capture_output=True, text=True)
         if done.returncode == 0:
             return
         if left:
             time.sleep(2)
-    pytest.fail(f"hdiutil attach: {done.returncode}, {done.stderr.strip() or done.stdout.strip()}")
+    pytest.fail(f"hdiutil {what}: {done.returncode}, {done.stderr.strip() or done.stdout.strip()}")
 
 
 @pytest.mark.mac
@@ -78,8 +78,8 @@ def test_from_a_real_installer_disk(tmp_path, places):
     subprocess.run(["xattr", "-w", "com.apple.quarantine", "0083;0;Safari;", str(here)], check=True)
     image = tmp_path / "Test.dmg"
     name = f"EclipseMoveTest{os.getpid()}"
-    subprocess.run(["hdiutil", "create", "-quiet", "-volname", name, "-srcfolder", str(here.parent), str(image)], check=True)
-    _attach(image)
+    _disk("create", "-ov", "-volname", name, "-srcfolder", here.parent, image)
+    _disk("attach", "-nobrowse", "-readonly", image)
     disk = move.Path("/Volumes") / name
     try:
         app = disk / "Eclipse.app"

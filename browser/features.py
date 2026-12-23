@@ -20,7 +20,7 @@ FEATURE_MODULES = [
     "self_update", "move_to_applications", "arc_import", "welcome", "addresses", "cards", "member_card", "notes", "highlights", "read_later", "listen", "other_tabs", "passkey_sync", "easel", "gestures", "page_drag", "now_playing", "media_control", "upnext",
     "integrations_ui", "github_status", "live_folder_dialog", "boosts", "claude_feature", "page_chat",
     "handoff", "sync", "scripting", "spotlight", "power_saver", "memory_saver", "privacy_report", "space_rules", "focus", "recipes",
-    "page_watch", "site_mute", "download_arc", "web_panel", "pdf_markup", "ext.ui", "top_bar", "space_name", "search_panel",
+    "page_watch", "site_mute", "download_arc", "web_panel", "pdf_markup", "ext.ui", "top_bar", "space_name", "search_panel", "moons", "since", "where",
     "advanced",
 ]
 CORE_ONLY = "ECLIPSE_CORE_ONLY"
@@ -148,6 +148,9 @@ class Feature:
     def tab_menu(self, menu, tab, kind):
         """A tab's right-click menu (kind: where the tab is: Favorites, pinned, Today), for adding to."""
 
+    def space_deleted(self, space):
+        """You deleted this Space."""
+
     def folder_deleted(self, folder):
         """A folder went (with its tabs)."""
 
@@ -174,6 +177,9 @@ class Feature:
 
     def download_started(self, item, download):
         """A download began (accepted, and in the Downloads list)."""
+
+    def downloads_listed(self):
+        """The Downloads list has one more, or one less."""
 
     def download_done(self, item, download):
         """A download finished."""
@@ -243,6 +249,10 @@ class Feature:
 
     def sidebar_cards(self) -> list:
         """Widgets for the bottom of the sidebar, above its buttons (Up Next, Now Playing)."""
+        return []
+
+    def start_page_parts(self, space) -> list:
+        """What to have on `space`'s start page, under the search box: (its name in start_view.PARTS, widget)."""
         return []
 
     def library_sections(self) -> list:

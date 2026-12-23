@@ -867,6 +867,9 @@ class SettingsWindow(FadesIn, QWidget):
         excluded_sites = QPushButton("Excluded Sites…")
         excluded_sites.clicked.connect(lambda: excluded_sites_form(self, self.browser))
         ir.addWidget(excluded_sites)
+        since_box = QCheckBox()  # (since.py)
+        since_box.setChecked(self.store.settings.get("new_since", True))
+        since_box.toggled.connect(lambda on: self._setting("new_since", on))
         cookie_box = QCheckBox()
         cookie_box.setChecked(blocker.reject_cookies)
         cookie_box.toggled.connect(blocker.set_reject_cookies)
@@ -947,6 +950,9 @@ class SettingsWindow(FadesIn, QWidget):
                         self._row("Search what you've read", "Keeps the text of pages you visit on this Mac so ⌘T "
                                                              "can find them by what they said. Never private "
                                                              "windows or sign-in pages.", index_row),
+                        self._row("Show what's new since your last visit", "Tints what was added to a page while you "
+                                  "were away. Keeps no text for it. Works while the setting above is on, and never on "
+                                  "excluded sites.", since_box),
                         self._row("Cookies and logins", "Each profile keeps its own. Clear them on the Profiles "
                                                         "page.", None)]),
         )

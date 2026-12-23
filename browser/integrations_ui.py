@@ -21,6 +21,7 @@ from .integrations import (GENERAL, ISSUE_TEXT, SETTING, STATE_DOTS, away_task_t
                            matching_projects, open_external, open_in_app, search_shortcut_presets, summarize)
 from .live_folders import token_account
 from .models import display_host
+from .page_menu import menu_item, rounded
 from .theme import FittedLabel, dot_icon, mono_font, stylesheet
 
 
@@ -460,11 +461,10 @@ class IntegrationsFeature(Feature):
         if actions:
             from .theme import PlainMenu
             send = PlainMenu("Send Page To", menu)
-            for label, _icon, run in actions:
-                send.addAction(label, run)
-            first = menu.actions()[0] if menu.actions() else None
-            menu.insertMenu(first, send) if first else menu.addMenu(send)
-            menu.insertSeparator(first) if first else None
+            rounded(send)
+            for label, icon, run in actions:
+                self.window._act(send, icon, label, run) if icon else send.addAction(label, run)
+            menu_item(menu.addMenu(send), "page", "ph.paper-plane-tilt")
 
     def tab_menu(self, menu, tab, kind):
         from PyQt6.QtGui import QDesktopServices

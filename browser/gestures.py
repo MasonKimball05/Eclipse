@@ -296,6 +296,7 @@ class _Gesture:
         self.released = False  # fingers already lifted while we were still asking the page
         self.velocity = _Velocity()
         self.slide = None
+        self.leaves = False  # back to the tab that opened this one, which closes (window_current_page.py)
 
 
 class SwipeNavigator(QObject):
@@ -422,7 +423,8 @@ class SwipeNavigator(QObject):
             elif abs(gesture.dx) > START_PX and abs(gesture.dx) > abs(gesture.dy) * 1.5:
                 gesture.back = gesture.dx > 0  # fingers to the right: back
                 history = view.history()
-                if not (history.canGoBack() if gesture.back else history.canGoForward()):
+                gesture.leaves = gesture.back and self._window(view).back_leaves(view)  # (to the tab that opened this one)
+                if not (history.canGoBack() or gesture.leaves if gesture.back else history.canGoForward()):
                     gesture.state = "page"
                     return
                 gesture.state = "probing"
@@ -432,6 +434,11 @@ class SwipeNavigator(QObject):
                 view.page().runJavaScript(source, WORLD, lambda answer, g=gesture, v=view: self._probed(v, g, answer))
         elif gesture.state == "mine":
             self._show(view, gesture)
+
+    def _window(self, view):
+        """The window whose tab `view` is: a private one, or the main one."""
+        window = view.window()
+        return window if hasattr(window, "back_leaves") else self.browser
 
     def _probed(self, view, gesture, answer):
         if gesture.state != "probing":
@@ -454,7 +461,7 @@ class SwipeNavigator(QObject):
 
     def _show(self, view, gesture):
         from .motion import reduced
-        if reduced():
+        if reduced() or gesture.leaves:  # (no page of this tab's to slide in: the arrow)
             self._arrow(view).show_progress(gesture.back, self._progress(gesture))
             return
         if gesture.slide is None:
@@ -498,6 +505,10 @@ class SwipeNavigator(QObject):
             return
         arrow = self._arrows.get(id(view))
         if gesture.state == "mine" and self._progress(gesture) >= 1.0:
+            if gesture.leaves:
+                self._arrows.pop(id(view), None)  # (it goes with the tab)
+                self._window(view).go_back()
+                return
             view.back() if gesture.back else view.forward()
         if arrow is not None and arrow.isVisible():
             self._slide_away(arrow)

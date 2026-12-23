@@ -1,12 +1,17 @@
 # Little windows (little.py): the header, where they open and go, and that what they share with the main window
 # (Find, Site Settings, downloads' messages) is about their own page, not the tab behind them.
 
+import os
+import time
+
 import pytest
-from PyQt6.QtCore import QRect
+from PyQt6.QtCore import QRect, Qt, QUrl
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QMenu
 
 from browser import little_sites, macos
 from browser.little import PLACE_SETTING, REUSE_SETTING, LittleWindow
+from browser.little_address import URL
 from browser.models import TODAY
 from live_helpers import open_page, pause, run_js, wait_until
 
@@ -19,7 +24,8 @@ def little(window, site):
     forget()
     behind = open_page(window, f"{site}/links.html")
     made = window.new_little_window(f"{site}/index.html")
-    assert wait_until(lambda: made.view.title() == "Test Page" and made._placed is not None, 5)
+    assert wait_until(lambda: made.view.title() == "Test Page" and made._placed is not None
+                      and not made.view.page().isLoading(), 5)  # (its title comes before its words)
     yield made
     if made in window._extra_windows:
         made._placed = None  # (nothing kept for the next test)
@@ -218,7 +224,7 @@ def test_the_pin_keeps_it_on_top(window, little, monkeypatch):
 @pytest.mark.skipif(not macos._cocoa(), reason="macOS's window levels")
 def test_the_windows_level(window):
     unseen = LittleWindow(window)  # (never shown)
-    assert macos.keep_on_top(unseen, True) and macos.window_level(unseen) == 3
+    assert macos.keep_on_top(unseen, True) and macos.window_level(unseen) == 8  # (3, Qt drops as you switch apps)
     assert macos.keep_on_top(unseen, False) and macos.window_level(unseen) == 0
     unseen.close()
 
@@ -345,7 +351,8 @@ def test_closing_it_stops_the_reading(window, site, little):
     assert not listener.active
 
 
-def test_asking_is_about_its_own_page(window, site, little, monkeypatch):
+def fake_claude(window, monkeypatch, says="It says hello"):
+    """Claude, answering `says` (or failing, if it's None): (what it was asked, its answers)."""
     from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
     class Answer(QObject):
@@ -360,10 +367,15 @@ def test_asking_is_about_its_own_page(window, site, little, monkeypatch):
         def ask(self, prompt):
             asked.append(prompt)
             answers.append(Answer())
-            QTimer.singleShot(20, lambda a=answers[-1]: a.partial.emit("It says hello"))
+            QTimer.singleShot(20, lambda a=answers[-1]: a.partial.emit(says) if says else a.failed.emit("no luck"))
             return answers[-1]
     claude = window.feature("claude")
     monkeypatch.setattr(claude, "assistant", lambda other=False: None if other else FakeAI())
+    return asked, answers
+
+
+def test_asking_is_about_its_own_page(window, site, little, monkeypatch):
+    asked, answers = fake_claude(window, monkeypatch)
     menu = little.fill_more_menu(QMenu())
     assert "Ask About This Page…" in [a.text() for a in menu.actions()]
     little.menu_action("Ask About This Page")
@@ -382,3 +394,103 @@ def test_asking_is_about_its_own_page(window, site, little, monkeypatch):
     assert wait_until(lambda: len(answers) == 2 and bar.request is not None, 5)
     shut(window, little)
     assert answers[1].cancelled
+
+
+def ask(bar, question):
+    bar.input.setText(question)
+    bar.input.returnPressed.emit()
+
+
+def test_a_follow_up_goes_on_from_the_last_answer(window, site, little, monkeypatch):
+    asked, answers = fake_claude(window, monkeypatch)
+    little.ask()
+    bar = little.find_bar
+    assert bar.input.placeholderText() == bar.ASK_HINT
+    ask(bar, "the gist")
+    assert wait_until(lambda: "It says hello" in bar.answer.toPlainText(), 5)
+    assert bar.input.text() == "" and bar.input.placeholderText() == bar.MORE_HINT
+    ask(bar, "say more")
+    assert wait_until(lambda: len(asked) == 2 and bar.turns[-1][1], 5)
+    assert "Question: the gist\nAnswer: It says hello" in asked[1] and asked[1].endswith("Question: say more")
+    shown = bar.answer.toPlainText()
+    assert shown.index("the gist") < shown.index("say more") and shown.count("It says hello") == 2
+    assert bar.answer.horizontalScrollBar().maximum() == 0
+    answers[0].partial.emit("too late")  # (one that was stopped has no more to say)
+    assert "too late" not in bar.answer.toPlainText()
+    if shots := os.environ.get("NATIVE_SHOTS"):
+        pause(0.5)
+        little.grab().save(f"{shots}/little_ask.png")
+    bar.close_bar()
+    assert wait_until(lambda: not bar.isVisible(), 2)
+    little.ask()  # (back to it)
+    assert not bar.answer.isHidden() and "say more" in bar.answer.toPlainText()
+    little.view.load(QUrl(f"{site}/article.html"))  # another page: a new conversation
+    assert wait_until(lambda: not bar.turns, 5)
+    assert bar.answer.isHidden() and bar.input.placeholderText() == bar.ASK_HINT
+
+
+def test_a_question_that_failed_isnt_part_of_it(window, site, little, monkeypatch):
+    asked, answers = fake_claude(window, monkeypatch, says=None)
+    little.ask()
+    bar = little.find_bar
+    ask(bar, "the gist")
+    assert wait_until(lambda: "no luck" in bar.answer.toPlainText(), 5)
+    ask(bar, "say more")
+    assert wait_until(lambda: len(asked) == 2, 5)
+    assert "no luck" not in asked[1] and "the gist" not in asked[1] and "the gist" not in bar.answer.toPlainText()
+
+
+@pytest.fixture
+def been(window, little):
+    """A few pages in the history."""
+    kept = window.store.history
+    now = time.time()
+    window.store.history = [
+        {"url": f"https://{url}", "title": title, "ts": now - n, "visits": 9 - n} for n, (url, title) in enumerate([
+            ("github.com/", "GitHub"), ("github.com/pyqt/docs", "PyQt Docs"), ("www.example.com/", "Example")])]
+    yield little
+    window.store.history = kept
+
+
+def test_the_address_suggests_as_you_type(window, been, monkeypatch):
+    little, went = been, []
+    monkeypatch.setattr(little.view, "load", lambda url: went.append(url.toString()))
+    edit, found = little.url_edit, little.suggestions
+    rows = lambda: [found.item(n).data(URL) for n in range(found.count())]
+    little.edit_url()
+    QTest.keyClicks(edit, "gi")
+    assert edit.text() == "github.com" and edit.selectedText() == "thub.com"  # (the rest filled in, to type over)
+    assert not found.isHidden() and rows() == ["https://github.com/", "https://github.com/pyqt/docs"]
+    assert little.rect().contains(found.geometry())
+    if shots := os.environ.get("NATIVE_SHOTS"):
+        found.setCurrentRow(1)
+        little.grab().save(f"{shots}/little_suggest.png")
+        found.setCurrentRow(-1)
+    QTest.keyClick(edit, Qt.Key.Key_Backspace)
+    assert edit.text() == "gi" and not found.isHidden()  # (taken out, it isn't put back)
+    QTest.keyClick(edit, Qt.Key.Key_Down)
+    QTest.keyClick(edit, Qt.Key.Key_Down)
+    QTest.keyClick(edit, Qt.Key.Key_Return)
+    assert went == ["https://github.com/pyqt/docs"] and found.isHidden() and edit.isHidden()
+    little.edit_url()
+    QTest.keyClicks(edit, "exa")
+    QTest.keyClick(edit, Qt.Key.Key_Return)
+    assert went[-1] == "https://www.example.com/"  # (what was filled in, at the address you use)
+    little.edit_url()
+    QTest.keyClicks(edit, "docs")
+    assert rows() == ["https://github.com/pyqt/docs"] and edit.text() == "docs"
+    QTest.keyClick(edit, Qt.Key.Key_Escape)
+    assert found.isHidden() and not edit.isHidden()
+    QTest.keyClick(edit, Qt.Key.Key_Escape)
+    assert edit.isHidden()
+    little.edit_url()
+    QTest.keyClicks(edit, "docs")
+    QTest.mouseClick(found.viewport(), Qt.MouseButton.LeftButton, pos=found.visualItemRect(found.item(0)).center())
+    assert went[-1] == "https://github.com/pyqt/docs" and found.isHidden()
+
+
+def test_a_private_one_suggests_nothing(window, been, monkeypatch):
+    monkeypatch.setattr(been, "_private", lambda: True)
+    been.edit_url()
+    QTest.keyClicks(been.url_edit, "gi")
+    assert been.url_edit.text() == "gi" and been.suggestions.isHidden()

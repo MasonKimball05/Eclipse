@@ -288,19 +288,39 @@ def test_the_top_bar_shows_where_the_sidebar_ends(window, site):
         window.toggle_sidebar()
         assert wait_until(lambda: window.sidebar.isHidden(), 2)
         pause(0.5)
-        hidden, back = feature.panel().left(), left(bar.back_btn)
-        assert abs(hidden - docked) <= 10
+        # Hidden, there's no part of it for the sidebar: all of it's the page's, and the Space's name goes
+        name = window.feature("space_name").in_bar
+        closed = lambda: (feature.panel().left() == left(window.content) < 20 and name.isHidden()
+                          and left(bar.back_btn) - (left(bar.toggle_btn) + bar.toggle_btn.width()) <= 8)
+        assert wait_until(closed, 2)
+        for part in (0.9, 0.6, 0.3, 0.1, 0.0):  # (its buttons go with the edge, all the way: they were left behind)
+            feature._sliding = part
+            feature.place_panel()
+            after = left(bar.toggle_btn) + bar.toggle_btn.width() + 4
+            assert abs(left(bar.back_btn) - max(feature.panel().left() + 6, after)) <= 1, part
+        feature._sliding = None
         window.floating_sidebar.keep(True)  # (out over the page: its edge and the bar's are one line)
         assert wait_until(lambda: window.floating_sidebar.at_rest, 2)
-        assert window.sidebar.geometry().right() + 1 == feature.panel().left() == hidden
-        assert left(bar.back_btn) == back  # (nothing in the bar moves as it comes and goes)
+        assert window.sidebar.geometry().right() + 1 == feature.panel().left() and abs(feature.panel().left() - docked) <= 10
+        assert not name.isHidden() and wait_until(lambda: abs(left(bar.back_btn) - (feature.panel().left() + 6)) <= 1, 2)
         window.floating_sidebar.keep(False)
+        window.floating_sidebar.slide_away()
+        assert wait_until(lambda: not window.floating_sidebar.active, 2) and wait_until(closed, 2)
+        window.feature("space_name").update()
+        root.grab()
+        assert closed()  # (at once: the name's place was left, for a moment)
         window.toggle_sidebar()
-        assert wait_until(lambda: not window.sidebar.isHidden(), 2)
+        assert wait_until(lambda: not window.sidebar.isHidden() and feature.panel().left() == left(window.content) == docked
+                          and not name.isHidden(), 2)
         window.set_sidebar_side("right")
         assert wait_until(lambda: feature.panel().right() + 1 == left(window.content) + window.content.width(), 2)
         pill = window.sidebar.url_pill
         assert wait_until(lambda: left(pill) + pill.width() <= feature.panel().right() + 1, 2)
+        window.toggle_sidebar()
+        assert wait_until(lambda: window.sidebar.isHidden() and root.width() - feature.panel().right() < 20, 2)
+        assert not name.isHidden()  # (it isn't on the sidebar's side)
+        window.toggle_sidebar()
+        assert wait_until(lambda: feature.panel().right() + 1 == left(window.content) + window.content.width(), 2)
     finally:
         window.set_sidebar_side("left")
         window.reset_sidebar_width()

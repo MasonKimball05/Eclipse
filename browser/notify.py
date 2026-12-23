@@ -8,8 +8,9 @@
 
 import re
 
-from PyQt6.QtCore import QObject, Qt, QTimer
-from PyQt6.QtGui import QPixmap
+from PyQt6 import sip
+from PyQt6.QtCore import QObject, QPoint, Qt, QTimer, QUrl
+from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout
 
 import qtawesome as qta
@@ -50,9 +51,9 @@ class Banner(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(12, 10, 6, 10)
         row.setSpacing(10)
-        icon = QLabel()
+        icon = self.icon = QLabel()
         image = notification.icon()
-        theme = center.browser.theme
+        theme = getattr(parent.window(), "notice_theme", None) or center.browser.theme  # (a private window's own)
         origin = notification.origin().toString()
         pixmap = QPixmap.fromImage(image) if not image.isNull() else letter_icon(display_host(origin), theme.accent).pixmap(32, 32)
         icon.setPixmap(pixmap.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
@@ -62,7 +63,7 @@ class Banner(QFrame):
         title = QLabel(notification.title() or display_host(origin))
         title.setObjectName("BannerTitle")
         title.setTextFormat(Qt.TextFormat.PlainText)  # sites write these: never rich text
-        body = QLabel(notification.message())
+        body = self.body = QLabel(notification.message())
         body.setObjectName("BannerBody")
         body.setTextFormat(Qt.TextFormat.PlainText)
         body.setWordWrap(True)
@@ -92,6 +93,38 @@ class Banner(QFrame):
             self.center.clicked(self)
 
 
+class TabBanner(Banner):
+    """A link opened in a new tab behind the page you're on: click it to go there. Its name and icon come as the page
+    loads."""
+
+    class About:
+        """What Banner asks of a site's notification, about the tab."""
+
+        def __init__(self, tab):
+            self.tab = tab
+
+        icon = staticmethod(QImage)
+        origin = lambda self: QUrl(self.tab.url)
+        title = staticmethod(lambda: "Opened in a New Tab")
+        message = lambda self: self.tab.title or display_host(self.tab.url)
+        click = close = staticmethod(lambda: None)
+
+    def __init__(self, center, tab, parent, go=None):
+        super().__init__(center, self.About(tab), tab, parent)
+        self.go = go  # (to one that's in no Space: a private window's)
+        self.setAccessibleName("Opened in a New Tab: go to it")
+        tab.changed.connect(self._told_more)
+        self._told_more()
+
+    def _told_more(self):
+        said = self.fontMetrics().elidedText(self.notification.message(), Qt.TextElideMode.ElideRight, 480)  # (two lines)
+        if said != self.body.text():
+            self.body.setText(said)
+            self.center.relayout()
+        if (icon := self.tab.icon) is not None and not icon.isNull():
+            self.icon.setPixmap(icon.pixmap(28, 28))
+
+
 LIVE_KEPT = 20  # (notifications held while they might still be clicked)
 
 
@@ -105,6 +138,7 @@ class NotificationCenter(QObject):
         # Counted again as tabs come and go: only on a title's change, an unpinned, closed or deleted tab's count
         # stayed on the Dock till another's title changed
         browser.store.structure_changed.connect(self.update_dock)
+        browser.store.structure_changed.connect(self._drop_closed)
 
     @property
     def do_not_disturb(self) -> bool:
@@ -127,10 +161,38 @@ class NotificationCenter(QObject):
         if not self.browser.isActiveWindow():
             QApplication.alert(self.browser, 0)  # bounce the Dock icon until you look
         banner = Banner(self, notification, tab, self.browser.content)
+        self._add(banner)
+
+    def _add(self, banner):
         self._banners.insert(0, banner)
         for old in self._banners[MAX_BANNERS:]:
             self.dismiss(old)
         self._place()
+
+    def tab_opened(self, tab, view=None, over=None, go=None):
+        """A link in `view` opened in `tab`, behind: said where you clicked it (Do Not Disturb or not: you just did it).
+        One at a time: the last."""
+        for old in [b for b in self._banners if isinstance(b, TabBanner)]:
+            self.dismiss(old)
+        browser = self.browser
+        window = view.window() if view is not None else browser
+        if over is not None:
+            pass
+        elif window is not browser.window():
+            over = getattr(window, "card", None)  # (a Little window's page)
+        elif browser.peek.isVisible():
+            over = browser.centralWidget()  # (Peek covers the page's part, with what's in it)
+        self._add(TabBanner(self, tab, over or browser.content, go))
+
+    def tab_seen(self, tab):
+        """You've gone to it some other way."""
+        for banner in [b for b in self._banners if isinstance(b, TabBanner) and not sip.isdeleted(b) and b.tab is tab]:
+            self.dismiss(banner)
+
+    def _drop_closed(self):
+        for banner in [b for b in self._banners if isinstance(b, TabBanner) and b.go is None
+                       and self.browser.store.locate(b.tab) is None]:
+            self.dismiss(banner)
 
     def _closed(self):
         notification = self.sender()
@@ -154,20 +216,31 @@ class NotificationCenter(QObject):
 
     def _place(self):
         content = self.browser.content
-        y = 12
+        self._banners = [b for b in self._banners if not sip.isdeleted(b)]  # (a Little window went, and its with it)
+        down = {}  # {what they're over: how far down the next goes}
         for banner in self._banners:
+            over = banner.parentWidget()
+            within = content.geometry() if over is content else over.rect()
+            corner = QPoint(within.width() - 12, 0)
+            if over is self.browser.centralWidget():
+                corner = content.mapTo(over, QPoint(content.width() - 12, 0))
+            y = down.get(over, 12)
             banner.adjustSize()
-            banner.move(content.width() - banner.width() - 12, y)
+            banner.move(corner.x() - banner.width(), corner.y() + y)
             if not banner.isVisible():
                 motion.fade(banner, True, motion.NORMAL)  # new ones fade in; the rest just move down
             banner.raise_()
-            y += banner.height() + 8
+            down[over] = y + banner.height() + 8
 
     def relayout(self):
         if self._banners:
             self._place()
 
     def clicked(self, banner):
+        if (go := getattr(banner, "go", None)) is not None:
+            self.dismiss(banner)
+            go()
+            return
         tab = banner.tab if banner.tab is not None and self.browser.store.locate(banner.tab) else None
         banner.notification.click()
         if tab is not None:
@@ -179,6 +252,8 @@ class NotificationCenter(QObject):
         if banner not in self._banners:
             return
         self._banners.remove(banner)
+        if sip.isdeleted(banner):
+            return
         self._live = [n for n in self._live if n is not banner.notification]
         if close_it:
             banner.notification.close()

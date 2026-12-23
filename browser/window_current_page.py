@@ -10,7 +10,7 @@ from PyQt6.QtWebEngineWidgets import QWebEngineView
 
 from . import clean_links
 from .devmode import is_dev_url
-from .models import display_host
+from .models import TODAY, display_host
 from .zoom import remember_zoom, step_zoom, zoom_for, zoom_key
 
 HISTORY_MENU = 15  # (pages in the back and forward buttons' menus)
@@ -27,8 +27,24 @@ class CurrentPage:
             self.current_tab.view.setFocus()
 
     def go_back(self):
-        if view := self._current_view():
+        view = self._current_view()
+        if view is None:
+            return
+        if self.back_leaves(view):
+            here, before = self.current_tab, self.current_tab.opened_from
+            self.activate_tab(before)
+            self.close_tab(here)
+        else:
             view.back()
+
+    def back_leaves(self, view) -> bool:
+        """Whether Back, from the page in `view`, has nowhere left in its tab but the one whose menu opened it (Open Link in
+        New Tab): it goes there, and this tab closes. Not once you've pinned it: it's one you're keeping."""
+        tab = self.current_tab
+        if tab is None or tab.view is not view or tab.opened_from is None or view.history().canGoBack():
+            return False
+        here, before = self.store.locate(tab), self.store.locate(tab.opened_from)
+        return bool(here and before and here[0] == TODAY)
 
     def go_forward(self):
         if view := self._current_view():
@@ -48,7 +64,10 @@ class CurrentPage:
             action = menu.addAction(title if len(title) <= 60 else title[:59] + "…")
             action.setToolTip(url)
             action.triggered.connect(lambda _=False, it=item: history.goToItem(it))
-        if not items:
+        if not forward and not items and view is not None and self.back_leaves(view):
+            label = self.current_tab.opened_from.label
+            menu.addAction("Close and Go Back to " + (label if len(label) <= 40 else label[:39] + "…"), self.go_back)
+        elif not items:
             menu.addAction("Nothing further " + ("forward" if forward else "back")).setEnabled(False)
 
     def reload(self):

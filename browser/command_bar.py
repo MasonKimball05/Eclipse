@@ -15,7 +15,7 @@ from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPaint
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                              QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from . import macos, motion
+from . import icons, macos, motion
 from .answers import answer
 
 COPIED_FRESH_SECONDS = 5 * 60
@@ -577,6 +577,19 @@ class CommandBar(QWidget):
         self._from_history = [(e["url"], e.get("title", ""), score) for score, e in scored]
         self._haystacks = [haystack(e["title"], e["url"]) for e in self._ranked]
 
+    def suggest(self, typed: str, most: int) -> tuple[tuple[str, str, str] | None, list[dict]]:
+        """For another address field (a Little window's): what `typed` completes to (inline_completion), and the pages
+        of your history it could mean, most used first."""
+        self._rank_history()
+        words = typed.lower().split()
+        found = []
+        for entry, within in zip(self._ranked, self._haystacks):
+            if len(found) >= most or not words:
+                break
+            if matches_query(words, within):
+                found.append(entry)
+        return inline_completion(typed, self._from_history), found
+
     def close_bar(self):
         self._cancel_answer()
         self.hide()
@@ -853,7 +866,7 @@ class CommandBar(QWidget):
     # --- Building results ---------------------------------------------------------------
 
     def _icon(self, name):
-        return qta.icon(name, color=self.browser.theme.panel_text)
+        return icons.icon(name, self.browser.theme.panel_text)
 
     def _open(self, url):
         if self.mode == "split":

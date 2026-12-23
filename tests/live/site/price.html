@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>A Lamp</title>
+<style>body { margin: 0; font: 16px system-ui } main { padding: 700px 40px } #buy { width: 300px; padding: 20px; background: #fff }
+#price { font-size: 32px }</style>
+<main><div id="buy"><div id="price"></div><div>4.5 out of 5 · 1,234 ratings</div><div>Shipping $5</div><b id="stock"></b></div></main>
+<script>
+document.querySelector('#price').textContent = localStorage.price || '$250';
+document.querySelector('#stock').textContent = localStorage.stock || 'Sold Out';
+if (localStorage.gone) document.querySelector('#buy').remove();
+</script>

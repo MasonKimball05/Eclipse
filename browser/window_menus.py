@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication, QMenu
 from . import brand, macos, prompt_keys, shortcuts, storage
 from .mini_player import SKIP
 from .models import TODAY, Tab
+from .page_menu import rounded
 from .settings import ARCHIVE_CHOICES
 from .theme import PlainMenu, dot_icon
 
@@ -20,17 +21,16 @@ class Menus:
     def _menu(self, parent=None) -> QMenu:
         """A right-click menu in the app's own style: rounded, themed, with icons."""
         menu = PlainMenu(parent or self)
-        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint)
-        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # lets the corners be round
+        rounded(menu)
         return menu
 
     def _act(self, menu, icon, text, slot):
-        return menu.addAction(qta.icon(icon, color=self.theme.panel_text, color_active=QColor("white")), text, slot)
+        return menu.addAction(qta.icon(icon, color=self.theme.panel_text, color_active=self.theme.on_accent), text, slot)
 
     def _submenu(self, menu, icon, text) -> QMenu:
         sub = self._menu(menu)
         sub.setTitle(text)
-        sub.setIcon(qta.icon(icon, color=self.theme.panel_text, color_active=QColor("white")))
+        sub.setIcon(qta.icon(icon, color=self.theme.panel_text, color_active=self.theme.on_accent))
         menu.addMenu(sub)
         return sub
 

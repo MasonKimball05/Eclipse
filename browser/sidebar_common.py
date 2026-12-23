@@ -8,7 +8,7 @@ from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, QUrl, Q
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QLabel, QSizePolicy, QToolButton
 
-from .icons import symbol
+from .icons import icon, symbol
 from .models import display_host
 from .storage import remembered
 from .theme import legible, letter_icon
@@ -315,7 +315,7 @@ class IconButton(HoverFade, QToolButton):
             if self.icon_name == SIDEBAR_ICON:
                 self.setIcon(sidebar_toggle_icon(color, self.iconSize().width()))
                 return
-            self.setIcon(qta.icon(self.icon_name, color=color, color_disabled=_with_alpha(color, 0.3)))
+            self.setIcon(icon(self.icon_name, color, color_disabled=_with_alpha(color, 0.3)))
 
 
 def _with_alpha(color, alpha):

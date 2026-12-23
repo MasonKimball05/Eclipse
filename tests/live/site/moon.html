@@ -1,0 +1,14 @@
+<!doctype html><title>The Match</title>
+<style>body { margin: 0; background: #0f3d2e; color: #fff; font: 16px system-ui } header { position: fixed; top: 0; left: 0;
+right: 0; height: 60px; background: #a00; visibility: visible; z-index: 9 } main { padding: 900px 40px 1400px }
+.board { width: 300px; background: #fff; color: #111; padding: 20px; border-radius: 10px } .score { font-size: 40px }</style>
+<header id="top">A header that stays</header>
+<main><p>Before it</p><div class="board"><span>Reds v Blues</span><div class="score">0</div><button>Clap</button>
+<a href="article.html">Report</a></div><p>After it</p></main>
+<script>
+const score = document.querySelector('.score'), board = document.querySelector('.board');
+let n = 0; window.goal = () => { score.textContent = ++n; };
+document.querySelector('button').onclick = () => { board.dataset.claps = (+board.dataset.claps || 0) + 1; };
+window.taller = () => board.insertAdjacentHTML('beforeend', '<div style="height:100px">Half time</div>');
+if (location.hash === '#gone') board.remove();
+</script>

@@ -24,6 +24,7 @@ class Page:
     def __init__(self, clock):
         self.clock, self.since, self.does = clock, clock.now, True
         self.paused, self.position, self.rate, self.stalled = False, 10.0, 1, False
+        self.says = {}
 
     def pass_time(self):
         if not self.paused and not self.stalled:
@@ -34,7 +35,7 @@ class Page:
         self.pass_time()
         if script == media_control.INFO:
             return done({"title": "Song", "artist": "", "album": "", "artwork": "", "paused": self.paused, "duration": 3600.0,
-                         "position": self.position, "rate": self.rate, "next": False, "previous": False})
+                         "position": self.position, "rate": self.rate, "next": False, "previous": False, **self.says})
         if self.does:
             self.paused = not self.paused
         done(None)
@@ -56,6 +57,7 @@ def playing(monkeypatch):
     window.permissions = SimpleNamespace(is_capturing=lambda view: False)
     window.tab_audio = lambda t: (not page.paused, False)
     window.isHidden = lambda: False
+    window.mini_player = SimpleNamespace(tab=None, _on_screen=lambda t: True)
     feature = MediaControl(window)
     feature.audible_changed(tab)
     feature.playing()
@@ -114,3 +116,46 @@ def test_moving_along_while_paused_is_told_when_asked(playing):
     page.position = 500.0
     feature.playing()
     assert len(announced) == 1 and feature.position(feature.playing()[0][1]) == 500 and len(announced) == 1
+
+
+def test_an_ad_is_never_what_plays(playing):
+    feature, tab, page, announced, wait = playing
+    page.pass_time()
+    before = page.position
+    page.says = {"ad": True, "title": "Buy this", "artist": "A Shop", "duration": 37.0, "position": 21.0}
+    wait(4)
+    told = feature.playing()[0][1]
+    assert (told["title"], told["url"], told["duration"]) == ("Song", tab.url, 3600.0)
+    assert feature.position(told) == pytest.approx(before, abs=2.1) and not announced  # (held, not counted on)
+    assert feature._poll.interval() == media_control.AD_POLL_MS
+    page.says = {}
+    wait(2)
+    assert len(announced) == 1 and "ad" not in feature.playing()[0][1]
+    assert feature._poll.interval() == media_control.POLL_MS
+    # The first thing a tab plays: left out till there's a video
+    feature.forget(tab)
+    page.says = {"ad": True, "title": "Buy this"}
+    feature.audible_changed(tab)
+    wait(2)
+    assert not feature.playing()
+    page.says = {}
+    wait(2)
+    assert feature.playing()[0][1]["title"] == "Song"
+
+
+def test_what_a_video_can_do_is_said(playing):
+    feature, tab, page, _announced, wait = playing
+    record = lambda: {name: ScriptingFeature.media_record(feature, tab, feature.playing()[0][1])[code]
+                      for name, code in MEDIA_RECORD.items()}
+    assert record()["can do"] == "toggle seek"
+    assert (record()["captions"], record()["liked"], record()["chapters"], record()["mini player"]) == ("", "", "", "")
+    page.says = {"fast": True, "captions": False, "liked": True, "chapters": [[0, "Intro"], [95.5, "Planting\t out\n"]],
+                 "pictures": True}
+    wait(2)
+    assert record()["can do"] == "toggle seek speed captions like chapters"  # (on screen: no mini)
+    assert (record()["captions"], record()["liked"]) == ("off", "on")
+    assert record()["chapters"] == "0\tIntro\n95.5\tPlanting out"
+    feature.window.mini_player._on_screen = lambda t: False
+    assert record()["can do"].endswith(" mini") and record()["mini player"] == "off"
+    feature.window.mini_player.tab = tab
+    assert record()["mini player"] == "on"

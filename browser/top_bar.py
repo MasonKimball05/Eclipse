@@ -17,7 +17,7 @@ from PyQt6.QtGui import QColor, QPainterPath
 from PyQt6.QtWidgets import (QHBoxLayout, QPushButton, QSizePolicy, QSpacerItem, QToolButton, QVBoxLayout,
                              QWidget)
 
-from . import macos
+from . import macos, motion
 from .address_pill import PLAIN_SETTING
 from .features import Feature
 from .floating_sidebar import MARGIN as FLOATING_MARGIN
@@ -93,14 +93,19 @@ class TopBar(QWidget):
             QTimer.singleShot(0, self.window_.feature("top_bar").place_panel)
         return super().event(event)
 
-    def names_end(self) -> int:
-        """Where the sidebar's part of it ends at the least: after its button and the Space's name."""
+    def names_end(self, named=True) -> int:
+        """Where the sidebar's part of it ends at the least: after its button and (`named`) the Space's name."""
         x = self.row.contentsMargins().left() + self.lights.sizeHint().width()
-        for i in range(self.row.indexOf(self.back_btn)):
-            widget = self.row.itemAt(i).widget()
-            if widget is not None and not widget.isHidden():
+        name = self.name()
+        for widget in (self.toggle_btn, name if named else None):
+            if widget is not None:
                 x += widget.width() + self.row.spacing()
         return x
+
+    def name(self):
+        """The Space's name in it (hidden or not), or None if it doesn't go here."""
+        names = self.window_.feature("space_name")
+        return names.in_bar if names is not None and names.in_bar is not None and names.there else None
 
     def align(self):
         """Its buttons on the traffic lights' line, just after them (as the sidebar's row is)."""
@@ -165,11 +170,36 @@ class TopBarFeature(Feature):
         self.bar = None
         self.on = False
         self._watch = _Moved(self)
+        self._sliding = None  # (as reach() has it, while the docked sidebar slides)
+        self._whole = (FLOATING_MARGIN, FLOATING_MARGIN)
 
     # --- Where the sidebar ends (as Dia shows it) -----------------------------------------------------------
     # The page's part of the bar, over the page, is a shade of its own from where the sidebar ends, joined to the page
     # under it. It's painted on the window's background (theme.ThemedBackground, and the page's rounded corners over
-    # it). With the sidebar hidden it stays where the sidebar would end, so nothing moves as that slides in and out.
+    # it). With the sidebar hidden there's no part of it to show: the bar's all the page's, and the Space's name goes
+    # too. As the sidebar slides in or out (docked, or over the page) its part of the bar goes with its edge.
+
+    def slid(self, at):
+        """The docked sidebar's this far in (0 to 1) as it slides; None, it's done."""
+        self._sliding = at
+        self.place_panel()
+
+    def slide_away(self):
+        """The docked sidebar's been hidden, and is sliding out (window_layout.toggle_sidebar)."""
+        if self.bar is not None and not self.bar.isHidden():
+            self.slid(1.0)
+            motion.animate(self.bar, 1.0, 0.0, self.slid, motion.NORMAL, lambda: self.slid(None))
+
+    def reach(self) -> float:
+        """How much of the sidebar's part of the bar there is: 0, it's hidden, to 1."""
+        out, sidebar = self.window.floating_sidebar, self.window.sidebar
+        if out.active:
+            card, wide = out.card(), self.window.centralWidget().width()
+            shown = wide - card.left() if self.window.sidebar_on_right else card.right() + 1
+            return min(max(shown / (card.width() + FLOATING_MARGIN), 0.0), 1.0)
+        if self._sliding is not None:
+            return self._sliding
+        return 0.0 if sidebar.isHidden() else 1.0
 
     def panel(self) -> QRect | None:
         """The page's part, in the window; None with the bar off."""
@@ -179,15 +209,20 @@ class TopBarFeature(Feature):
         root, wrap, sidebar = window.centralWidget(), window.content_wrap, window.sidebar
         margins, corner = window.content_layout.contentsMargins(), wrap.mapTo(window.centralWidget(), QPoint(0, 0))
         left, right = corner.x() + margins.left(), corner.x() + wrap.width() - margins.right()
+        reach = self.reach()
         if sidebar.isHidden() or window.floating_sidebar.active:
+            self._whole = (left, root.width() - right)  # (its ends with no sidebar, in from the window's)
             width = COMPACT_WIDTH if sidebar.compact else window.store.settings.get("sidebar_width", SIDEBAR_WIDTH)
             width += FLOATING_MARGIN  # (its edge where the sidebar has its own, out over the page)
             if window.sidebar_on_right:
                 right = root.width() - width
             else:
                 left = width
-        if not window.sidebar_on_right:
+        if window.sidebar_on_right:
+            right += round((root.width() - self._whole[1] - right) * (1 - reach))
+        else:
             left = max(left, bar.names_end() - PANEL_PAD)
+            left += round((self._whole[0] - left) * (1 - reach))
         return QRect(left, PANEL_TOP, max(right - left, 0), corner.y() + margins.top() + PANEL_RADIUS - PANEL_TOP)
 
     def place_panel(self):
@@ -197,13 +232,18 @@ class TopBarFeature(Feature):
             return
         panel = self.panel()
         if panel is not None:
-            gap = 0 if window.sidebar_on_right else max(panel.left() + PANEL_PAD - bar.names_end(), 0)
+            named = window.sidebar_on_right or panel.left() + PANEL_PAD >= bar.names_end()
+            if (names := window.feature("space_name")) is not None:
+                names.make_room(named)
+            gap = 0 if window.sidebar_on_right else max(panel.left() + PANEL_PAD - bar.names_end(named), 0)
             if gap != bar.before.sizeHint().width():
                 bar.before.changeSize(gap, 0, QSizePolicy.Policy.Fixed)
                 bar.row.invalidate()
+                bar.row.activate()  # (now: left for later, the buttons stayed where the sidebar had been)
             margins, end = bar.row.contentsMargins(), max(window.centralWidget().width() - panel.right() - 1, 0)
             if margins.right() != end + PANEL_PAD:
                 bar.row.setContentsMargins(margins.left(), margins.top(), end + PANEL_PAD, margins.bottom())
+                bar.row.activate()
         if (panel, window.content.blank) != self._panel:
             self._panel = (panel, window.content.blank)
             root = window.centralWidget()

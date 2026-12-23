@@ -16,6 +16,7 @@ from .browse import BrowseForMe, PageReader, answer_path, js_set, new_run_id, re
 from .features import Feature
 from .models import TODAY, Folder, Tab, display_host, walk_tabs
 from .page_index import ask_prompt, cite, question_words
+from .page_menu import menu_item
 from .shortcuts import for_here
 from .tidy import MIN_TABS as TIDY_MIN_TABS, build_prompt as build_tidy_prompt, parse_groups as parse_tidy_groups
 from .tidy_downloads import tidy as tidy_download
@@ -107,8 +108,9 @@ class ClaudeFeature(Feature):
 
     # --- Ask on Page, and selected text ---------------------------------------------------------------------
 
-    def ask_page(self, question, on_request, tab=None):
-        """Arc's "Ask on Page": read the current page's text (or `tab`'s: a Little window's page), then ask about it."""
+    def ask_page(self, question, on_request, tab=None, turns=None):
+        """Arc's "Ask on Page": read the current page's text (or `tab`'s: a Little window's page), then ask about it.
+        `turns`: the conversation so far ([question, answer] each), for a follow-up."""
         window = self.window
         if tab is None:
             tab = window.current_tab
@@ -121,12 +123,22 @@ class ClaudeFeature(Feature):
         def got_text(text):
             if tab.view is None:
                 return  # (the tab closed while its text was being read)
+            if turns:
+                from .page_chat import prompt_for
+                on_request(ai.ask(prompt_for(tab.label, tab.url, text, turns, question)))
+                return
             on_request(ai.ask(
                 page_block(tab.label, tab.url, text) +
                 "\n\nUsing the page above, answer the question below in at most 150 words, using Markdown "
                 "where it helps. If the page doesn't cover it, say so briefly, then answer from general "
                 "knowledge if you can.\n\nQuestion: " + question))
         tab.view.page().toPlainText(got_text)
+
+    @staticmethod
+    def conversation(turns) -> str:
+        """Questions and answers so far, as Markdown."""
+        from .page_chat import transcript
+        return transcript(turns)
 
     def selection_menu(self, menu, view, selected):
         """Right-clicking selected text: ask about it, translate it (at the top of the menu)."""
@@ -142,11 +154,11 @@ class ClaudeFeature(Feature):
         added = []
         for ai in (self.assistant(), self.assistant(other=True)):
             if ai is not None:
-                action = QAction(f"Ask {self.assistant_name(ai)} About “{short}”", menu)
+                action = menu_item(QAction(f"Ask {self.assistant_name(ai)} About “{short}”", menu), "selection", "ph.sparkle")
                 action.triggered.connect(lambda _=False, a=ai: window.command_bar.ask_about(selected, explain, a))
                 added.append(action)
         if self.assistant() is not None:
-            action = QAction(f"Translate “{short}”", menu)
+            action = menu_item(QAction(f"Translate “{short}”", menu), "selection", "ph.translate")
             action.triggered.connect(lambda: window.command_bar.ask_about(selected, translate))
             added.append(action)
         return added

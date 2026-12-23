@@ -16,6 +16,7 @@ from .content import RADIUS, Corner
 from .features import Feature
 from .models import display_host
 from .now_playing import PAUSE_ALL
+from .page_menu import rounded
 from .sidebar import IconButton, repolish
 from .storage import favicon
 from .theme import legible, letter_icon
@@ -133,7 +134,7 @@ class WebPanel(QFrame):
                 site.view.iconChanged.connect(lambda _icon: self._dress(site)),
                 # (a link that opens a window, a sign-in pop-up: a tab, as from Peek and Little windows; it did nothing)
                 page.newWindowRequested.connect(
-                    lambda request, p=page: self.browser.handle_new_window(None, request, p.profile()))]
+                    lambda request, p=page: self.browser.handle_new_window(None, request, p.profile(), p))]
             site.view.installEventFilter(self)  # (its corners go where it's laid out)
             self.pages.addWidget(site.view)
             site.view.load(QUrl(site.url))
@@ -276,6 +277,7 @@ class WebPanel(QFrame):
 
     def _site_menu(self, site, at):
         menu = QMenu(self)
+        rounded(menu)
         self.browser._act(menu, "ph.arrow-square-out", "Move to a Tab",
                           lambda: (self.show_site(site), self.open_as_tab()))
         self.browser._act(menu, "ph.arrow-clockwise", "Reload", lambda: site.view and site.view.reload())

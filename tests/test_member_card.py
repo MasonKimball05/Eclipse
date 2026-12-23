@@ -125,3 +125,30 @@ def test_an_eclipse_card_gets_its_own_look(qapp, tmp_path, monkeypatch, data_dir
     assert card_for(settings)["palette"] == mc.ECLIPSE_LOOK["palette"]
     settings[SETTING].update(palette=3, shape="Shape2")  # (chosen again since: kept)
     assert card_for(settings)["palette"] == 3
+
+
+def test_every_day_was_an_eclipses_too(qapp):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from browser.eclipse_days import DAYS, eclipse_on
+    assert [len(month.strip().splitlines()) for month in DAYS] == [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    for n in range(366):
+        day = date(2028, 1, 1) + timedelta(n)
+        year, kind, where, page = eclipse_on(day)
+        assert where.startswith(("seen from ", "seen in ", "at its fullest over ")) and "~" not in where
+        assert (1101 <= year <= 2023 or year == 2028) and kind and str(year) in page
+        date(year, day.month, day.day)  # (a real one: February 29 in a leap year)
+    assert eclipse_on(date(2026, 12, 22)) == (
+        1889, "total", "seen from Venezuela to Somalia", "https://en.wikipedia.org/wiki/Solar_eclipse_of_December_22,_1889")
+    assert eclipse_on(date(2026, 8, 12))[:2] == (2026, "total")  # (that very day)
+    assert eclipse_on(date(2028, 2, 29)) == (
+        1188, "annular", "at its fullest over the sea off Papua New Guinea", "https://eclipse.gsfc.nasa.gov/5MCSEmap/1101-1200/1188-02-29.gif")
+    opened = []
+    browser = SimpleNamespace(open_url=opened.append, bring_to_front=lambda: None)
+    link, said = mc.started_row(browser, {"since": "2026-12-22"})
+    link.click()
+    assert link.text() == "December 22, 2026 ↗" and opened == [eclipse_on(date(2026, 12, 22)).page]
+    assert said.endswith("December 22 was also the day of a total solar eclipse, in 1889, seen from Venezuela to Somalia.")
+    assert mc.started_row(browser, {"since": "2026-08-12"})[1].endswith("a total solar eclipse that very day, seen from Greenland to Spain.")
+    assert mc.started_row(browser, {"since": ""})[0].text() == ""

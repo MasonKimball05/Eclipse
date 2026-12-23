@@ -372,21 +372,25 @@ _NS_JOIN_ALL_SPACES, _NS_FULL_SCREEN_AUXILIARY = 1 << 0, 1 << 8
 _NS_CONFLICTS = (1 << 1) | (1 << 7) | (1 << 9)
 
 
-def follow_spaces(widget) -> bool:
+def follow_spaces(widget, on: bool = True) -> bool:
     """Keep a floating window (the mini player) with you: on every desktop, and over a window in full screen, rather
-    than left behind on the desktop it opened on (or not shown at all over full screen)."""
+    than left behind on the desktop it opened on (or not shown at all over full screen). Not `on`: on the one desktop,
+    as an ordinary window."""
     if not _cocoa():
         return False
     window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")
     if not window:
         return False
     behavior = _send(window, "collectionBehavior", restype=ctypes.c_ulong)
-    _send(window, "setCollectionBehavior:", (behavior & ~_NS_CONFLICTS) | _NS_JOIN_ALL_SPACES | _NS_FULL_SCREEN_AUXILIARY,
+    behavior = (behavior & ~_NS_CONFLICTS) | _NS_JOIN_ALL_SPACES if on else behavior & ~_NS_JOIN_ALL_SPACES
+    _send(window, "setCollectionBehavior:", behavior | _NS_FULL_SCREEN_AUXILIARY,
           restype=None, argtypes=(ctypes.c_ulong,))
     return True
 
 
-_NS_NORMAL_LEVEL, _NS_FLOATING_LEVEL = 0, 3
+# (the level Qt gives its own stay-on-top windows. Not the floating one, 3: Qt puts those back to normal, behind other
+# apps' windows, each time you switch to another app)
+_NS_NORMAL_LEVEL, _NS_ON_TOP_LEVEL = 0, 8
 
 
 def keep_on_top(widget, on: bool) -> bool:
@@ -397,7 +401,7 @@ def keep_on_top(widget, on: bool) -> bool:
     window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")
     if not window:
         return False
-    _send(window, "setLevel:", _NS_FLOATING_LEVEL if on else _NS_NORMAL_LEVEL, restype=None, argtypes=(ctypes.c_long,))
+    _send(window, "setLevel:", _NS_ON_TOP_LEVEL if on else _NS_NORMAL_LEVEL, restype=None, argtypes=(ctypes.c_long,))
     return True
 
 
@@ -405,6 +409,29 @@ def window_level(widget) -> int:
     """The window's level (0 is an ordinary window's), for the tests."""
     window = _send(ctypes.c_void_p(int(widget.window().winId())), "window") if _cocoa() else None
     return _send(window, "level", restype=ctypes.c_long) if window else 0
+
+
+def hide_with_app(widget, on: bool) -> bool:
+    """Have a floating window go while another app's in front, and be back when this one is (a panel's own way)."""
+    if not _cocoa():
+        return False
+    window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")
+    if not window:
+        return False
+    _send(window, "setHidesOnDeactivate:", on, restype=None, argtypes=(ctypes.c_bool,))
+    return True
+
+
+def hides_with_app(widget) -> bool:
+    """Whether macOS hides the window while another app's in front (a panel's hidesOnDeactivate), for the tests."""
+    window = _send(ctypes.c_void_p(int(widget.window().winId())), "window") if _cocoa() else None
+    return bool(window) and _send(window, "hidesOnDeactivate", restype=ctypes.c_bool)
+
+
+def takes_keys(widget) -> bool:
+    """Whether macOS would let the window be typed in (canBecomeKeyWindow), for the tests."""
+    window = _send(ctypes.c_void_p(int(widget.window().winId())), "window") if _cocoa() else None
+    return bool(window) and _send(window, "canBecomeKeyWindow", restype=ctypes.c_bool)
 
 
 def collection_behavior(widget) -> int:

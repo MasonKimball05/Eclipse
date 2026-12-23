@@ -273,7 +273,9 @@ class WebView(QWebEngineView):
         self.context_menu_hook = None
 
     def contextMenuEvent(self, event):
-        menu = self.createStandardContextMenu()
+        # (kept: it's Python's, which let it go as this returned. With the button up already, from a quick tap on a link,
+        # nothing else had hold of it, and the menu was gone as it opened)
+        menu = self._menu = self.createStandardContextMenu()
         if self.context_menu_hook is not None:
             self.context_menu_hook(self, menu, self.lastContextMenuRequest())
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)

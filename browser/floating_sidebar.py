@@ -146,6 +146,8 @@ class FloatingSidebar:
             self.shadow.follow(self.card())
         root = self.window.centralWidget()
         root.update(0, 0, root.width(), _top(self.window))
+        if (bar := self.window.feature("top_bar")) is not None:
+            bar.place_panel()  # (the sidebar's part of the bar goes with its edge)
 
     def paint_behind_bar(self, p):
         """The part of its card behind the top bar, on the window's background (theme.ThemedBackground)."""

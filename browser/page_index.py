@@ -76,6 +76,7 @@ READ = r"""
 SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS pages USING fts5(url UNINDEXED, title, body, visited UNINDEXED,
                                                     tokenize = 'porter unicode61 remove_diacritics 2');
+CREATE TABLE IF NOT EXISTS seen (url TEXT PRIMARY KEY, before BLOB, before_at REAL, now BLOB, now_at REAL);
 """
 
 
@@ -312,12 +313,28 @@ class PageIndex(QObject):
                         rows = connection.execute("SELECT rowid, url FROM pages").fetchall()
                         gone = [r for r, u in rows if any(matches_site(QUrl(u).host(), s) for s in sites)]
                         connection.executemany("DELETE FROM pages WHERE rowid = ?", [(r,) for r in gone])
+                        urls = connection.execute("SELECT url FROM seen").fetchall()
+                        connection.executemany("DELETE FROM seen WHERE url = ?", [
+                            u for u in urls if any(matches_site(QUrl(u[0]).host(), s) for s in sites)])
+                elif job[0] == "seen":
+                    if job[-1] != self._generation:
+                        continue  # (history cleared since)
+                    with connection:
+                        connection.execute("INSERT OR REPLACE INTO seen VALUES (?, ?, ?, ?, ?)", job[1:-1])
+                        connection.execute("DELETE FROM seen WHERE url IN (SELECT url FROM seen ORDER BY now_at DESC "
+                                           "LIMIT -1 OFFSET ?)", (MAX_PAGES,))
+                elif job[0] == "still_seen":
+                    with connection:
+                        connection.execute("UPDATE seen SET now_at = ? WHERE url = ?", (job[2], job[1]))
                 elif job[0] == "forget_url":
                     with connection:
                         connection.execute("DELETE FROM pages WHERE url = ?", (job[1],))
+                        connection.execute("DELETE FROM seen WHERE url = ?", (QUrl(job[1]).adjusted(
+                            QUrl.UrlFormattingOption.RemoveFragment).toString(),))
                 elif job[0] == "clear":
                     with connection:
                         connection.execute("DELETE FROM pages")
+                        connection.execute("DELETE FROM seen")
                     connection.execute("VACUUM")
             except sqlite3.Error:
                 pass  # a locked or damaged index loses a page, never the browser
@@ -339,6 +356,36 @@ class PageIndex(QObject):
             skip.append(host)
             self.browser.store.schedule_save()
         self._writes.put(("forget_sites", [host]))
+
+    # --- What was on a page the last time (since.py): marks for its paragraphs, not their words ----------------------
+
+    def seen(self, url) -> tuple:
+        """(the visit before last's marks, when that was, the last's, when), or (None, 0, None, 0)."""
+        try:
+            if self._read is None:
+                self._read = self._connect()
+            return self._read.execute("SELECT before, before_at, now, now_at FROM seen WHERE url = ?",
+                                      (url,)).fetchone() or (None, 0, None, 0)
+        except sqlite3.Error:
+            return None, 0, None, 0
+
+    def keep_seen(self, url, before: bytes, before_at: float, now: bytes):
+        self._writes.put(("seen", url, before, before_at, now, time.time(), self._generation))
+
+    def still_seen(self, url):
+        self._writes.put(("still_seen", url, time.time()))
+
+    def texts(self, urls) -> dict[str, str]:
+        """What's kept of these pages: {url: text}."""
+        if not self.enabled or not urls:
+            return {}
+        try:
+            if self._read is None:
+                self._read = self._connect()
+            return dict(self._read.execute(f"SELECT url, body FROM pages WHERE url IN ({', '.join('?' * len(urls))})",
+                                           list(urls)).fetchall())
+        except sqlite3.Error:
+            return {}
 
     def shutdown(self):
         self._writes.put(None)

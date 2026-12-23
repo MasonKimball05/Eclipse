@@ -6,7 +6,8 @@
 import sys
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QPoint, QRect, QSize, QTimer, Qt
+from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, QTimer, Qt
+from PyQt6.QtGui import QPainterPath
 from PyQt6.QtWidgets import QApplication
 
 from . import motion, native
@@ -17,6 +18,7 @@ from .theme import stylesheet, theme_for_space
 MAC = sys.platform == "darwin"
 SIDEBAR_WIDTH = 250  # default; drag the sidebar's edge to change it
 MIN_SIZE = (640, 420)  # the window's smallest (wider while panels are open beside the page: _fit_minimum)
+PAGE_GAP = 8  # between the window's edge and the page, with the sidebar hidden
 COMPACT_SETTING = "sidebar_compact"  # (collapsed to its icons: Sidebar.set_compact)
 
 
@@ -123,7 +125,7 @@ class Layout:
         elif not self.sidebar.isHidden():  # (not isVisible(): before the window first shows, nothing is)
             self.content_layout.setContentsMargins(0, 8, 8, 8)
         else:  # (the traffic lights go with the sidebar: the page has all of the window)
-            self.content_layout.setContentsMargins(8, 8, 8, 8)
+            self.content_layout.setContentsMargins(PAGE_GAP, 8, 8, 8)
         self.place_traffic_lights()
         if getattr(self, "sidebar_edge", None) is not None:
             QTimer.singleShot(0, self.sidebar_edge.place)
@@ -206,33 +208,74 @@ class Layout:
             visible = True
         else:
             visible = not self.sidebar.isVisible()
+        if (arriving := self._arriving) is not None:  # (clicked again before it was in)
+            arriving.finish()
         root = self.centralWidget()
         animate = self.isVisible() and visible != self.sidebar.isVisible() and not self._fullscreen
+        native_body, top_bar = self.sidebar.native, self.feature("top_bar")
         if animate:
-            # The strip the sidebar takes up, as it looks now…
+            # The strip the sidebar takes up
             width = COMPACT_WIDTH if self.sidebar.compact else self.store.settings.get("sidebar_width", SIDEBAR_WIDTH)
             left = self.splitter.width() - width if self.sidebar_on_right else 0
             rect = QRect(self.splitter.mapTo(root, QPoint(left, 0)), QSize(width, self.splitter.height()))
-            first = root.grab(rect)
+        if animate and not visible:
+            leaving = self._picture_sidebar(rect)
+        elif animate and not motion.reduced():
+            area = QRect(self.splitter.mapTo(root, QPoint(0, 0)), self.splitter.size())
+            arriving = self._arriving = motion.SidebarArrival(root, area, width, width - PAGE_GAP, root.grab(area),
+                                                              lambda p: self._paint_ground(p, area), self.sidebar_on_right)
+            if native_body is not None:
+                native_body.see_through(True)
+            if top_bar is not None:
+                if top_bar.bar is not None:
+                    motion.stop(top_bar.bar)  # (still on its way out)
+                top_bar.slid(0.0)  # (it waits for it)
         self.sidebar.setVisible(visible)
         self.store.settings["sidebar_visible"] = visible
         self.store.schedule_save()
         self._update_content_margins()
-        if animate:
-            # …and after: then the sidebar slides over (or out of) the page that's there now
-            if not visible:  # (over the page itself: see SidebarSlide)
-                motion.SidebarSlide(root, rect, first, None, showing=False, right=self.sidebar_on_right,
-                                    done=self._float_if_empty)  # (no tab open: it comes straight back, floating)
-                return
-            # Coming back it has to be laid out before it can be pictured: hold the old look a moment
-            hold = motion.SidebarSlide(root, rect, first, first, showing=False, hold=True, right=self.sidebar_on_right)
+        if animate and not visible:  # (it slides over the page itself: see SidebarSlide)
+            if top_bar is not None:
+                top_bar.slide_away()
+            motion.SidebarSlide(root, rect, leaving, None, showing=False, right=self.sidebar_on_right,
+                                done=self._float_if_empty)  # (no tab open: it comes straight back, floating)
+        elif arriving is not None and arriving is self._arriving and not arriving.over:
+            def arrived():
+                self._arriving = None
+                if self.sidebar.native is not None:
+                    self.sidebar.native.see_through(False)
+                if top_bar is not None:
+                    top_bar.slid(None)
 
-            def slide_in():
-                hold.cover.hide()
-                arrived = root.grab(rect)
-                hold.cover.deleteLater()
-                motion.SidebarSlide(root, rect, arrived, first, showing=True, right=self.sidebar_on_right)
+            def slide_in():  # (it has to be laid out before it can be pictured)
+                if sip.isdeleted(self) or self._arriving is not arriving:
+                    return
+                if native_body is not None:  # (there again for its picture: nothing's drawn on screen till this is done)
+                    native_body.see_through(False)
+                if top_bar is not None:
+                    top_bar.slid(1.0)  # (as it'll be: the bar's shade came down over the top of the sidebar)
+                picture = arriving.picture(lambda: self._picture_sidebar(rect))
+                if top_bar is not None:
+                    top_bar.slid(0.0)
+                if native_body is not None:
+                    native_body.see_through(True)
+                arriving.go(picture, lambda at: top_bar is not None and top_bar.slid(at), arrived)
+            arriving._done = arrived
             QTimer.singleShot(0, slide_in)
+
+    _arriving = None  # (the sidebar sliding back in: motion.SidebarArrival)
+
+    def _picture_sidebar(self, rect):
+        """How the window looks there, with the sidebar's native tabs, which Qt's pictures leave out."""
+        picture = self.centralWidget().grab(rect)
+        self.sidebar.draw_native(picture, self.sidebar.mapTo(self.centralWidget(), QPoint(0, 0)) - rect.topLeft())
+        return picture
+
+    def _paint_ground(self, p, area):
+        """The window's own background, where `area` of it is."""
+        root, path = self.centralWidget(), QPainterPath()
+        path.addRect(QRectF(0, 0, area.width(), area.height()))
+        self.theme.paint(p, path, root.width(), root.height(), area.x(), area.y())
 
     def _reveal_sidebar(self):
         self.floating_sidebar.edge_touched()  # (floating_sidebar.py: sliding out, staying, going back)

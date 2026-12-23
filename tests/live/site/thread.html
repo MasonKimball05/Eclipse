@@ -1,0 +1,9 @@
+<!doctype html><title>A long thread</title><style>body { font: 16px system-ui; margin: 30px } p { margin: 0 0 90px }</style>
+<nav>Home, and some links that are not the thread</nav><main id="thread"></main>
+<script>
+const say = (n) => { const p = document.createElement('p'); p.id = 'c' + n;
+  p.innerHTML = `Comment number ${'abcdefghijklmnopqrstuvwxyz'[n].repeat(6)} says <b>something</b> of its own, 5 minutes ago`;
+  document.querySelector('main').append(p); };
+const many = +new URLSearchParams(location.search).get('n') || +(localStorage.many || 12);
+for (let n = 0; n < many; n++) say(n);
+</script>

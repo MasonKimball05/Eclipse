@@ -87,7 +87,7 @@ class PeekOverlay(QWidget):
             view.page().windowCloseRequested.connect(self.close_peek),
             # A video's full screen button: it goes to a tab of its own, and fills the screen from there
             view.page().fullScreenRequested.connect(self._full_screen),
-            view.page().newWindowRequested.connect(lambda req: self.browser.handle_new_window(None, req, profile)),
+            view.page().newWindowRequested.connect(lambda req: self.browser.handle_new_window(None, req, profile, view.page())),
         ]
         self.card_layout.addWidget(view, 1)
         if request is not None:

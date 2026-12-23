@@ -23,7 +23,7 @@ from .native import png
 
 POLL_MS = 1000  # (while it's open: what changed by itself, a check finishing, shows within a second)
 # Each page's icon as an SF Symbol (Qt's are Phosphor's)
-SYMBOLS = {"ph.gear-six": "gearshape", "ph.sliders-horizontal": "gearshape.2", "ph.squares-four": "square.grid.2x2", "ph.shield-check": "hand.raised",
+SYMBOLS = {"ph.gear-six": "gearshape", "ph.sliders-horizontal": "gearshape.2", "ph.squares-four": "square.grid.2x2", "ph.moon-stars": "moon.stars", "ph.shield-check": "hand.raised",
            "ph.key": "key", "ph.credit-card": "creditcard", "ph.download-simple": "arrow.down.circle", "ph.user-circle": "person.crop.circle",
            "ph.airplane-tilt": "airplane", "ph.keyboard": "keyboard", "ph.address-book": "person.text.rectangle",
            "ph.sparkle": "sparkles", "ph.hard-drives": "square.stack.3d.up", "ph.lightning": "bolt",

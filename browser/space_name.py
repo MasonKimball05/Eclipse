@@ -1,7 +1,8 @@
 # The top of the sidebar, a blend of Arc's and Dia's: the Space's name beside the traffic lights (as Dia has the
 # profile's), then back, forward and, when it's narrow, a ⋯ with what there's no room for (as Arc's). The wider the
 # sidebar, the more comes out of the ⋯: forward, then reload and the sidebar's own button, and then there's no ⋯.
-# In the top bar (top_bar.py) the name's beside the bar's toggle, and the bar's buttons are all there.
+# In the top bar (top_bar.py) the name's beside the bar's toggle while the sidebar's there, and the bar's buttons are
+# all there.
 #
 # With the name up here, the row that said it over the tabs goes. Click it to edit the Space or, with more than one
 # profile, for those too: a profile belongs to a Space here, so picking one goes to the Space you last used it in, or
@@ -45,8 +46,8 @@ class SpaceName(QToolButton):
         self.setFont(font)
         return min(self.fontMetrics().horizontalAdvance(name) + PADDING, WIDEST)
 
-    def show_name(self, space, color, room, tip) -> bool:
-        """`room`: how wide it may be. True if it's there."""
+    def show_name(self, space, color, room, tip, now=True) -> bool:
+        """`room`: how wide it may be. True if it fits, and then it's there (unless it isn't to be `now`)."""
         wanted = self.natural(space.name)
         self.setStyleSheet(f"QToolButton#SpaceNameTop {{ background: transparent; border: none; border-radius: 6px; "
                            f"padding: 0; font-size: 13px; font-weight: 600; color: {rgba(color)}; }}"
@@ -59,7 +60,7 @@ class SpaceName(QToolButton):
         self.setFixedWidth(max(width, 1))
         self.setToolTip(tip)
         self.setAccessibleName(f"Space: {space.name}")
-        self.setVisible(fits)
+        self.setVisible(fits and now)  # (never shown and then hidden: showing it lays the bar out with it in)
         return fits
 
 
@@ -70,6 +71,7 @@ class SpaceNameFeature(Feature, QObject):
         QObject.__init__(self, window)
         Feature.__init__(self, window)
         self.in_sidebar = self.in_bar = None
+        self.room = True  # (in the top bar: not while the sidebar's hidden, make_room)
         self.there = False  # (at the top: not over the tabs too)
         self._used = {}  # profile: the Space it was last used in (its id)
 
@@ -104,6 +106,13 @@ class SpaceNameFeature(Feature, QObject):
             return None
         return self.in_bar if self.window.sidebar.in_top_bar else self.in_sidebar
 
+    def make_room(self, room):
+        """Whether it shows in the top bar: it goes with the sidebar's part of that (top_bar.py)."""
+        if room != self.room:
+            self.room = room
+            if self.in_bar is not None and self.window.sidebar.in_top_bar:
+                self.in_bar.setVisible(room and self.there)
+
     def update(self):
         if self.in_sidebar is None:
             return
@@ -117,7 +126,7 @@ class SpaceNameFeature(Feature, QObject):
         self.more.set_color(color)
         if self.in_bar is not None:
             if wanted and sidebar.in_top_bar:
-                there = self.in_bar.show_name(space, color, WIDEST, tip)
+                there = self.in_bar.show_name(space, color, WIDEST, tip, self.room)
             else:
                 self.in_bar.hide()
         if sidebar.in_top_bar or sidebar.compact:

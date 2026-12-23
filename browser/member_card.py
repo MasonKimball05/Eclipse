@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushB
                              QVBoxLayout, QWidget)
 
 from . import brand, storage
+from .eclipse_days import CREDIT, eclipse_on
 from .features import Feature
 from .timefmt import portable
 
@@ -551,6 +552,28 @@ def name_page(self):
     if "card" in self.page_index:
         self.nav.item(self.page_index["card"]).setText(name or "Your Cards")
 
+def started_row(browser, card):
+    """(the day you started, a link to the eclipse there was on it, and what's said of that)."""
+    stamps = "A stamp for every year since."
+    try:
+        day = date.fromisoformat(card.get("since", ""))
+    except (TypeError, ValueError):
+        return QLabel(), stamps
+    year, kind, where, page = eclipse_on(day)
+    it = "an annular (“ring of fire”) solar eclipse" if kind == "annular" else f"a {kind} solar eclipse"
+    said = (f"There was {it} that very day, {where}." if year == day.year else
+            f"{day.strftime(portable('%B %-d'))} was also the day of {it}, in {year}, {where}.")
+    link = QPushButton(day.strftime(portable("%B %-d, %Y")) + " ↗")
+    link.setObjectName("Link")
+    link.setCursor(Qt.CursorShape.PointingHandCursor)
+    link.setToolTip(f"The eclipse of {year}\n{CREDIT}")
+
+    def read():
+        browser.open_url(page)
+        browser.bring_to_front()
+    link.clicked.connect(read)
+    return link, f"{stamps} {said}"
+
 def build_page(self):
     """The page itself (`self` is the Settings window)."""
     from PyQt6.QtWidgets import QApplication, QFileDialog
@@ -622,20 +645,13 @@ def build_page(self):
                                       lambda i: save(palette=i))
     shapes, shape_buttons = choices([(n, SHAPE_NAMES.get(n, n)) for n in SHAPES],
                                     lambda n: shape_icon(n, self.browser.theme.panel_text), lambda n: save(shape=n))
-    since = QLabel()
-    since.setObjectName("Hint")
+    since, about_since = started_row(self.browser, card)
 
     def show_choices():
         for button in color_buttons:
             button.setChecked(button.value == card.get("palette"))
         for button in shape_buttons:
             button.setChecked(button.value == card.get("shape"))
-        try:
-            from datetime import date
-            when = date.fromisoformat(card.get("since", "")).strftime(portable("%B %-d, %Y"))
-        except ValueError:
-            when = ""
-        since.setText(f"Since {when}" if when else "")
     show_choices()
 
     def card_actions(get_card, filename):
@@ -680,7 +696,7 @@ def build_page(self):
                       else "Made up, like Arc's. Shuffle for another, or write your own.", title_box),
             self._row("Colors", None, colors),
             self._row("Shape", None, shapes),
-            self._row(f"Started with {brand.NAME}", "A stamp for every year since.", since)]
+            self._row(f"Started with {brand.NAME}", about_since, since)]
     page = QWidget()
     v = QVBoxLayout(page)
     v.setContentsMargins(0, 0, 0, 0)

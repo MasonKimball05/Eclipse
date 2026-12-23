@@ -27,6 +27,7 @@ from PyQt6.QtWebEngineCore import QWebEngineScript
 from PyQt6.QtWidgets import QPushButton
 
 from . import macos, net, password_store, passkey_store, prompts, recovery
+from .page_menu import rounded
 from .passkeys import PageCard, PickCard, _Answer, _escape, _gone
 from .theme import MONO_CSS
 from .webview import PASSWORD_CALL
@@ -1126,6 +1127,7 @@ def settings_page(settings):
             logins, locked = [], True
         import_button = QPushButton("Import ▾")
         menu = QMenu(import_button)
+        rounded(menu)
         for name in password_store.browsers_installed():
             menu.addAction(f"From {name}…", lambda _=False, n=name: from_browser(n))
         menu.addAction("From a File (Passwords, Chrome, Firefox…)…", from_file)

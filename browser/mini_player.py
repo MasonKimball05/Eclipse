@@ -115,6 +115,8 @@ class MiniPlayerWindow(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         if sys.platform == "darwin":  # (see-through outside its rounded corners: macos.round_window)
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            # (macOS hides a tool window while another app's in front, unless it's told not to)
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.resize(DEFAULT_SIZE)
         self._drag_from: QPoint | None = None
         self._tabbed = False  # (the keyboard's on a button, Tabbed to: its controls stay)
@@ -302,6 +304,22 @@ class MiniPlayer:
 
     # The player itself ----------------------------------------------------------------------------
 
+    def put(self, tab):
+        """`tab`'s video into it, asked for by another app (media_control.py): what's in it goes back to its tab."""
+        if tab is not self.tab:
+            self.give_back()
+            self._float(tab)
+
+    def give_back(self):
+        """Back into its tab, still playing."""
+        if self.tab is not None:
+            self._restore()
+
+    def _tell(self):
+        control = self.browser.feature("media_control")
+        if control is not None:
+            control.mini_changed()
+
     def _float(self, tab):
         # Still away from it? (The user may have come straight back, or put it in Split View.)
         if self._on_screen(tab) or tab.view is None or self.tab is not None:
@@ -336,6 +354,7 @@ class MiniPlayer:
         self.window.transport.raise_()
         self.window.raise_grips()
         self.refresh()
+        self._tell()
 
     def _restore(self, return_view=True):
         tab, self.tab = self.tab, None
@@ -346,6 +365,7 @@ class MiniPlayer:
         tab.view.page().runJavaScript(RESTORE, WORLD)
         if return_view:  # back into the main window's stack, behind the current page
             self.browser.content.stack.addWidget(tab.view)
+        self._tell()
 
     def toggle_play(self):
         if self.tab is not None:

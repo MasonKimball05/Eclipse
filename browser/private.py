@@ -12,14 +12,14 @@
 import sys
 
 import qtawesome as qta
-from PyQt6.QtCore import QObject, QRect, QSize, Qt, QTimer, QUrl
+from PyQt6.QtCore import QObject, QRect, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QPainter, QShortcut
 from PyQt6.QtWebEngineCore import QWebEngineNewWindowRequest, QWebEngineProfile
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QStackedWidget,
                              QToolButton, QVBoxLayout, QWidget)
 
 from .webview import harden, look_like_chrome, open_in
-from . import macos, screens, shortcuts, spelling
+from . import macos, page_menu, screens, shortcuts, spelling
 from .command_bar import search_url, to_url
 from .content import RADIUS, Corner
 from .models import display_host
@@ -62,6 +62,22 @@ class _Background(QWidget):
 class _ThemeHolder:
     """Corner() reads browser.theme; private windows have their own."""
     theme = THEME
+
+
+class _Opened(QObject):
+    """A private tab, as the notice that it opened asks about it (notify.py's TabBanner): straight from its page."""
+    changed = pyqtSignal()
+
+    def __init__(self, view):
+        super().__init__(view)
+        self.view = view
+        view.titleChanged.connect(lambda _title: self.changed.emit())
+        view.iconChanged.connect(lambda _icon: self.changed.emit())
+        view.urlChanged.connect(lambda _url: self.changed.emit())
+
+    url = property(lambda self: self.view.url().toString())
+    title = property(lambda self: self.view.title())
+    icon = property(lambda self: self.view.icon())
 
 
 class TabRow(QFrame):
@@ -119,6 +135,8 @@ class TabRow(QFrame):
 
 
 class PrivateWindow(QWidget):
+    notice_theme = THEME
+
     def __init__(self, session, url=None, request=None):
         super().__init__(None, Qt.WindowType.Window)
         self.session, self.browser = session, session.browser
@@ -211,7 +229,7 @@ class PrivateWindow(QWidget):
 
         for keys, slot in (("Ctrl+T", lambda: self.new_tab()), ("Ctrl+W", lambda: self.close_tab(self.current)),
                            ("Ctrl+L", self.focus_url), ("Ctrl+R", lambda: self.current and self.current.reload()),
-                           ("Ctrl+[", lambda: self.current and self.current.back()),
+                           ("Ctrl+[", self.go_back),
                            ("Ctrl+]", lambda: self.current and self.current.forward()),
                            ("Ctrl+=", lambda: self.zoom(1)), ("Ctrl+-", lambda: self.zoom(-1)),
                            ("Ctrl+0", lambda: self.zoom(0)), ("Meta+Tab", lambda: self.cycle(1)),
@@ -241,7 +259,7 @@ class PrivateWindow(QWidget):
         view.iconChanged.connect(lambda icon, v=view: self.rows.get(id(v)) and self.rows[id(v)].set_icon(icon))
         view.urlChanged.connect(lambda _url, v=view: v is self.current and self._show_url())
         view.loadProgress.connect(lambda value, v=view: v is self.current and self._progress(value))
-        page.newWindowRequested.connect(self._new_window)
+        page.newWindowRequested.connect(lambda request, v=view: self._new_window(request, v))
         page.windowCloseRequested.connect(lambda v=view: self.close_tab(v))
         if select:
             self.select(view)
@@ -251,16 +269,34 @@ class PrivateWindow(QWidget):
             QTimer.singleShot(0, self.focus_url)
         return view
 
-    def _new_window(self, request):
+    def _new_window(self, request, opener):
         # Links and popups stay private: a new tab here, never the main window or a Little window
         background = request.destination() == QWebEngineNewWindowRequest.DestinationType.InNewBackgroundTab
-        view = self.new_tab(select=not background, load=False)
+        chosen = page_menu.asked_for(opener.page()) == "tab"  # (Open Link in New Tab, from its right-click menu)
+        view = self.new_tab(select=not background and not chosen, load=False)
         open_in(request, view.page())
+        if chosen:
+            view.opened_from, view.about = opener, _Opened(view)
+            self.browser.notifications.tab_opened(view.about, over=self.card, go=lambda: self.select(view))
+
+    def back_leaves(self, view) -> bool:
+        """As the main window's: Back, from the start of a tab a page's menu opened, goes to that page's."""
+        return (view is not None and view is self.current and getattr(view, "opened_from", None) in self.views
+                and not view.history().canGoBack())
+
+    def go_back(self):
+        view = self.current
+        if self.back_leaves(view):
+            self.select(view.opened_from)
+            self.close_tab(view)
+        elif view is not None:
+            view.back()
 
     def select(self, view):
         if view is None:
             return
         self.current = view
+        self._seen(view)
         self.stack.setCurrentWidget(view)
         # (a tab's permission card only over that tab, and what it asked for while in the background asked now:
         # the main window does the same as you switch tabs)
@@ -277,6 +313,7 @@ class PrivateWindow(QWidget):
         if view is None or view not in self.views:
             return
         i = self.views.index(view)
+        self._seen(view)
         self.views.remove(view)
         row = self.rows.pop(id(view))
         row.deleteLater()
@@ -288,6 +325,11 @@ class PrivateWindow(QWidget):
         if view is self.current:
             self.select(self.views[min(i, len(self.views) - 1)])
 
+    def _seen(self, view):
+        """You've gone to it, or it's closed: the notice that it opened goes."""
+        if (about := getattr(view, "about", None)) is not None:
+            self.browser.notifications.tab_seen(about)
+
     def menu_action(self, text):
         """The main menu's item `text`, chosen (by its keys, most likely) with this window in front: this window's,
         where it has one (True). (Else the main window decides: _menu_for_front.)"""
@@ -296,7 +338,7 @@ class PrivateWindow(QWidget):
         actions = {"New Tab": lambda: self.new_tab(), "Close Tab": lambda: self.close_tab(page),
                    "Open Location…": self.focus_url, "Reload": on_page(lambda v: v.reload()),
                    "Hard Reload": on_page(lambda v: v.page().triggerAction(v.page().WebAction.ReloadAndBypassCache)),
-                   "Back": on_page(lambda v: v.back()), "Forward": on_page(lambda v: v.forward()),
+                   "Back": self.go_back, "Forward": on_page(lambda v: v.forward()),
                    "Zoom In": lambda: self.zoom(1), "Zoom Out": lambda: self.zoom(-1), "Actual Size": lambda: self.zoom(0),
                    "Next Tab": lambda: self.cycle(1), "Previous Tab": lambda: self.cycle(-1),
                    "Last Tab": lambda: self._jump(9),
@@ -408,6 +450,7 @@ class PrivateWindow(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         QTimer.singleShot(0, self._place_corners)
+        QTimer.singleShot(0, self.browser.notifications.relayout)
 
     def _place_corners(self):
         w, h = self.card.width(), self.card.height()

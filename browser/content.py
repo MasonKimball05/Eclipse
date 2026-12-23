@@ -95,6 +95,8 @@ def fit_answer(view, width, text, max_height=ANSWER_MAX_HEIGHT):
     view.document().setTextWidth(width)
     view.setFixedHeight(min(int(view.document().size().height()) + 4, max_height))
     view.show()
+    if view.viewport().width() < width:  # (a little narrower inside what holds it: a scroll bar came along the foot)
+        view.document().setTextWidth(view.viewport().width())
 
 
 class FindBar(QFrame):
@@ -106,6 +108,7 @@ class FindBar(QFrame):
         self.request = None
         self._ask_id = 0
         self.asking = False  # (opened to ask: whatever's typed is a question, not something to find)
+        self.turns: list[list[str]] = []  # (asking: the conversation about this page, [question, answer] each)
         self.setObjectName("FindBar")
         self.setFixedWidth(340)
 
@@ -150,6 +153,16 @@ class FindBar(QFrame):
     TOP = 12  # where it sits, below the page's top edge
 
     FIND_HINT, ASK_HINT = "Find, or ask a question…", "Ask about this page…"
+    MORE_HINT = "Ask a follow-up…"
+
+    def forget(self):
+        """Another page: the conversation was about the last one."""
+        self.turns = []
+        if self.asking:
+            self._cancel()
+            self.answer.hide()
+            self.adjustSize()
+            self.input.setPlaceholderText(self.ASK_HINT)
 
     def open(self, asking=False):
         if asking != self.asking:
@@ -157,7 +170,11 @@ class FindBar(QFrame):
             self._cancel()
             self.answer.hide()
             self.adjustSize()
-        self.input.setPlaceholderText(self.ASK_HINT if asking else self.FIND_HINT)
+        if asking and self.turns and self.answer.isHidden():  # (back to it: where it was)
+            self.input.clear()
+            self._show_answer("")
+        self.input.setPlaceholderText((self.MORE_HINT if self.turns else self.ASK_HINT) if asking else
+                                      self.FIND_HINT)
         for btn in (self.prev_btn, self.next_btn):
             btn.setVisible(not asking)
         for btn in (self.prev_btn, self.next_btn, self.close_btn):
@@ -246,27 +263,49 @@ class FindBar(QFrame):
         self._cancel()
         self._ask_id += 1
         ask_id = self._ask_id
+        question, claude = self.input.text().strip(), self.browser.feature("claude")
+        if self.asking:
+            earlier = [list(turn) for turn in self.turns]
+            self.turns.append([question, ""])
+            self.input.clear()
+            self.input.setPlaceholderText(self.MORE_HINT)
+            self._show_answer("")
+            claude.ask_page(question, lambda req: self._attach(req, ask_id), turns=earlier)
+            return
         self._show_answer("*Reading the page…*")
-        self.browser.feature("claude").ask_page(self.input.text().strip(), lambda req: self._attach(req, ask_id))
+        claude.ask_page(question, lambda req: self._attach(req, ask_id))
 
     def _attach(self, request, ask_id):
         if ask_id != self._ask_id or not self.isVisible():
             request.cancel()
             return
         self.request = request
-        request.partial.connect(self._show_answer)
-        request.finished.connect(self._show_answer)
-        request.failed.connect(lambda msg: self._show_answer(f"**Couldn't ask Claude:** {msg}"))
+        # (only while it's the one asked last: a stopped one's last words aren't the next question's answer)
+        request.partial.connect(lambda text: self.request is request and self._show_answer(text))
+        request.finished.connect(lambda text: self.request is request and self._show_answer(text))
+        request.failed.connect(lambda msg: self.request is request and self._failed(msg))
+
+    def _failed(self, msg):
+        self._show_answer(f"**Couldn't ask Claude:** {msg}")
+        if self.asking and self.turns:
+            self.turns[-1].append("failed")  # (shown, but no part of the conversation: _cancel)
 
     def _cancel(self):
         self._ask_id += 1
         if self.request is not None:
             self.request.cancel()
             self.request = None
+        self.turns = [turn for turn in self.turns if turn[1] and len(turn) == 2]  # (never answered: it goes)
 
     def _show_answer(self, text):
+        if self.asking:
+            if text and self.turns:
+                self.turns[-1][1] = text
+            text = self.browser.feature("claude").conversation(self.turns)
         room = self.parentWidget().height() - self.TOP * 2 - 44  # (a small Little window: its foot stays in sight)
         fit_answer(self.answer, self.width(), text, max(min(ANSWER_MAX_HEIGHT, room), 80))
+        if self.asking:  # (the newest at the foot)
+            self.answer.verticalScrollBar().setValue(self.answer.verticalScrollBar().maximum())
         self.adjustSize()
 
     def keyPressEvent(self, event):

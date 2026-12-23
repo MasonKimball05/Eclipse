@@ -6,7 +6,7 @@ from functools import lru_cache
 
 import qtawesome as qta
 from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+from PyQt6.QtGui import QColor, QFont, QIcon, QIconEngine, QPainter, QPixmap
 
 from .theme import dot_icon
 
@@ -52,12 +52,56 @@ def emoji_icon(text: str, size: int = 32) -> QIcon:
     return QIcon(pm)
 
 
+# A row of three dots, by name: how big across each is and how far apart, of the icon's size. Drawn here, as the icon
+# font's own aren't alike: one of its three is up to half the size of the others.
+DOTS = {"ph.dots-three-outline-fill": (0.215, 0.28), "ph.dots-three-bold": (0.155, 0.23), "ph.dots-three": (0.12, 0.22)}
+
+
+class _Dots(QIconEngine):
+    def __init__(self, name, color, active=None, disabled=None):
+        super().__init__()
+        self.name, self.colors = name, (color, active or color, disabled or color)
+
+    def clone(self):
+        return _Dots(self.name, *self.colors)
+
+    def pixmap(self, size, mode, state):
+        pixmap = QPixmap(size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        self.paint(painter, pixmap.rect(), mode, state)
+        painter.end()
+        return pixmap
+
+    def paint(self, painter, rect, mode, _state):
+        # (whole pixels of the screen, each dot and each step: the edges of all three come out the same)
+        ratio = painter.device().devicePixelRatioF()
+        side = min(rect.width(), rect.height()) * ratio
+        across, step = (max(round(part * side), 2) for part in DOTS[self.name])
+        x = round(rect.x() * ratio + (rect.width() * ratio - 2 * step - across) / 2)
+        y = round(rect.y() * ratio + (rect.height() * ratio - across) / 2)
+        normal, active, disabled = self.colors
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(disabled if mode == QIcon.Mode.Disabled else normal if mode == QIcon.Mode.Normal else active)
+        for n in range(3):
+            painter.drawEllipse(QRectF((x + n * step) / ratio, y / ratio, across / ratio, across / ratio))
+        painter.restore()
+
+
+def icon(name, color, **colors) -> QIcon:
+    """qta.icon, but for three dots."""
+    if name in DOTS:
+        return QIcon(_Dots(name, QColor(color), *(QColor(c) if (c := colors.get(k)) is not None else None
+                                                  for k in ("color_active", "color_disabled"))))
+    return qta.icon(name, color=color, **colors)
+
+
 @lru_cache(maxsize=1024)
 def _symbol(name: str, rgba: int, active_rgba: int | None) -> QIcon:
-    kwargs = {"color": QColor.fromRgba(rgba)}
-    if active_rgba is not None:
-        kwargs["color_active"] = QColor.fromRgba(active_rgba)
-    return qta.icon(name, **kwargs)
+    active = {} if active_rgba is None else {"color_active": QColor.fromRgba(active_rgba)}
+    return icon(name, QColor.fromRgba(rgba), **active)
 
 
 def symbol(name: str, color, active=None) -> QIcon:

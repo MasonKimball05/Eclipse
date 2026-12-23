@@ -63,6 +63,18 @@ def reduced() -> bool:
     return _reduced or saving
 
 
+# Each animation going, with what it calls. Qt goes on with one whose window Python has no more use for (closed, say, and
+# still fading), and Python, tidying up, would take apart what it calls first: a crash as it ended.
+_going = {}
+
+
+def _hold(animation=None, *calls):
+    for other in [a for a in _going if sip.isdeleted(a) or a.state() == QVariantAnimation.State.Stopped]:
+        del _going[other]
+    if animation is not None:
+        _going[animation] = calls
+
+
 def animate(owner, start, end, on_value, ms=NORMAL, done=None, easing=QEasingCurve.Type.OutCubic):  # (or spring())
     """Run on_value(v) from start to end over ms, then done(). Replaces any animation `owner` was
     already running, so a quick second click picks up from wherever the first one got to."""
@@ -85,7 +97,14 @@ def animate(owner, start, end, on_value, ms=NORMAL, done=None, easing=QEasingCur
         animation.finished.connect(done)
     owner._pb_animation = animation
     animation.start()
+    _hold(animation, on_value, done)
+    animation.finished.connect(_let_go)
     return animation
+
+
+def _let_go():
+    """(One's ended: those that have aren't held any more, once it's done with what it was calling.)"""
+    QTimer.singleShot(0, _hold)
 
 
 def stop(owner):
@@ -164,6 +183,112 @@ class SidebarSlide:
             animate(self.cover, self.cover.offset, 0 if showing else rect.width(), step, NORMAL, finished)
 
 
+class SidebarArrival:
+    """The sidebar sliding back in, all of one piece, pushing the page along: pictures over the real layout, which has
+    changed underneath already (so the page's own work of getting narrower isn't seen). The page's picture is squeezed
+    into the room it has left, as the page will be (only pushed, a page centered in its window, as most are, ended half the
+    sidebar's width from where it then was), and as it settles it gives way to the page itself.
+    First it holds still, the old look over everything; go() starts it once there's a picture of the sidebar.
+    Core Animation moves them where it can (hold_picture), as redrawing a whole window's picture each frame is slow; Qt
+    does where it can't. `area`: the page's and the sidebar's, in `host`; `pushed`: how far the page's edge goes.
+    `ground(painter)`: the window's own background, over all of `area`."""
+
+    def __init__(self, host, area, width, pushed, before, ground, right=False):
+        from PyQt6.QtCore import QObject, QPoint, QRect, QRectF
+        from PyQt6.QtGui import QPainter
+        from PyQt6.QtWidgets import QWidget
+        self.host, self.right, self.pushed = host, right, pushed
+        self.there = 0.0  # (how far in it is, 0 to 1)
+        self.over, self._done, self._ground = False, None, ground
+        self.at = area.translated(host.mapTo(host.window(), QPoint(0, 0)))
+        self.strip = QRect(area.width() - width if right else 0, 0, width, area.height())
+        self.page = hold_picture(host.window(), self.at, before, longest_ms=NORMAL + COVER_GRACE_MS) \
+            if _native("eclipse_native_move_held") is not None else 0
+        self.held = [self.page] if self.page else []
+        self.cover = None
+        if self.page:
+            self._mover = QObject(host)  # (what else moves with them is still moved from here)
+            return
+
+        class Cover(QWidget):
+            sidebar = None
+
+            def paintEvent(cover, event):
+                p = QPainter(cover)
+                if self.there:  # (where the sidebar's going: not the real one, there already)
+                    p.setClipRect(self.strip)
+                    ground(p)
+                    p.setClipping(False)
+                p.setOpacity(min((1 - self.there) / GIVES_WAY, 1.0))
+                p.drawPixmap(QRectF(0 if right else self.there * pushed, 0, area.width() - self.there * pushed,
+                                    area.height()), before, QRectF(before.rect()))
+                p.setOpacity(1)
+                if cover.sidebar is not None:
+                    away = round((1 - self.there) * width)
+                    p.drawPixmap(self.strip.x() + (away if right else -away), 0, cover.sidebar)
+                p.end()
+
+        self.cover = self._mover = Cover(host)
+        self.cover.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.cover.setGeometry(area)
+        self.cover.show()
+        self.cover.raise_()
+
+    def picture(self, take):
+        """take(), without its own pictures in the way."""
+        if self.cover is None:
+            return take()
+        self.cover.hide()
+        found = take()
+        self.cover.show()
+        return found
+
+    def go(self, sidebar, along, done):
+        """along(0 to 1): what moves with it. done(): it's there (or it was cut short)."""
+        from PyQt6.QtGui import QPainter, QPixmap
+        self._done = done
+
+        def step(value):
+            self.there = value
+            if self.cover is not None:
+                self.cover.update()
+            along(value)
+        if self.cover is not None:
+            self.cover.sidebar = sidebar
+        else:
+            window, strip = self.host.window(), self.strip.translated(self.at.topLeft())
+            back = QPixmap(sidebar.size())
+            back.setDevicePixelRatio(sidebar.devicePixelRatio())
+            p = QPainter(back)
+            p.translate(-self.strip.topLeft())
+            self._ground(p)
+            p.end()
+            longest = NORMAL + COVER_GRACE_MS
+            away = strip.translated(strip.width() if self.right else -strip.width(), 0)
+            arriving = hold_picture(window, away, sidebar, longest_ms=longest)
+            self.held += [arriving, hold_picture(window, strip, back, longest_ms=longest)]  # (the last one lowest)
+            narrow = self.at.adjusted(0, 0, -self.pushed, 0) if self.right else self.at.adjusted(self.pushed, 0, 0, 0)
+            _move_held(self.page, 0, narrow, NORMAL, 1 - GIVES_WAY ** (1 / 3))  # (in time: it eases out)
+            _move_held(arriving, self.page, strip, NORMAL, 1)
+        animate(self._mover, 0.0, 1.0, step, NORMAL, self.finish)
+        QTimer.singleShot(NORMAL + COVER_GRACE_MS, self.finish)  # (a picture left over the window is the window frozen)
+
+    def finish(self):
+        if self.over:
+            return
+        self.over = True
+        done, self._done = self._done, None
+        if done is not None:
+            done()
+        for number in self.held:
+            fade_held(number, 0)
+        if not sip.isdeleted(self._mover):
+            stop(self._mover)
+            if self.cover is not None:
+                self.cover.hide()
+            self._mover.deleteLater()
+
+
 def crossfade(host, widget, change, ms=FAST + 40):
     """Run change() (which rearranges `widget`), fading a picture of how it looked away over the
     new arrangement, so it doesn't jump (or flash half laid out on the way)."""
@@ -208,6 +333,7 @@ def crossfade(host, widget, change, ms=FAST + 40):
     QTimer.singleShot(ms + COVER_GRACE_MS, gone_anyway)
 
 
+GIVES_WAY = 0.06  # (of the way in, at the end)
 COVER_GRACE_MS = 1000  # (after a crossfade's fade should have ended, its picture's taken away whatever happened)
 
 
@@ -260,6 +386,7 @@ def _native(name):
             "eclipse_native_fade_picture": (picture + [ctypes.c_double], ctypes.c_bool),
             "eclipse_native_hold_picture": (picture + [ctypes.c_double, ctypes.c_double], ctypes.c_long),
             "eclipse_native_fade_held": ([ctypes.c_long, ctypes.c_double], ctypes.c_bool),
+            "eclipse_native_move_held": ([ctypes.c_long] * 2 + [ctypes.c_double] * 6, ctypes.c_bool),
         }[name]
     return found
 
@@ -278,6 +405,13 @@ def hold_picture(window, rect, picture, radius=0, longest_ms=1000) -> int:
     image = picture.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     return hold(int(window.winId()), int(image.constBits()), image.width(), image.height(), image.bytesPerLine(),
                 rect.x(), rect.y(), rect.width(), rect.height(), radius, longest_ms / 1000) or 0
+
+
+def _move_held(number, over, rect, ms, fades):
+    """A held picture moved to `rect` of its window in `ms`, over the held one `over`; fading from `fades` of that time."""
+    move = _native("eclipse_native_move_held")
+    if move is not None and number:
+        move(number, over, rect.x(), rect.y(), rect.width(), rect.height(), ms / 1000, fades)
 
 
 def fade_held(number, ms):

@@ -4,7 +4,8 @@
 #   1. Network: third-party requests to domains on well-known block lists are cancelled
 #      before they leave the browser. Requests to the site you're on are never blocked,
 #      which is what keeps sites from breaking.
-#   2. Cosmetic: a few conservative CSS rules hide the empty boxes ads leave behind.
+#   2. Cosmetic: a few conservative CSS rules hide the empty boxes ads leave behind, and a script what was only
+#      there to hold one (EMPTY_PLACES).
 #   3. YouTube: its ads come from the same servers as the videos, so no domain list can
 #      stop them. Instead, before YouTube's player reads a video's details, the part that
 #      schedules its ads is taken out (as uBlock Origin does), so none are planned; the ad
@@ -51,11 +52,89 @@ _SKIPPED_TYPES = {
     QWebEngineUrlRequestInfo.ResourceType.ResourceTypeNavigationPreloadMainFrame,
 }
 
-COSMETIC_CSS = (
-    "ins.adsbygoogle, .adsbygoogle, amp-ad, amp-embed[type='taboola'], iframe[id^='google_ads_iframe'], "
-    "div[id^='div-gpt-ad'], div[id^='taboola-'], .OUTBRAIN, [data-ad-slot], [data-google-query-id]"
-    " { display: none !important; }"
-)
+ADS = ("ins.adsbygoogle, .adsbygoogle, amp-ad, amp-embed[type='taboola'], iframe[id^='google_ads_iframe'], "
+       "div[id^='div-gpt-ad'], div[id^='taboola-'], .OUTBRAIN, [data-ad-slot], [data-google-query-id]")
+COSMETIC_CSS = ADS + " { display: none !important; }"
+
+# The box round an ad, with room kept for it and perhaps "Advertisement" over it: an ad gone, that was a blank space.
+# Hidden if there's nothing else in it at all (and looked at again: shown, if something's put in it since). So is one
+# that says it's for an ad, by a name of the site's own (CNN's ad-slot, Fox's gam), if it's big and still empty once the
+# page is there; a small one's left alone, as sites put those out to see whether ads are blocked. Looked for
+# as the page comes in and as you scroll, which is when a page adds more of them; not all the time.
+EMPTY_PLACES = r"""
+(() => {
+  const ADS = %s, LABEL = /^[\s\-–—:·|]*(?:(?:advertisements?|ads?|advert|sponsored|ad feedback|story continues below(?: advertisement)?|continue reading below|article continues (?:below|after)(?: this)?(?: ad(?:vertisement)?)?|(?:scroll|keep scrolling) (?:down )?to continue(?: with content)?|remove ads?|report (?:this )?ad)[\s\-–—:·|.]*)*$/i;
+  const NOTHING = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE', 'BR']);
+  const STOP = new Set(['BODY', 'HTML', 'MAIN', 'ARTICLE', 'HEADER', 'NAV', 'FORM', 'TR', 'TBODY', 'TABLE']);
+  const SHOWS = 'img, picture, svg, video, audio, canvas, iframe, object, embed, input, textarea, select, button';
+  const NAMED = /(^|[^a-z])(ads?|ad-?(?:slot|unit|wrap|wrapper|container|banner)s?|advert|advertisements?|dfp|gam)(?![a-z])/;
+  const empty = new Set();  // (what says it's for an ad, and has nothing in it)
+  const words = (el) => (el.id + ' ' + (el.getAttribute('class') || '')).replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
+  const isAd = (el) => el.matches(ADS) || empty.has(el);
+  const hasAd = (el) => !!el.querySelector(ADS) || [...empty].some((one) => el.contains(one));
+  const label = (words) => words.length < 200 && LABEL.test(words);
+  const filled = new MutationObserver(() => later(100));  // (something's put in one that's hidden: it may be wanted)
+  const put = new Map();  // (each box that's hidden: what undoes it)
+  const only = (box) => {  // (nothing but an ad, and what says it's one)
+    for (const node of box.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) { if (!label(node.data)) return false; continue; }
+      if (node.nodeType !== Node.ELEMENT_NODE || NOTHING.has(node.tagName) || isAd(node)) continue;
+      if (node.shadowRoot || node.matches(SHOWS)) return false;
+      if (hasAd(node)) { if (!only(node)) return false; continue; }
+      const said = node.textContent.trim();
+      if (node.querySelector(SHOWS) || !label(said)) return false;
+      if (!said && (node.id || node.tagName.includes('-'))) return false;  // (something's to be put there yet)
+    }
+    return true;
+  };
+  const set = (el, name, to) => {  // (and how to have it as it was)
+    const was = el.style.getPropertyValue(name), how = el.style.getPropertyPriority(name);
+    el.style.setProperty(name, to, 'important');
+    return () => was ? el.style.setProperty(name, was, how) : el.style.removeProperty(name);
+  };
+  const hide = (box) => {
+    const back = [set(box, 'display', 'none')];
+    // (what it was in can be kept tall for it: CNN's header is, 317 pixels of it)
+    for (let up = box.parentElement, n = 0; up && n < 5 && !['BODY', 'MAIN', 'ARTICLE'].includes(up.tagName); up = up.parentElement, n++) {
+      const least = parseFloat(getComputedStyle(up).minHeight);
+      if (least >= 60 && least <= 600 && Math.abs(up.offsetHeight - least) < 1) back.push(set(up, 'min-height', '0'));
+    }
+    put.set(box, back);
+    filled.observe(box, {childList: true, subtree: true, characterData: true});
+  };
+  const show = (box) => {
+    put.get(box).forEach((undo) => undo());
+    put.delete(box);
+  };
+  let there = false;  // (the page is, and has had a moment to fill its places)
+  const find = () => {
+    for (const el of [...empty]) if (!el.isConnected || !only(el)) empty.delete(el);
+    if (!there) return;
+    for (const el of [...document.querySelectorAll('[id*="ad" i], [class*="ad" i], [class*="dfp" i], [id*="dfp" i]')].reverse()) {
+      if (empty.has(el) || STOP.has(el.tagName) || !/^(DIV|ASIDE|SECTION|SPAN|INS|LI)$/.test(el.tagName) || !NAMED.test(words(el)) || el.shadowRoot) continue;
+      if (only(el) && el.offsetHeight >= 40 && el.offsetWidth >= 100 && getComputedStyle(el).backgroundImage === 'none') empty.add(el);
+    }
+  };
+  const look = () => {
+    find();
+    for (const box of [...put.keys()]) if (!box.isConnected || !(isAd(box) || hasAd(box)) || !only(box)) show(box);
+    for (const ad of [...document.querySelectorAll(ADS), ...empty]) {
+      let box = empty.has(ad) && !put.has(ad) ? ad : null;
+      for (let up = ad.parentElement, n = 0; up && n < 5 && !STOP.has(up.tagName) && !put.has(up) &&
+           up.getAttribute('role') !== 'main' && only(up); up = up.parentElement, n++) box = up;
+      if (!box) continue;
+      hide(box);
+    }
+  };
+  let soon = 0;
+  const later = (ms) => { if (!soon) soon = setTimeout(() => { soon = 0; look(); }, ms); };
+  document.addEventListener('DOMContentLoaded', () => {  // (some pages never finish loading)
+    look(); setTimeout(() => { there = true; look(); }, 4000);
+  });
+  addEventListener('load', () => { look(); setTimeout(() => { there = true; look(); }, 1500); setTimeout(look, 5000); });
+  addEventListener('scroll', () => later(700), {passive: true, capture: true});
+})();
+""" % repr(ADS)
 
 YOUTUBE_SKIPPER = """
 // (four times a second, one look for a player showing an ad: ten, in every YouTube tab all day, was more than it
@@ -91,12 +170,15 @@ setInterval(() => {
 }, 250);
 """
 
-# YouTube's ads in the feed and around the player (hidden; the video's own are taken out before they're planned)
+# YouTube's ads in the feed and around the player (hidden; the video's own are taken out before they're planned). A
+# place in the feed is hidden wherever in it the ad is: YouTube has moved it, and a blank space was left
 YOUTUBE_CSS = (
     "ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, "
     "ytd-promoted-video-renderer, ytd-display-ad-renderer, ytd-banner-promo-renderer, ytd-statement-banner-renderer, "
     "ytd-compact-promoted-video-renderer, ytd-player-legacy-desktop-watch-ads-renderer, #masthead-ad, #player-ads, "
-    ".ytp-ad-overlay-container, .ytp-ad-image-overlay, ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer), "
+    ".ytp-ad-overlay-container, .ytp-ad-image-overlay, ytd-rich-item-renderer:has(ytd-ad-slot-renderer), "
+    "ytd-rich-section-renderer:has(> #content > ytd-ad-slot-renderer), "
+    "ytd-item-section-renderer:has(> #contents > ytd-ad-slot-renderer:only-child), "
     "ytd-rich-section-renderer:has(ytd-statement-banner-renderer), ytd-enforcement-message-view-model, "
     "tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)"
     " { display: none !important; }"
@@ -380,6 +462,8 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
             document.documentElement ? (document.head || document.documentElement).appendChild(yt)
               : document.addEventListener('DOMContentLoaded', () => document.head.appendChild(yt));
             {YOUTUBE_SKIPPER}
+          }} else {{
+            {EMPTY_PLACES}
           }}
         }})();
         """

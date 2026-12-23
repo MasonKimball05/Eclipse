@@ -50,10 +50,55 @@ def _keep_out_of_the_way(widget=None):
             return  # (closed again already)
         window = macos._send(ctypes.c_void_p(int(widget.winId())), "window")
         if window:
-            # (a window that floats, like the mini player, stays above every app's windows whatever orderBack says:
-            # normal level first, then behind)
-            macos._send(window, "setLevel:", 0, restype=None, argtypes=(ctypes.c_long,))
             macos._send(window, "orderBack:", None, restype=None, argtypes=(ctypes.c_void_p,))
+
+
+_never_in_front = []  # (what stands in for AppKit's methods: kept, as Objective-C doesn't)
+
+
+def _never_come_forward():
+    """No window of the test app goes in front of another app's, whatever asks: a Moon or a pinned window rising above
+    every app, one that's raised or made active later on. AppKit's own ways to bring one forward put it at the back
+    instead, and a floating level is only remembered (for macos.window_level)."""
+    import ctypes
+    from browser import macos
+    if not macos._cocoa() or _never_in_front:
+        return
+    objc, send, pointer, whole = macos._objc, macos._send, ctypes.c_void_p, ctypes.c_long
+    kind = objc.objc_getClass(b"NSWindow")
+    objc.class_getInstanceMethod.restype = objc.method_setImplementation.restype = pointer
+    objc.class_getInstanceMethod.argtypes = [pointer, pointer]
+    objc.method_setImplementation.argtypes = [pointer, pointer]
+    levels = {}  # {window: the level it asked for}
+
+    def instead(name, result, arguments, does):
+        """`does` in place of NSWindow's `name`; the original is returned."""
+        shape = ctypes.CFUNCTYPE(result, pointer, pointer, *arguments)
+        method = objc.class_getInstanceMethod(kind, objc.sel_registerName(name))
+        held = shape(does)
+        _never_in_front.append(held)
+        return shape(objc.method_setImplementation(method, ctypes.cast(held, pointer)))
+
+    def to_the_back(window):
+        order(window, objc.sel_registerName(b"orderWindow:relativeTo:"), -1, 0)
+
+    def ordered(window, _name, place, other):
+        order(window, _name, place if place == 0 else -1, 0)  # (0: taken off the screen)
+
+    def leveled(window, _name, level):
+        levels[window] = level
+        set_level(window, _name, 0)
+    order = instead(b"orderWindow:relativeTo:", None, (whole, whole), ordered)
+    set_level = instead(b"setLevel:", None, (whole,), leveled)
+    # (told only to the tests: AppKit asks a window its own level as it's ordered, and would put it back up there)
+    macos.window_level = lambda widget: levels.get(send(pointer(int(widget.window().winId())), "window"), 0)
+    instead(b"orderFront:", None, (pointer,), lambda window, _name, _sender: to_the_back(window))
+    instead(b"orderFrontRegardless", None, (), lambda window, _name: to_the_back(window))
+
+    def key_and_front(window, _name, _sender):
+        send(window, "makeKeyWindow", restype=None)
+        to_the_back(window)
+    instead(b"makeKeyAndOrderFront:", None, (pointer,), key_and_front)
 
 
 def _memory_gb() -> float:
@@ -130,6 +175,7 @@ def in_the_background(qapp):
                 _keep_out_of_the_way(obj)  # (straight away, and again once it's on screen: no flash in front)
                 QTimer.singleShot(0, lambda w=obj: _keep_out_of_the_way(w))
             return False
+    _never_come_forward()
     _keep_out_of_the_way()
     from browser import native
     from browser import listen

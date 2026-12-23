@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGraphicsEllips
 from . import storage
 from .features import Feature
 from .models import new_id
+from .page_menu import rounded
 from .shortcuts import for_here
 
 EASEL_SCHEME = "easel:"
@@ -600,6 +601,7 @@ class EaselView(QWidget):
         share = self._tool_button("ph.export", "Copy or save the easel")
         share.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(share)
+        rounded(menu)
         menu.addAction("Copy as Image", lambda: self.export.emit("copy"))
         menu.addAction("Save as PNG", lambda: self.export.emit("png"))
         menu.addAction("Save as PDF", lambda: self.export.emit("pdf"))
@@ -843,6 +845,7 @@ class EaselView(QWidget):
             self.scene.clearSelection()
             item.setSelected(True)
         menu = QMenu(self)
+        rounded(menu)
         if str(item.data(SOURCE) or "").startswith(("http://", "https://")):  # (as a double-click: a web page only)
             menu.addAction("Open Page", lambda: self.open_link.emit(item.data(SOURCE)))
             menu.addSeparator()

@@ -67,6 +67,7 @@ class Tab(QObject):
         self.app_unread = None            # the same, from the site's own API (Parliament), not saved
         self.notified = False             # sent a notification you haven't looked at yet
         self.scroll = None                # {"url", "x", "y"}: where its page was scrolled, to go back to
+        self.opened_from = None           # the tab whose menu opened it (Back's last stop), not saved
         self.awake = False                # never put to sleep (a dashboard you keep an eye on)
 
     @property

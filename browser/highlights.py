@@ -17,6 +17,7 @@ from PyQt6.QtWebEngineCore import QWebEngineScript
 from . import storage
 from .features import Feature
 from .models import display_host, new_id
+from .page_menu import menu_item
 
 FILE = "highlights.json"
 NOTES_SETTING = "highlight_notes"  # ({site: the note:<id> its highlights are kept in})
@@ -255,10 +256,10 @@ class HighlightsFeature(Feature):
         url = view.url().toString()
         existing = self.store.overlapping(url, text)
         if existing is not None:
-            action = QAction("Remove Highlight", menu)
+            action = menu_item(QAction("Remove Highlight", menu), "selection", "ph.eraser")
             action.triggered.connect(lambda: self.remove(existing, view))
         else:
-            action = QAction("Highlight", menu)
+            action = menu_item(QAction("Highlight", menu), "selection", "ph.marker-circle")
             action.triggered.connect(lambda: self.highlight_selection(view))
         return [action]
 

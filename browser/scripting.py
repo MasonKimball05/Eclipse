@@ -19,7 +19,8 @@
 #     end tell
 #
 #         now playing                       -- {{id:"…", title:"…", artist:"…", state:"playing", position:"83.2", …}, …}
-#         play or pause media "<id>"        -- the tab's id; also next media, previous media, seek media "<id>" to "83"
+#         play or pause media "<id>"        -- the tab's id; also next media, previous media, seek media "<id>" to "83",
+#                                              set media speed "<id>" to "1.5", set media captions / like / mini player "<id>" to "on"
 #
 # macOS asks you the first time each app wants to control Eclipse. Private windows' tabs are never listed.
 #
@@ -46,7 +47,8 @@ SUITE = "Eclp"
 TAB_RECORD = {"id": "ID  ", "title": "Ettl", "URL": "pURL", "space": "Espn", "section": "Esec"}
 # What's playing (media_control.py): times are seconds, as text; "" for what the page doesn't say. Hop reads these codes: keep them
 MEDIA_RECORD = {"id": "ID  ", "title": "Ettl", "URL": "pURL", "artist": "Eart", "album": "Ealb", "artwork": "Eimg",
-                "state": "Esta", "position": "Epos", "duration": "Edur", "speed": "Erat", "can do": "Ecan"}
+                "state": "Esta", "position": "Epos", "duration": "Edur", "speed": "Erat", "captions": "Ecap",
+                "liked": "Elik", "chapters": "Echp", "mini player": "Emin", "can do": "Ecan"}
 IN_SPACE = "Eisp"
 TO_POSITION = "Eato"
 # (AppleScript's words, code, what it does, its direct parameter (or None), whether it has "in space", result)
@@ -69,7 +71,13 @@ COMMANDS = [
     ("next media", "NxMd", "Go to the next song or video, where the site has a button for it.", "the tab's id", False, None),
     ("previous media", "PvMd", "Go to the previous song or video, likewise.", "the tab's id", False, None),
     ("seek media", "SkMd", "Move a tab's music or video to a moment in it.", "the tab's id", False, None),
+    ("set media speed", "SpMd", "Play a tab's music or video faster or slower.", "the tab's id", False, None),
+    ("set media captions", "CpMd", "Turn a YouTube video's captions on or off.", "the tab's id", False, None),
+    ("set media like", "LkMd", "Like a YouTube video, or take the like back, as you on YouTube.", "the tab's id", False, None),
+    ("set media mini player", "MnMd", "Play a tab's video in the mini player, or back in its tab. Not for the tab on screen.",
+     "the tab's id", False, None),
 ]
+TO = {"SkMd": "Seconds from its start.", "SpMd": "From 0.25 to 2.", "CpMd": "on or off.", "LkMd": "on or off.", "MnMd": "on or off."}
 OPTIONAL_DIRECT = {"EnFc"}  # (the commands whose direct parameter can be left out)
 MAX_FOCUS = 12 * 60  # minutes
 
@@ -91,7 +99,7 @@ def sdef() -> str:
             + (f'      <parameter name="in space" code="{IN_SPACE}" type="text" optional="yes" '
                f'description="A Space, by name."/>\n' if in_space else "")
             + (f'      <parameter name="to" code="{TO_POSITION}" type="text" '
-               f'description="Seconds from its start."/>\n' if code == "SkMd" else "")
+               f'description="{TO[code]}"/>\n' if code in TO else "")
             + result(kind) + "    </command>\n")
     properties, media = ("".join(f'      <property name="{name}" code="{code}" type="text"/>\n' for name, code in r.items())
                          for r in (TAB_RECORD, MEDIA_RECORD))
@@ -102,7 +110,7 @@ def sdef() -> str:
             f'    <record-type name="tab info" code="Etab" description="A tab: section is favorites, pinned or today.">\n'
             f'{properties}    </record-type>\n'
             f'    <record-type name="media info" code="Emed" description="What a tab plays: state is playing or paused; '
-            f'can do names what its page lets you do: toggle, next, previous, seek.">\n'
+            f'can do names what its page lets you do: toggle, next, previous, seek, speed, captions, like, chapters, mini. chapters has a line for each: its second, a tab, its title.">\n'
             f'{media}    </record-type>\n'
             + "".join(commands) + "  </suite>\n</dictionary>\n")
 
@@ -118,7 +126,9 @@ class ScriptingFeature(Feature):
                          "StFc": self.start_focus, "EnFc": self.end_focus,
                          "NwPl": self.now_playing, "PlPs": self.control_media("toggle"),
                          "NxMd": self.control_media("next"), "PvMd": self.control_media("previous"),
-                         "SkMd": self.control_media("seek")}
+                         "SkMd": self.control_media("seek"), "SpMd": self.control_media("speed"),
+                         "CpMd": self.control_media("captions"), "LkMd": self.control_media("like"),
+                         "MnMd": self.control_media("mini")}
         macos.listen_for_commands(SUITE, list(self.handlers), self.answer)
 
     def answer(self, command, param):
@@ -219,32 +229,47 @@ class ScriptingFeature(Feature):
 
     @staticmethod
     def media_record(media, tab, info) -> dict:
+        from .media_control import CAN
         from .now_playing import describe
         title, artist = describe(info, info["label"], info["url"])
         position, duration = media.position(info), info.get("duration")
-        can = [] if info.get("fixed") else ["toggle", *(k for k in ("next", "previous") if info.get(k)), *(["seek"] if duration else [])]
+        can = [] if info.get("fixed") else ["toggle", *(k for k in ("next", "previous") if info.get(k)), *(["seek"] if duration else []),
+                                                  *(["speed"] if info.get("fast") else []),
+                                                  *(k for k, on in CAN.items() if info.get(on) is not None),
+                                                  *(["chapters"] if info.get("chapters") else []),
+                                                  *(["mini"] if media.mini(tab) is not None else [])]
+        words = {True: "on", False: "off"}
         said = {"id": tab.id, "title": title, "URL": info["url"], "artist": artist, "album": info.get("album") or "",
                 "artwork": info.get("artwork") or "", "state": "paused" if info["paused"] else "playing",
                 "position": "" if position is None else f"{position:.2f}", "duration": f"{duration:.2f}" if duration else "",
                 "speed": f"{info.get('rate') or 1:g}",
+                **{k: words.get(info.get(k), "") for k in ("captions", "liked")},
+                "chapters": "\n".join(f"{at:.10g}\t{' '.join(name.split())}" for at, name in info.get("chapters") or []),
+                "mini player": words.get(media.mini(tab), ""),
                 "can do": " ".join(can)}
         return {MEDIA_RECORD[name]: value for name, value in said.items()}
 
     def control_media(self, command):
         def act(param):
             """In the background: the buttons are another app's, so Eclipse doesn't come to the front."""
-            media, seconds = self.window.feature("media_control"), 0.0
+            media, to = self.window.feature("media_control"), 0.0
             tab = self._tab(param("----"))
             if media is None:
                 raise macos.ScriptError("Eclipse can't control media here.")
-            if command == "seek":
+            if command in ("seek", "speed"):
                 try:
-                    seconds = float(param(TO_POSITION) or "")
+                    to = float(param(TO_POSITION) or "")
                 except ValueError:
-                    seconds = -1.0
-                if not 0 <= seconds < 1e7:  # (nan and inf aren't either)
+                    to = -1.0
+                if command == "seek" and not 0 <= to < 1e7:  # (nan and inf aren't either)
                     raise macos.ScriptError("seek media takes a number of seconds.")
-            media.control(tab, command, seconds)
+                if command == "speed" and not 0.25 <= to <= 2:
+                    raise macos.ScriptError("set media speed takes a number from 0.25 to 2.")
+            elif command in ("captions", "like", "mini"):
+                to = {"on": True, "off": False}.get((param(TO_POSITION) or "").strip().lower())
+                if to is None:
+                    raise macos.ScriptError(f"set media {'mini player' if command == 'mini' else command} takes on or off.")
+            media.control(tab, command, to)
         return act
 
     def _open(self, url, space=None):

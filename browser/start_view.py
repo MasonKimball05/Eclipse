@@ -25,7 +25,9 @@ def shown_in(space) -> bool:
     return space is None or space.start_view is not False
 
 
-PARTS = [("title", "Space's name"), ("search", "Search box"), ("visited", "Most visited"),
+PARTS = [("title", "Space's name"), ("search", "Search box"), ("moons", "Hidden Moons"),
+         ("where", "Where you were"),
+         ("visited", "Most visited"),
          ("closed", "Recently closed")]
 HIDDEN = "start_view_hidden"  # (the parts you've hidden, in every Space: a list of the names above)
 
@@ -190,8 +192,13 @@ class StartView(QWidget):
             #StartClosed {{ background: transparent; border: none; border-radius: 8px; padding: 6px 8px;
                            text-align: left; color: {text.name()}; font-size: 13px; }}
             #StartClosed:hover {{ background: rgba({text.red()}, {text.green()}, {text.blue()}, 0.10); }}
+            #StartSaid {{ color: {text.name()}; font-size: 14px; padding: 2px 8px 6px 8px; }}
+            #StartLink {{ background: rgba({text.red()}, {text.green()}, {text.blue()}, 0.10); border: none;
+                         border-radius: 8px; padding: 4px 10px; color: {text.name()}; font-size: 12px; font-weight: 600; }}
+            #StartLink:hover {{ background: rgba({text.red()}, {text.green()}, {text.blue()}, 0.18); }}
             #StartBanner {{ background: rgba({text.red()}, {text.green()}, {text.blue()}, 0.07); border-radius: 12px; }}
             #StartBannerText {{ color: {faint.name(QColor.NameFormat.HexArgb)}; font-size: 13px; background: transparent; }}
+            #StartOfferTitle {{ color: {text.name()}; font-size: 13px; font-weight: 600; background: transparent; }}
             #StartBannerButton {{ background: rgba({text.red()}, {text.green()}, {text.blue()}, 0.14); border: none;
                                  border-radius: 8px; padding: 6px 12px; color: {text.name()}; font-size: 13px;
                                  font-weight: 600; }}
@@ -225,6 +232,11 @@ class StartView(QWidget):
             inside.addWidget(label, 1 if align == Qt.AlignmentFlag.AlignLeft else 0, align)
         self.body.addWidget(search)
         search.setVisible("search" not in hidden)
+        for part, widget in self.browser.gather("start_page_parts", space):
+            if part in hidden:
+                widget.deleteLater()
+            else:
+                self.body.addWidget(widget)
         sites = most_visited(self.browser.store.history) if "visited" not in hidden else []
         if sites:
             self.body.addWidget(self._heading("MOST VISITED"))
@@ -287,6 +299,14 @@ class StartView(QWidget):
         store.settings[HIDDEN] = [p for p, _ in PARTS if p in hidden]
         store.schedule_save()
         self.refresh()
+
+    def bring_back(self, part: str):
+        """You asked for this part: it's shown, here, whatever was turned off."""
+        space = self.browser.store.active_space
+        if not shown_in(space):
+            space.start_view = None
+        if part in hidden_parts(self.browser.store):
+            self.set_part(part, True)
 
     def set_shown(self, on: bool, space=None):
         """Show it, or not, in `space` (the one you're in, if not given)."""

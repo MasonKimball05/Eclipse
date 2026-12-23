@@ -2227,6 +2227,7 @@ def test_memory_running_low_puts_the_longest_unused_tabs_to_sleep(window, site, 
     tabs[1].last_active = now - 3600
     assert feature.check() == 2  # (both asked)
     assert wait_until(lambda: window.is_sleeping(tabs[1]), 3) and not window.is_sleeping(tabs[0])
+    assert wait_until(lambda: tabs[0].id in feature.declined, 3)  # (its page's answer can be the later one)
     assert feature.check() == 0  # (tabs[0], which said no, isn't asked again)
     # Turned off in Settings: nothing sleeps
     window.activate_tab(tabs[0])
@@ -3830,7 +3831,7 @@ def test_right_clicking_a_link_doesnt_select_it(window, site):
     pause(0.8)
     proxy = tab.view.focusProxy()
     shown = []
-    real_popup = QMenu.popup
+    real_popup, as_it_was = QMenu.popup, QMenu.__dict__["popup"]
 
     def right_click(selector):
         x = run_js(tab.view, f"document.querySelector({selector!r}).getBoundingClientRect().left + 5")
@@ -3854,7 +3855,7 @@ def test_right_clicking_a_link_doesnt_select_it(window, site):
         run_js(tab.view, "getSelection().selectAllChildren(document.querySelector('h1'))")
         assert right_click("a") == "Links"  # (what you'd selected yourself stays)
     finally:
-        QMenu.popup = real_popup
+        QMenu.popup = as_it_was  # (what the class itself holds: put back as real_popup, no menu could open after)
 
 
 def _ask_for_notifications(view):

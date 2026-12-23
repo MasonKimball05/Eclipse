@@ -17,6 +17,9 @@ SETTING = "whats_new_seen"
 NOTES = """
 ## This week
 
+- **Moons**: pull a piece off any page (a score, a build's status, a price) and it floats over your other apps in a tiny
+  window, still live. There are timers, clocks, weather, notes and the next eclipse too. View → *New Moon…* shows every
+  kind, and Settings → Moons has all of yours.
 - **Easier to find your way in the sidebar**: an open folder is one card around its tabs, and when the tab you're on
   has scrolled out of sight, a pill points to it. Click it to go there, and again to go back. The Favorite you're on
   has a ring around it, and something new shows as a dot.

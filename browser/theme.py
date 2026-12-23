@@ -104,6 +104,11 @@ class Theme:
         return QColor("#242428") if self.dark else QColor("#ffffff")
 
     @property
+    def menu(self) -> QColor:
+        """A menu's: a panel with a little of the Space's color in it."""
+        return mix(self.panel, self.accent, 0.10 if self.dark else 0.05)
+
+    @property
     def panel_text(self) -> QColor:
         return QColor("#f2f2f4") if self.dark else QColor("#1d1d22")
 
@@ -1126,6 +1131,7 @@ def stylesheet(t: Theme) -> str:
         background: {rgba(t.accent)}; color: {rgba(t.on_accent)}; font-weight: 600; padding: 8px 20px;
     }}
     *[panel="true"] QPushButton#Primary:hover {{ background: {rgba(t.accent, 0.85)}; }}
+    *[panel="true"] QPushButton#Primary:disabled {{ background: {rgba(t.accent, 0.35)}; color: {rgba(t.on_accent, 0.6)}; }}
     *[panel="true"] QPushButton#Segment:checked {{
         background: {rgba(t.accent)}; color: {rgba(t.on_accent)};
     }}
@@ -1198,9 +1204,9 @@ def stylesheet(t: Theme) -> str:
     }}
 
     QMenu {{
-        background: {panel}; border: 1px solid {panel_line}; border-radius: 10px; padding: 5px;
+        background: {rgba(t.menu)}; border: 1px solid {panel_line}; border-radius: 12px; padding: 6px;
     }}
-    QMenu::item {{ color: {panel_text}; padding: 6px 22px 6px 8px; border-radius: 6px; font-size: 13px; }}
+    QMenu::item {{ color: {panel_text}; padding: 6px 22px 6px 8px; border-radius: 7px; font-size: 13px; }}
     QMenu::item:selected {{ background: {rgba(t.accent)}; color: {rgba(t.on_accent)}; }}
     QMenu::item:disabled {{ color: {panel_dim}; background: transparent; }}
     QMenu::separator {{ height: 1px; background: {panel_line}; margin: 4px 6px; }}
@@ -1258,6 +1264,9 @@ def stylesheet(t: Theme) -> str:
         background: {tile}; color: {text}; border: none; border-radius: 7px; padding: 5px 9px; font-size: 13px;
         selection-background-color: {rgba(t.accent, 0.45)}; selection-color: {panel_text};
     }}
+    #LittleSuggestions {{ {floating} border-radius: 10px; outline: 0; padding: 4px; font-size: 13px; }}
+    #LittleSuggestions::item {{ border-radius: 6px; padding: 0 6px; color: {panel_text}; }}
+    #LittleSuggestions::item:selected {{ background: {rgba(t.panel_text, 0.1)}; color: {panel_text}; }}
     QPushButton#LittleOpen, QPushButton#LittleWhere {{
         background: {rgba(control)}; color: {rgba(on_control_)}; border: none; font-size: 12px; font-weight: 600;
     }}

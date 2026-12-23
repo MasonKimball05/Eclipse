@@ -20,6 +20,7 @@ from . import storage
 from .features import Feature, LibrarySection
 from .highlights import page_key
 from .models import display_host, new_id
+from .page_menu import menu_item
 from .reader import EXTRACT, MIN_TEXT, WORLD, ReaderView
 
 SCHEME = "article:"
@@ -312,7 +313,7 @@ class ReadLaterFeature(Feature):
         link = request.linkUrl()
         if link.isValid() and link.scheme() in ("http", "https"):
             address, text = bytes(link.toEncoded()).decode(), request.linkText()
-            menu.addAction("Read Link Later", lambda: self.save_link(address, text))
+            menu_item(menu.addAction("Read Link Later", lambda: self.save_link(address, text)), "link more", "ph.bookmark-simple")
 
     def commands(self):
         return [("Read Later: Save This Page", "ph.bookmark-simple", self.save_tab),

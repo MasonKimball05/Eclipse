@@ -19,7 +19,7 @@ from PyQt6.QtCore import QObject, QPoint, QRect, Qt, QTimer
 from PyQt6.QtGui import QColor, QCursor, QPainter, QRegion, QWindow
 from PyQt6.QtWidgets import QWidget
 
-from . import native
+from . import macos, native
 from .models import PINNED, TODAY, Folder, Tab, walk_tabs
 from .sidebar_common import is_away, tab_icon, tab_scale
 from .tab_titles import shown_title
@@ -157,6 +157,14 @@ class NativeSidebarBody(QObject):
         self.page.close()
 
     # --- What it shows -------------------------------------------------------------------------------------
+
+    def see_through(self, on):
+        """Not seen, though it's there: while a picture of the sidebar slides in. (Over all Qt draws, it was in its place
+        at once, on the page, with the sidebar still to come under it.)"""
+        view = self.page.view()
+        if view:
+            macos._send(ctypes.c_void_p(view), "setAlphaValue:", 0.0 if on else 1.0, restype=None,
+                        argtypes=(ctypes.c_double,))
 
     def schedule(self):
         """Something changed: sent once the event loop's next pass comes (many changes, one message)."""

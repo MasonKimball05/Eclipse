@@ -32,6 +32,7 @@ from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineScript
 
 from .features import Feature
 from .models import display_host
+from .page_menu import menu_item
 from .timefmt import portable
 
 SETTING = "page_watches"
@@ -620,7 +621,7 @@ class PageWatchFeature(Feature):
         if not self._watchable(view.url().toString()) or view.page().profile().isOffTheRecord():
             return []  # (nor a private window's page: watched, it was kept for good, and looked at with your logins)
         tab = next((t for t in self.window.store.all_tabs() if t.view is view), None)
-        action = QAction("Watch This", menu)
+        action = menu_item(QAction("Watch This", menu), "selection", "ph.bell-ringing")
         action.triggered.connect(lambda: self.watch_selection(view, tab))
         return [action]
 
