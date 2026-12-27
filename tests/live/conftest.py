@@ -212,6 +212,14 @@ def in_the_background(qapp):
     qapp.removeEventFilter(behind)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def things_move():
+    """The tests watch things move, whatever this Mac's Reduce Motion says: GitHub's have it on, where a fade is over
+    before it's looked at. (A test of Reduce Motion turns it on itself.)"""
+    from browser import motion
+    motion._reduce_motion, motion._reduced = lambda: False, None
+
+
 @pytest.fixture(scope="session")
 def site(tmp_path_factory):
     """http://127.0.0.1:<port>/ serving tests/live/site (plus a generated sound for Now Playing)."""

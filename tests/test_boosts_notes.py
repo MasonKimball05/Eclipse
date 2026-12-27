@@ -108,6 +108,7 @@ def test_a_zap_can_be_taken_back_and_a_newer_boost_still_loads(store):
 
 def test_whats_pasted_from_a_page_looks_like_the_note(data_dir):
     from PyQt6.QtCore import QMimeData
+    from PyQt6.QtGui import QFont, QFontInfo
     from browser.notes import NoteEditor, new_note_url, pasted, to_markdown
     editor = NoteEditor(new_note_url())
     editor.insertPlainText("Mine: ")
@@ -129,9 +130,14 @@ def test_whats_pasted_from_a_page_looks_like_the_note(data_dir):
         block = block.next()
     assert words == "Mine: Black link boldonetwo"
     said = to_markdown(editor.document())
-    # (a font with no bold of its own lost it)
-    assert to_markdown(pasted("<p style=\"font-family:'Apple Chancery'\">so <b>bold</b></p>")).strip() == "so **bold**"
-    assert "[link](https://example.com/a)" in said and "**bold**" in said and "- one" in said and "x.png" not in said
+    assert "[link](https://example.com/a)" in said and "- one" in said and "x.png" not in said
+    # (Qt writes bold as the font can draw it, and GitHub's Windows has none that can, with no screen: only its words then)
+    bold = QFont(editor.document().defaultFont())
+    bold.setBold(True)
+    b = "**" if QFontInfo(bold).bold() else ""
+    assert f"{b}bold{b}" in said
+    # (from a font with no bold or upright letters of its own, it was lost, or all of it slanted)
+    assert to_markdown(pasted("<p style=\"font-family:'Apple Chancery'\">so <b>bold</b></p>")).strip() == f"so {b}bold{b}"
 
 
 def test_links_in_a_note_open(data_dir):
