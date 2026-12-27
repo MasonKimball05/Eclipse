@@ -12,6 +12,7 @@ def test_a_translation_is_dropped_when_its_page_closes(qapp):
     translator = Translator.__new__(Translator)
     translator.browser = Browser()
     translator._jobs, translator._translated, translator._watched = {}, set(), set()
+    translator._on = {}
     job = _Job(object(), [], "English")
     job.requests = [Request(), Request()]
     translator._jobs[7] = job

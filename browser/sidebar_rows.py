@@ -3,7 +3,7 @@
 
 import qtawesome as qta
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, QRectF, QSize, QTimer, Qt
+from PyQt6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Qt
 from PyQt6.QtGui import (QBrush, QColor, QConicalGradient, QDrag, QFont, QFontMetrics, QIcon, QPainter, QPen,
                          QPixmap)
 from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QToolTip
@@ -11,10 +11,11 @@ from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QSizePoli
 from .models import PINNED, TODAY, display_host, walk_tabs
 from .sidebar_common import (GITHUB_SECTION_ICONS, HoverFade, INDENT, ROW_BUTTON, ROW_BUTTON_ICON,
                              row_font_size, row_height, row_icon_size,
-                             ROW_SPACING, TABS_MIME, TAB_MIME, WAKE_AHEAD_MS, _row_icon, _with_alpha, compact,
+                             ROW_SPACING, TABS_MIME, TAB_MIME, Tipped, WAKE_AHEAD_MS, _row_icon, _with_alpha, compact, folder_tip,
                              home_icon, is_away, left_its_site, repolish, tab_icon)
+from .shortcuts import for_here, with_yours
 from .tab_titles import shown_title
-from .theme import faded_title, plain_tip
+from .theme import faded_title, rgba, set_plain_tip
 
 
 def dragged_together(widget) -> list:
@@ -366,7 +367,8 @@ class TabRow(HoverFade, DraggableTab, QFrame):
         if event.type() == QEvent.Type.ToolTip:
             pos = event.pos()
             part = self._part_at(pos)
-            tip = {"close": ("Unload Tab" if self.kind == PINNED else "Close Tab"),
+            tip = {"close": "Unload Tab" if self.kind == PINNED else with_yours(for_here("Close Tab (⌘W)"))
+                   if self.tab is self.browser.current_tab else "Close Tab",
                    "audio": "Unmute Tab" if self._muted else "Mute Tab",
                    "home": "Back to the pinned page"}.get(part)
             if tip is None and (self.parts.get("title", QRect()).contains(pos) or "title" not in self.parts):
@@ -387,6 +389,17 @@ class TabRow(HoverFade, DraggableTab, QFrame):
             self.update()
             return
         super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        """On its name or icon: renamed, right there. (On a button, it's two clicks of that.)"""
+        plain = not event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        if event.button() != Qt.MouseButton.LeftButton or not plain or self._part_at(event.position().toPoint()):
+            self.mousePressEvent(event)
+        elif "title" not in self.parts:
+            self.browser.rename_tab(self.tab)
+        else:
+            from .tab_rename import rename_at
+            rename_at(self.browser, self.tab, QRect(self.mapToGlobal(QPoint(0, 0)), self.size()), self.depth, self.shows_away)
 
     def mouseMoveEvent(self, event):
         self._set_part(self._part_at(event.position().toPoint()))
@@ -477,9 +490,13 @@ class FolderRow(HoverFade, QFrame):
         fresh = sum(1 for t in walk_tabs(self.folder.children) if t.fresh)
         # Only a Live Folder's new items get a count, like Arc; how many tabs a folder holds is in its tooltip
         self.count_text = f"{fresh} new" if fresh else ""
-        count = sum(1 for _ in walk_tabs(self.folder.children))
-        tip = f"{count} tab{'s' if count != 1 else ''}" if not self.folder.expanded else ""
-        self.setToolTip(f"{self.folder.name}\n{tip}".strip() if compact(self.browser) else tip)
+        tip = folder_tip(self.folder)
+        said = f"{self.folder.name}\n{tip}".strip() if compact(self.browser) else tip
+        if said:
+            set_plain_tip(self, said)  # (pages' titles are in it)
+        else:
+            self.setToolTip("")
+            self.setAccessibleDescription("")
         self.update()
 
     def paintEvent(self, event):
@@ -650,9 +667,22 @@ class FavoriteTile(HoverFade, DraggableTab, QToolButton):
         unread = self.tab.unread or self.tab.app_unread
         if unread:
             tip += f"\n{unread} unread"  # (the dot shows no number)
-        self.setToolTip(plain_tip(tip))
+        set_plain_tip(self, tip)
         self.setAccessibleName(self.tab.label)
         self.update()  # the unread badge
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.browser.tab_preview.hover(self)
+
+    def event(self, event):
+        # (its preview says it all, except on the tab you're on, which has none)
+        if (event.type() == QEvent.Type.ToolTip and self.browser.tab_preview.enabled
+                and self.tab is not self.browser.current_tab):
+            QToolTip.hideText()
+            event.ignore()
+            return True
+        return super().event(event)
 
     def _squeeze(self, size, ms, easing):
         from . import motion
@@ -666,6 +696,7 @@ class FavoriteTile(HoverFade, DraggableTab, QToolButton):
         if event.button() == Qt.MouseButton.LeftButton:
             from PyQt6.QtCore import QEasingCurve
             self._squeeze(0.84, 90, QEasingCurve.Type.OutQuad)
+        self.browser.tab_preview.dismiss()
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -674,6 +705,7 @@ class FavoriteTile(HoverFade, DraggableTab, QToolButton):
         super().mouseReleaseEvent(event)
 
     def leaveEvent(self, event):
+        self.browser.tab_preview.leave(self)
         if self.press != 1.0:  # (dragged away instead of clicked)
             from PyQt6.QtCore import QEasingCurve
             self._squeeze(1.0, 200, QEasingCurve.Type.OutCubic)
@@ -755,7 +787,7 @@ class FavoriteTile(HoverFade, DraggableTab, QToolButton):
         p.end()
 
 
-class SpaceDot(QToolButton):
+class SpaceDot(Tipped, QToolButton):
     """A Space's button at the bottom of the sidebar. Drop a tab (or several picked tabs) on it to move them to
     that Space, as in Arc; it lights up while one's held over it."""
 
@@ -834,7 +866,7 @@ class NewTabRow(HoverFade, QFrame):
         self.setFixedHeight(row_height())  # (and the tab size, which may have changed)
         self.icon_label.setFixedSize(size, size)
         self.icon_label.setPixmap(qta.icon("ph.plus", color=_with_alpha(color, 0.6)).pixmap(size, size))
-        self.text_label.setStyleSheet(f"color: rgba({color.red()},{color.green()},{color.blue()},150); "
+        self.text_label.setStyleSheet(f"color: {rgba(color, 150 / 255)}; "
                                       f"font-size: {row_font_size(13)}px;")
 
     def mousePressEvent(self, event):

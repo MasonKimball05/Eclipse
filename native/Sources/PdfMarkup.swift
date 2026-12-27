@@ -63,8 +63,12 @@ final class PdfMarkup: NSObject, ObservableObject, PDFViewDelegate, NSOpenSavePa
         view.document = document
         savedForm = form()
         NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: view)
+        // (one with a password shows no form till it's given: what's in it then was taken for something you'd typed)
+        NotificationCenter.default.addObserver(self, selector: #selector(unlocked), name: .PDFDocumentDidUnlock, object: document)
         pageChanged()
     }
+
+    @objc private func unlocked() { savedForm = form() }
 
     // --- What's been done ---------------------------------------------------------------------------------------
 

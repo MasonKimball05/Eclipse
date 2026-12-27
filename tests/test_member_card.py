@@ -148,7 +148,7 @@ def test_every_day_was_an_eclipses_too(qapp):
     browser = SimpleNamespace(open_url=opened.append, bring_to_front=lambda: None)
     link, said = mc.started_row(browser, {"since": "2026-12-22"})
     link.click()
-    assert link.text() == "December 22, 2026 ↗" and opened == [eclipse_on(date(2026, 12, 22)).page]
+    assert link.text() == "The 1889 Eclipse ↗" and said.startswith("December 22, 2026, with a stamp") and opened == [eclipse_on(date(2026, 12, 22)).page]
     assert said.endswith("December 22 was also the day of a total solar eclipse, in 1889, seen from Venezuela to Somalia.")
     assert mc.started_row(browser, {"since": "2026-08-12"})[1].endswith("a total solar eclipse that very day, seen from Greenland to Spain.")
     assert mc.started_row(browser, {"since": ""})[0].text() == ""

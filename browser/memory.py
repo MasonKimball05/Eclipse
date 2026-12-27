@@ -8,6 +8,7 @@ import sys
 SMALL_GB = 8  # this much or less counts as not much
 NORMAL, LOW, CRITICAL = 0, 1, 2  # (how short of memory it is: pressure())
 WINDOWS_LOW, WINDOWS_CRITICAL = 85, 93  # (Windows: the percentage of memory in use)
+LINUX_LOW, LINUX_CRITICAL = 85, 93  # (Linux's, not counting its caches)
 
 
 def total_gb() -> float:
@@ -37,9 +38,19 @@ def _windows_status():
     return None
 
 
+def _linux_used(path="/proc/meminfo") -> float:
+    """The percentage of memory in use: all but what Linux says it could give an app now (its caches count as free)."""
+    try:
+        with open(path) as lines:
+            said = {name: int(rest.split()[0]) for name, _, rest in (line.partition(":") for line in lines)}
+        return 100 * (1 - said["MemAvailable"] / said["MemTotal"])
+    except (OSError, ValueError, KeyError, IndexError, ZeroDivisionError):
+        return 0.0
+
+
 def pressure() -> int:
     """NORMAL, LOW or CRITICAL: how short of memory the machine is now (macOS's own memory pressure, as
-    Activity Monitor shows it; on Windows, how much of it's in use)."""
+    Activity Monitor shows it; on Windows and Linux, how much of it's in use)."""
     if sys.platform == "darwin":
         try:
             import ctypes
@@ -52,14 +63,20 @@ def pressure() -> int:
         except (OSError, AttributeError):
             pass
         return NORMAL
+    if sys.platform == "linux":
+        used = _linux_used()
+        return CRITICAL if used >= LINUX_CRITICAL else LOW if used >= LINUX_LOW else NORMAL
     status = _windows_status()
     if status is None:
         return NORMAL
     return CRITICAL if status.load >= WINDOWS_CRITICAL else LOW if status.load >= WINDOWS_LOW else NORMAL
 
 
+light = False  # (Low Memory Mode's on: low_memory.py)
+
+
 def small() -> bool:
-    return total_gb() <= SMALL_GB
+    return light or total_gb() <= SMALL_GB
 
 
 def kept(plenty: int, little: int) -> int:

@@ -10,7 +10,8 @@
 # (While Eclipse runs from source, "Eclipse" is the Python that runs it; a rebuilt app is a new app to the
 # Keychain, so the first read after a rebuild asks once. A signed release is recognized across updates.)
 #
-# On Windows the same calls keep them in Windows Credential Manager instead (windows_vault.py).
+# On Windows the same calls keep them in Windows Credential Manager instead (windows_vault.py), and on Linux in the
+# desktop's keyring (linux_vault.py).
 
 import ctypes
 import ctypes.util
@@ -18,7 +19,7 @@ import hashlib
 import os
 import sys
 
-from . import brand, windows_vault
+from . import brand, linux_vault, windows_vault
 
 SERVICE = f"{brand.NAME} Vault"
 OLD_SERVICE = f"{brand.OLD_INTERNAL_NAME} Vault"  # (before the rename: an item found here is moved over when read)
@@ -63,7 +64,7 @@ def _service() -> str:
 
 
 def available() -> bool:
-    return _sec is not None or windows_vault.available()
+    return _sec is not None or windows_vault.available() or linux_vault.available()
 
 
 def _windows_target(account, service=None):
@@ -128,6 +129,8 @@ def open_keychain(path: str):
 def store(account: str, secret: bytes, keychain=None) -> bool:
     if windows_vault.available():
         return windows_vault.store(_windows_target(account), secret, f"{brand.NAME}: {account}")
+    if linux_vault.available():
+        return linux_vault.store(_service(), account, secret, f"{brand.NAME}: {account}")
     if not available() or not secret:
         return False
     with _Refs() as refs:
@@ -144,6 +147,8 @@ def store(account: str, secret: bytes, keychain=None) -> bool:
 def load(account: str, keychain=None) -> bytes | None:
     if windows_vault.available():
         return windows_vault.load(_windows_target(account))
+    if linux_vault.available():
+        return linux_vault.load(_service(), account)
     if not available():
         return None
     found = _read(account, keychain, _service())
@@ -167,7 +172,7 @@ def _read(account, keychain, service) -> bytes | None:
 
 def delete(account: str, keychain=None) -> bool:
     done = _delete(account, keychain, _service())
-    if not _throwaway() and not windows_vault.available():
+    if not _throwaway() and _sec is not None:
         # (and any copy from before the rename, moved over only when read: a deleted passkey's private key stayed
         # there, under the old name)
         _delete(account, keychain, OLD_SERVICE)
@@ -177,6 +182,8 @@ def delete(account: str, keychain=None) -> bool:
 def _delete(account, keychain, service) -> bool:
     if windows_vault.available():
         return windows_vault.delete(_windows_target(account, service))
+    if linux_vault.available():
+        return linux_vault.delete(service, account)
     if not available():
         return False
     with _Refs() as refs:

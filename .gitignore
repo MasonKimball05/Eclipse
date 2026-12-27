@@ -11,3 +11,5 @@ native/EclipseKit/.swiftpm/
 native/EclipseApp/EclipseApp.xcodeproj/
 native/EclipseApp/Generated/
 native/EclipseApp/build/
+# run-linux.sh's Python
+/.venv/

@@ -69,6 +69,14 @@ def test_ytdlp_video_mp4_caps_height_and_prefers_h264():
     assert "--no-playlist" in args and args[-2:] == ["--", "https://youtu.be/x"]
 
 
+def test_ytdlp_4k_is_4k_when_its_asked_for():
+    """YouTube's H.264 stops at 1080p, and H.264 came first whatever you chose."""
+    choice = lambda **kw: (lambda a: a[a.index("-f") + 1])(_args(**kw))  # noqa: E731
+    assert choice(max_height=2160).startswith("bv*[height<=?2160][height>1080][vcodec^=avc]+ba[ext=m4a]/"
+                                              "bv*[height<=?2160][height>1080][ext=mp4]+ba[ext=m4a]/")
+    assert "height>1080" not in choice(max_height=1080) + choice(max_height=0)
+
+
 def test_ytdlp_audio_formats():
     mp3 = _args(kind="audio", audio_format="mp3")
     assert mp3[mp3.index("--audio-format") + 1] == "mp3" and "--embed-thumbnail" in mp3
@@ -285,3 +293,33 @@ def test_a_playlist_with_one_video_unavailable_is_done_with_the_rest(qapp, tmp_p
     assert wait_until(lambda: item.state != "running", 5)
     assert item.state == "done" and item.path == str(files[-1])
     assert item.status == "Done · 2 of 3 · 1 couldn't be downloaded: Private video"
+
+
+@pytest.mark.parametrize("text, url", [
+    ("16:9", None), ("14:30", None), ("3000:1", None), ("myserver:8080", "http://myserver:8080"),
+    ("президент.рф", "https://президент.рф"), ("example.xn--p1ai", "https://example.xn--p1ai"), ("привет.как", None)])
+def test_ratios_and_times_are_searched_and_other_alphabets_open(text, url):
+    assert to_url(text) == url
+
+
+def test_a_profile_can_be_named_in_any_alphabet():
+    from browser.storage import profile_name
+    assert [profile_name(n) for n in ("Work Stuff", " École ", "学校", "Учёба", "हिन्दी", "../a/b", "!!!")] == [
+        "work-stuff", "école", "学校", "учёба", "हिन्दी", "a-b", ""]
+
+
+def test_an_and_sign_shows_in_a_menus_own_menus(qapp):
+    from browser.theme import PlainMenu
+    menu = PlainMenu()
+    sub = menu.addMenu("Q&A")
+    assert sub.title() == "Q&&A" and sub.addAction("AT&T").text() == "AT&&T" and menu.actions()[0].menu() is sub
+
+
+def test_a_profile_no_space_uses_is_still_cleared(data_dir):
+    from browser import storage
+    folder = storage.profile_dir("bank")
+    (folder / storage.SITE_DATA_FOLDERS[0]).mkdir(parents=True)
+    storage.ask_to_clear_site_data(folder)
+    assert storage.profiles_kept() == ["bank"]
+    storage.clear_unopened_site_data.__wrapped__()
+    assert not (folder / storage.SITE_DATA_FOLDERS[0]).exists() and not (folder / storage.CLEAR_SITE_DATA).exists()

@@ -11,10 +11,10 @@ import json
 import re
 import time
 
-from PyQt6.QtCore import QUrl
-from PyQt6.QtWebEngineCore import QWebEngineScript
+from PyQt6 import sip
+from PyQt6.QtCore import QTimer, QUrl
 
-from . import storage
+from . import storage, webengine
 from .features import Feature
 from .models import display_host, new_id
 from .page_menu import menu_item
@@ -23,17 +23,21 @@ FILE = "highlights.json"
 NOTES_SETTING = "highlight_notes"  # ({site: the note:<id> its highlights are kept in})
 CONTEXT = 40  # (characters either side of a highlight kept to find it again)
 MAX_TEXT = 2000  # (a highlight's own text, at most)
-WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+AGAIN_MS = (1200, 3000)  # (a page whose words come after it loads is looked over again, this much later each time)
+WORLD = webengine.OURS
 MARK_STYLE = "background: rgba(255, 214, 10, 0.45); color: inherit; border-radius: 2px; padding: 0;"
 
 # The page's text as one string, each text node's place in it, and a range from places in it back to the nodes.
 _TEXT = r"""
-function eclipseTextNodes() {
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {acceptNode(node) {
+function eclipseWalker(root) {  // (its text, and none of its scripts' and styles')
+  return document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode(node) {
     const tag = node.parentElement && node.parentElement.tagName;
     return tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEXTAREA"
       ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
   }});
+}
+function eclipseTextNodes() {
+  const walker = eclipseWalker(document.body);
   const nodes = [];
   let text = "";
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -45,8 +49,8 @@ function eclipseTextNodes() {
 function eclipseMark(range, id) {
   // Each text node the range covers, wrapped on its own (a range across elements can't be wrapped whole)
   const marks = [];
-  const walker = document.createTreeWalker(range.commonAncestorContainer.nodeType === 3
-    ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+  const walker = eclipseWalker(range.commonAncestorContainer.nodeType === 3
+    ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer);
   const covered = [];
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (range.intersectsNode(node)) covered.push(node);
@@ -59,14 +63,14 @@ function eclipseMark(range, id) {
     if (start > 0) node = node.splitText(start);
     const mark = document.createElement("mark");
     mark.dataset.eclipseHighlight = id;
-    mark.setAttribute("style", "STYLE");
+    mark.setAttribute("style", "MARK_CSS");
     node.parentNode.insertBefore(mark, node);
     mark.appendChild(node);
     marks.push(mark);
   }
   return marks.length;
 }
-""".replace("STYLE", MARK_STYLE)
+""".replace("MARK_CSS", MARK_STYLE)
 
 # The selection: its text and what's either side, marked, and told back
 SELECTION = _TEXT + r"""
@@ -76,16 +80,22 @@ SELECTION = _TEXT + r"""
   const range = selection.getRangeAt(0);
   // (the range's own text, as the page's text nodes have it: the selection's is as drawn, its spaces and lines between
   // paragraphs changed, so a highlight across two was never found again)
-  const text = range.toString();
+  // (and from the same nodes it's looked for in later: range.toString() has a <style>'s rules in it too)
+  const all = eclipseTextNodes();
+  const place = (container, offset) => {
+    const at = document.createRange();
+    at.setStart(container, offset);
+    for (const n of all.nodes) {
+      if (n.node === container) return n.start + offset;
+      if (at.comparePoint(n.node, 0) >= 0) return n.start;  // (the first text after it)
+    }
+    return all.text.length;
+  };
+  const from = place(range.startContainer, range.startOffset), to = place(range.endContainer, range.endOffset);
+  const text = all.text.slice(from, to);
   if (!text.trim()) return null;
-  const before = document.createRange();
-  before.setStart(document.body, 0);
-  before.setEnd(range.startContainer, range.startOffset);
-  const after = document.createRange();
-  after.setStart(range.endContainer, range.endOffset);
-  after.setEnd(document.body, document.body.childNodes.length);
-  const found = {text: text.slice(0, MAX), prefix: before.toString().slice(-CONTEXT),
-                 suffix: after.toString().slice(0, CONTEXT)};
+  const found = {text: text.slice(0, MAX), prefix: all.text.slice(Math.max(0, from - CONTEXT), from),
+                 suffix: all.text.slice(to, to + CONTEXT)};
   const marked = eclipseMark(range, ID);
   selection.removeAllRanges();
   return marked ? found : null;
@@ -123,6 +133,14 @@ APPLY = _TEXT + r"""
     if (eclipseMark(range, h.id)) done++;
   }
   return done;
+})();
+"""
+
+SCROLL_TO = r"""
+(() => {
+  const mark = document.querySelector('mark[data-eclipse-highlight="' + CSS.escape(ID) + '"]');
+  if (mark) mark.scrollIntoView({block: 'center'});
+  return !!mark;
 })();
 """
 
@@ -178,6 +196,10 @@ class Store:
 
     def remove(self, item):
         self.items = [h for h in self.items if h.get("id") != item.get("id")]
+        self.save()
+
+    def put_back(self, item):
+        self.items = sorted([*self.items, item], key=lambda h: h.get("created") or 0)
         self.save()
 
     def overlapping(self, url, selected: str) -> dict | None:
@@ -243,6 +265,7 @@ class HighlightsFeature(Feature):
     def __init__(self, window):
         super().__init__(window)
         self.store = Store()
+        self._going_to = None  # (a highlight picked in ⌘T: its page scrolls to it once it's marked)
 
     # --- On the page ---------------------------------------------------------------------------------------
 
@@ -257,7 +280,7 @@ class HighlightsFeature(Feature):
         existing = self.store.overlapping(url, text)
         if existing is not None:
             action = menu_item(QAction("Remove Highlight", menu), "selection", "ph.eraser")
-            action.triggered.connect(lambda: self.remove(existing, view))
+            action.triggered.connect(lambda: self.take_off(existing, view))
         else:
             action = menu_item(QAction("Highlight", menu), "selection", "ph.marker-circle")
             action.triggered.connect(lambda: self.highlight_selection(view))
@@ -276,10 +299,31 @@ class HighlightsFeature(Feature):
                 return
             item = self.store.add(url, title, found, item_id)
             self.add_to_note(item)
-            self.window.toast(f"Highlighted · in “Highlights from {site_of(url)}”", lambda: self.remove(item, view))
+            papers = self.window.feature("constellations")
+
+            def say(where, undo):
+                self.window.toast(f"Highlighted, and quoted in “{where}”" if where else f"Highlighted · in “Highlights from {site_of(url)}”",
+                                  lambda: (self.remove(item, view), undo and undo()))
+            if papers is not None:
+                papers.highlighted(view, item, say)
+            else:
+                say("", None)
             if done is not None:
                 done(item)
         view.page().runJavaScript(source, WORLD, kept)
+
+    def take_off(self, item, view=None):
+        """Remove Highlight: it, its mark and its line in the site's note, with an Undo."""
+        self.remove(item, view)
+
+        def undo():
+            if all(h.get("id") != item["id"] for h in self.store.items):
+                self.store.put_back(item)
+                self.add_to_note(item)
+                for tab in self.window.store.all_tabs():
+                    if tab.view is not None and hasattr(tab.view, "page") and page_key(tab.view.url().toString()) == item["url"]:
+                        self.show_on(tab.view)
+        self.window.toast("Highlight removed", undo)
 
     def remove(self, item, view=None):
         self.store.remove(item)
@@ -289,18 +333,44 @@ class HighlightsFeature(Feature):
             if other is not None and hasattr(other, "page") and page_key(other.url().toString()) == item["url"]:
                 other.page().runJavaScript(_script(UNMARK, ID=json.dumps(item["id"])), WORLD)
 
-    def show_on(self, view):
-        """This page's highlights, marked (as it finishes loading)."""
-        if view is None or not hasattr(view, "page") or not self._usable(view):
+    def show_on(self, view, again=AGAIN_MS):
+        """This page's highlights, marked (as it finishes loading, and `again` till they're all there)."""
+        if view is None or sip.isdeleted(view) or not hasattr(view, "page") or not self._usable(view):
             return
+        key = page_key(view.url().toString())
         items = self.store.for_page(view.url().toString())
         if items:
             payload = json.dumps([{k: h[k] for k in ("id", "text", "prefix")} for h in items])
-            view.page().runJavaScript(_script(APPLY, HIGHLIGHTS=payload), WORLD)
+
+            def marked(count):
+                if sip.isdeleted(view) or page_key(view.url().toString()) != key:
+                    return
+                wanted = self._going_to
+                if wanted is not None and wanted["url"] == key:
+                    view.page().runJavaScript(_script(SCROLL_TO, ID=json.dumps(wanted["id"])), WORLD, there)
+                if again and (count or 0) < len(items):
+                    QTimer.singleShot(again[0], lambda: not sip.isdeleted(view) and page_key(view.url().toString()) == key
+                                      and self.show_on(view, again[1:]))
+
+            def there(found):
+                if found or not again:
+                    self._going_to = None
+            view.page().runJavaScript(_script(APPLY, HIGHLIGHTS=payload), WORLD, marked)
 
     def load_finished(self, tab, ok):
         if ok and tab is not None:
             self.show_on(tab.view)
+
+    def url_changed(self, tab, url):
+        # (a site that goes from page to page without loading one: its next page's are marked too)
+        view = getattr(tab, "view", None)
+        if view is not None and hasattr(view, "page") and not view.page().isLoading():
+            self.show_on(view)
+
+    def go_to(self, item, open_page):
+        """Its page, opened, at the highlight."""
+        self._going_to = item
+        open_page()
 
     # --- The site's note -----------------------------------------------------------------------------------
 
@@ -326,10 +396,10 @@ class HighlightsFeature(Feature):
         if editor is not None:
             editor.save()  # (anything typed there first)
         path = _path(note_url)
-        text = path.read_text() if path.exists() else ""
+        text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
         storage.write_text(path, change(text))
         if editor is not None:
-            editor.setMarkdown(path.read_text())
+            editor.load(path.read_text(encoding="utf-8", errors="replace"))
             editor.document().setModified(False)
 
     def add_to_note(self, item):
@@ -373,7 +443,8 @@ class HighlightsFeature(Feature):
             seen.add(key)
             text = " ".join(item["text"].split())
             found.append(Result(f"“{text[:90]}”", f"Highlight · {item.get('title') or site_of(item['url'])}",
-                                "Highlight", bar._icon("ph.highlighter-circle"), bar._open(item["url"])))
+                                "Highlight", bar._icon("ph.highlighter-circle"),
+                                lambda i=item, go=bar._open(item["url"]): self.go_to(i, go)))
         return found
 
     def commands(self):

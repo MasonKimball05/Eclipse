@@ -3,6 +3,8 @@
 # (A part of MainWindow, kept in a file of its own: window.py's MainWindow takes it in. Its methods use the
 # window's own attributes as if they were written there.)
 
+import sys
+
 import qtawesome as qta
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, Qt
@@ -39,8 +41,15 @@ class Menus:
         the archive. Opened as a new tab in whatever Space you were in, it stayed in the archive (a second click made
         a second tab), in a Space with another profile, maybe."""
         space = self.store.space(entry.get("space_id")) or self.store.active_space
-        tab = Tab(entry["url"], entry.get("title") or "")
+        if self.store.room(entry["url"].removeprefix("constellation:")) is not None and self.feature("constellations"):
+            self.open_url(entry["url"])
+            return
         self.store.archive = [a for a in self.store.archive if a != entry]
+        if (already := self.open_editor(entry["url"])) is not None:
+            self.activate_tab(already)
+            self.store.schedule_save()
+            return
+        tab = Tab(entry["url"], entry.get("title") or "")
         self.store.add_tab(tab, TODAY, space, 0)
         if space is not self.store.active_space:
             self.switch_space(space)
@@ -89,7 +98,7 @@ class Menus:
             ("Print…", "ph.printer", self.print_page),
             ("Save as PDF", "ph.file-pdf", self.save_pdf),
             ("Save Page As", "ph.floppy-disk", self.save_page),
-            ("Share Page (AirDrop, Messages, Mail…)", "ph.share", self.share_page),
+            ("Share Page (AirDrop, Messages, Mail…)" if sys.platform == "darwin" else "Share Page…", "ph.share", self.share_page),
             ("Copy Screenshot of What's on Screen", "ph.camera", self.copy_screenshot),
             ("Save Screenshot of the Whole Page", "ph.camera", self.save_page_screenshot),
             ("Copy Links of Today's Tabs", "ph.list-bullets", self.copy_today_links),
@@ -118,6 +127,7 @@ class Menus:
             ("Keyboard Shortcuts", "ph.keyboard", lambda: self.open_settings("shortcuts")),
             ("Back Up Everything", "ph.archive-box", self.back_up),
             ("Restore from Backup", "ph.clock-counter-clockwise", self.restore_backup),
+            ("Show Copies from Before Updates", "ph.clock-counter-clockwise", self.show_update_copies),
             ("Download Video from This Page", "ph.film-strip", self.download_video),
             ("Show Downloads", "ph.download-simple", self.show_downloads),
             ("Download Settings", "ph.gear-six", self.download_settings),
@@ -228,7 +238,7 @@ class Menus:
         add(view, "Developer Tools", "Ctrl+Alt+I", self.open_devtools)
         add(view, "Developer Console", "Ctrl+Alt+J", self.toggle_dev_console)
         view.addSeparator()
-        self.adblock_action = QAction("Block Ads & Trackers", self, checkable=True)
+        self.adblock_action = QAction("Block Ads && Trackers", self, checkable=True)
         self.adblock_action.setChecked(self.adblock.enabled)
         self.adblock_action.triggered.connect(lambda _=False: self.toggle_adblock())
         view.addAction(self.adblock_action)
@@ -349,7 +359,7 @@ class Menus:
             if action.property(shortcuts.DYNAMIC):
                 menu.removeAction(action)
                 action.deleteLater()
-        front = QApplication.activeWindow()
+        front = QApplication.activeWindow() or (self if self.isActiveWindow() else None)
         for window in self._open_windows():
             item = menu.addAction(window.windowTitle() or brand.NAME)
             item.setProperty(shortcuts.DYNAMIC, True)
@@ -392,9 +402,11 @@ class Menus:
         for space in self.store.spaces:
             item = menu.addAction(space.name, lambda s=space: (self.bring_to_front(), self.switch_space(s)))
             item.setCheckable(True)
-            item.setChecked(space is self.store.active_space)
+            item.setChecked(space is self.store.outer_space)
 
     def apply_shortcuts(self):
         """The menu items' shortcuts, with yours (Settings → Keyboard Shortcuts) in place of their own."""
         shortcuts.apply(self.menuBar(), self.store.settings.get(shortcuts.SETTING, {}))
         self.emit("shortcuts_changed")
+        if (side := getattr(getattr(self, "sidebar", None), "native", None)) is not None:
+            side.schedule()  # (its tooltips name them)

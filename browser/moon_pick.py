@@ -61,7 +61,7 @@ PICK = r"""
     'padding:2px 7px;border-radius:6px;font:' + FONT), banner = made('top:12px;left:50%;transform:translateX(-50%);' +
     'background:#18181b;color:#fff;font:' + FONT + ';font-size:13px;padding:8px 14px;border-radius:999px;' +
     'box-shadow:0 6px 24px rgba(0,0,0,.3);white-space:nowrap');
-  banner.textContent = 'Click a piece of the page to see it as a Moon · Esc to stop';
+  banner.textContent = __ASKS__;
   // (what's in a frame can't be heard from out here: the frame itself is what's pointed at)
   const style = document.createElement('style');
   style.textContent = '* { cursor: crosshair !important } iframe { pointer-events: none !important }';
@@ -200,8 +200,11 @@ PICK = r"""
 """
 
 
-def pick_script(token: str) -> str:
-    return PICK.replace("__TOKEN__", token).replace("__PICKED__", PICKED).replace("__OVER__", PICK_OVER) \
+def pick_script(token: str, name="") -> str:
+    """`name`: the Moon it's for, if there's one already."""
+    asks = f"Click where {name[:40]} should be now · Esc to stop" if name else \
+        "Click a piece of the page to see it as a Moon · Esc to stop"
+    return PICK.replace("__ASKS__", json.dumps(asks)).replace("__TOKEN__", token).replace("__PICKED__", PICKED).replace("__OVER__", PICK_OVER) \
         .replace("__HELD__", PICK_HELD)
 
 
@@ -244,7 +247,7 @@ class PickCard(QFrame):
     """Beside the piece that's held: the Moon it'd make, and what to do about it. `size_of(QSize) -> QSize`: how big a
     Moon that size of piece makes."""
 
-    def __init__(self, view, size_of, call):
+    def __init__(self, view, size_of, call, again=False):
         super().__init__(view)
         self.view, self.size_of = view, size_of
         self.setObjectName("PickCard")
@@ -264,8 +267,10 @@ class PickCard(QFrame):
         row.setSpacing(6)
         self.smaller = self._button("Smaller", "ph.minus-bold", "A smaller piece (↓)", lambda: call("smaller"))
         self.bigger = self._button("Bigger", "ph.plus-bold", "A bigger piece (↑)", lambda: call("bigger"))
-        self.cancel = self._button("Cancel", None, "Don't make a Moon (Esc)", lambda: call("cancel"))
-        self.make = self._button("Make Moon", "ph.moon-fill", "Make it (Return, or click the piece again)",
+        self.cancel = self._button("Cancel", None, "Leave the Moon as it is (Esc)" if again else "Don't make a Moon (Esc)", lambda: call("cancel"))
+        self.make = self._button("Use This Piece" if again else "Make Moon", "ph.moon-fill",
+                                 "Make it (Return, or click the piece again)" if not again else
+                                 "The Moon shows this from now on (Return, or click the piece again)",
                                  lambda: call("make"))
         self.make.setObjectName("PickMake")
         for button in (self.smaller, self.bigger):

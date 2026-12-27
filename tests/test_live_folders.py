@@ -301,3 +301,17 @@ def test_a_guessed_feed_that_isnt_one_falls_back_to_the_page():
     assert asked == ["https://blog.example/@writer.rss", "https://blog.example/@writer",
                      "https://blog.example/feeds/writer.xml"]
     assert results == [([("Hi", "https://blog.example/hi")], "Writer")]
+
+
+def test_a_calendars_reminders_called_off_events_and_odd_dates():
+    import datetime
+    from browser.live_folders import upcoming_events
+    event = lambda *lines: "\n".join(["BEGIN:VEVENT", *lines, "END:VEVENT"])  # noqa: E731
+    text = "\n".join(["BEGIN:VCALENDAR",
+                      event("UID:a", "SUMMARY:Thesis meeting", "DTSTART:20260305T100000", "BEGIN:VALARM", "ACTION:EMAIL",
+                            "UID:z", "SUMMARY:Alarm notification", "END:VALARM", "LOCATION:Lab"),
+                      event("UID:b", "SUMMARY:Called off", "STATUS:CANCELLED", "DTSTART:20260306T100000"),
+                      event("UID:c", "SUMMARY:No date", "DTSTART:00010101T000000Z"),
+                      event("UID:d", "SUMMARY:Lunch", "DTSTART:20260307T120000"), "END:VCALENDAR"])
+    found = upcoming_events(text, now=datetime.datetime(2026, 3, 4))
+    assert [title.split(" · ")[1] for title, _link in found] == ["Thesis meeting", "Lunch"]

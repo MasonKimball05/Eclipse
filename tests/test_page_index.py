@@ -160,3 +160,70 @@ def test_citations_link_only_to_the_pages_given():
     assert "evil.example" not in shown and "this" in shown  # (a link the answer made up keeps its words only)
     assert "[3]" in shown and "[3](" not in shown  # (no such page)
     assert "**Sources**" in shown and "[Two x](https://b.example/two)" in shown
+
+
+def _on_disk(path):
+    return b"".join(p.read_bytes() for p in path.parent.glob(path.name + "*"))
+
+
+def test_what_is_cleared_or_kept_out_leaves_nothing_on_the_disk(tmp_path, qapp):
+    from PyQt6.QtCore import QObject
+    parent = QObject()
+    index = PageIndex(_Browser(), path=tmp_path / "pages.db", parent=parent)
+    try:
+        index._writes.put(("add", "https://a.example/1", "One", "zanzibarword " * 40))
+        index._writes.put(("add", "https://b.example/2", "Two", "quixoticword " * 40))
+        _wait(index, 2)
+        index.skip_site("a.example")
+        _wait(index, 1)
+        index._writes.put(("still_seen", "x", 0))  # (one more job: the one before it is wholly done)
+        end = time.time() + 5
+        while b"zanzibar" in _on_disk(index.path) and time.time() < end:
+            time.sleep(0.05)
+        assert b"zanzibar" not in _on_disk(index.path) and b"quixotic" in _on_disk(index.path)
+        index.clear()
+        _wait(index, 0)
+        end = time.time() + 5
+        while b"quixotic" in _on_disk(index.path) and time.time() < end:
+            time.sleep(0.05)
+        assert b"quixotic" not in _on_disk(index.path)
+    finally:
+        index.shutdown()
+
+
+def test_a_default_let_back_in_can_be_kept_out_again(tmp_path, qapp):
+    from PyQt6.QtCore import QObject
+    parent = QObject()
+    browser = _Browser()
+    index = PageIndex(browser, path=tmp_path / "pages.db", parent=parent)
+    try:
+        page_index.unskip(browser.store.settings, "chase.com")
+        assert indexable("https://chase.com/x", skipped_sites(browser.store.settings))
+        index.skip_site("www.chase.com")
+        assert not indexable("https://chase.com/x", skipped_sites(browser.store.settings))
+    finally:
+        index.shutdown()
+
+
+def test_a_damaged_index_is_made_again(tmp_path, qapp):
+    from PyQt6.QtCore import QObject
+    parent = QObject()
+    path = tmp_path / "pages.db"
+    path.write_bytes(b"not a database at all " * 200)
+    index = PageIndex(_Browser(), path=path, parent=parent)
+    try:
+        index._writes.put(("add", "https://a.example/1", "One", "some words"))
+        _wait(index, 1)
+    finally:
+        index.shutdown()
+
+
+def test_the_passage_sent_is_where_another_form_of_the_word_is():
+    filler = "nothing here at all " * 200
+    for word, there in (("study", "several studies found"), ("cafe", "the café closed"), ("running", "she runs daily")):
+        assert there in excerpt(filler + there + " " + filler, [word], 300)
+
+
+def test_a_title_cant_put_a_link_among_the_sources():
+    said = cite("Yes [1].", [{"url": "https://a.example/", "title": '<a href="https://evil.example">x</a>', "visited": 0}])
+    assert "<a " not in said

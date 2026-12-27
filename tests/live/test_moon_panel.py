@@ -47,8 +47,8 @@ kinds = lambda feature: [m["kind"] for m in feature.moons.kept]
 def test_every_kind_is_there_and_the_ones_with_nothing_to_ask_are_made(window, site, feature):
     open_page(window, site + "/article.html")
     panel = opened(feature)
-    assert list(panel.sorts) == ["timer", "weather", "clock", "note", "downloads", "eclipse", "status", "github"]
-    assert set(moons_module.NATIVE) == {kind for kind, _name, _face in moon_panel.SORTS}  # (a new kind has its place here)
+    assert list(panel.sorts) == ["timer", "weather", "clock", "countdown", "note", "downloads", "eclipse", "status", "github"]
+    assert set(moons_module.NATIVE) - {"script"} == {kind for kind, _name, _face in moon_panel.SORTS}  # (a new kind has its place here; a script makes its own)
     assert panel.pick.isEnabled() and "127.0.0.1" in panel.page.text()
     shot(panel, "panel_1")
     feature.open_panel()

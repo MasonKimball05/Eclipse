@@ -18,22 +18,24 @@ import json
 import os
 import re
 import secrets
+import sys
 import time
 
 from PyQt6.QtCore import QObject, QTimer, QUrl
-from PyQt6.QtWebEngineCore import QWebEngineScript
 from PyQt6.QtWidgets import QPushButton
 
-from . import macos, password_store, prompts, recovery, storage
+from . import owner, password_store, prompts, recovery, storage, webengine
 from .features import Feature
 from .passkeys import PageCard, PickCard, _Answer, _escape, _gone
+from .shortcuts import for_here
 from .webview import CARD_CALL
+
 
 SCRIPT_NAME = "eclipse-cards"
 SETTING = "fill_cards"
 SAVE_SETTING = "offer_to_save_cards"
 SEAL = b"eclipse-cards-v1"
-WORLD = 1  # (QWebEngineScript.ScriptWorldId.ApplicationWorld)
+WORLD = 1  # (webengine.OURS)
 # The payment companies whose frames hold a checkout's card fields (as a site and the sites under it)
 PAYMENT_SITES = ("stripe.com", "stripe.network", "braintreegateway.com", "braintree-api.com", "adyen.com",
                  "adyenpayments.com", "checkout.com", "squareup.com", "squarecdn.com", "paypal.com",
@@ -85,6 +87,7 @@ SOURCE = r"""
     for (const word of auto) if (BY_AUTOCOMPLETE[word]) return BY_AUTOCOMPLETE[word];
     const called = [el.name, el.id, el.getAttribute('aria-label'), el.placeholder, el.getAttribute('data-elements-stable-field-name')]
       .filter(Boolean).join(' ');
+    if (/gift|loyalty|reward|membership|member.?(id|no|num)|library|voucher|promo|coupon/i.test(called)) return null;  // (a card, not that kind)
     for (const [kind, pattern] of BY_NAME) if (pattern.test(called)) return kind;
     return null;
   };
@@ -136,6 +139,8 @@ SOURCE = r"""
     if (kind === 'exp') {
       const max = parseInt(el.getAttribute('maxlength') || '0', 10);
       const mm = String(card.month).padStart(2, '0');
+      const long = [el.placeholder, el.getAttribute('aria-label'), el.name].some(t => /y{4}|j{4}|a{4}/i.test(t || ''));
+      if (long) return mm + (/\s\/\s/.test(el.placeholder || '') ? ' / ' : '/') + String(card.year);  // ("MM/YYYY")
       return max >= 7 ? mm + ' / ' + String(card.year).slice(-2) : mm + '/' + String(card.year).slice(-2);
     }
     return '';  // (the security code: never)
@@ -260,6 +265,15 @@ def normal_year(year) -> int:
     return year + 2000 if year < 100 else year
 
 
+def month_number(text) -> int:
+    """4, "04", "April" or "04 - April" as 4; 0 for no month. (A menu of names had no card offered to keep at all.)"""
+    text = str(text).strip().lower()
+    if found := re.match(r"\d{1,2}(?!\d)", text):
+        return int(found[0]) if 1 <= int(found[0]) <= 12 else 0
+    names = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+    return names.index(text[:3]) + 1 if text[:3] in names else 0
+
+
 def save(fields: dict, card_id: str | None = None) -> dict:
     """Add a card, or change the one with that id. The number must be a real one (it passes the Luhn check)."""
     number = digits_of(fields.get("number", ""))
@@ -272,10 +286,7 @@ def save(fields: dict, card_id: str | None = None) -> dict:
     if found is None:
         found = {"id": os.urandom(6).hex(), "created": time.time(), "used": 0}
         cards.append(found)
-    try:
-        month = int(str(fields.get("month", "")).strip() or 0)
-    except ValueError:
-        month = 0
+    month = month_number(fields.get("month", ""))
     year = normal_year(fields.get("year", ""))
     if not (1 <= month <= 12 and year):
         month, year = 0, 0  # (not known: when it expires is left for you to type, never filled made up)
@@ -326,13 +337,10 @@ def expired(card: dict, now=None) -> bool:
 
 # --- On pages -----------------------------------------------------------------------------------------------
 
-def script(token: str) -> QWebEngineScript:
-    s = QWebEngineScript()
-    s.setName(SCRIPT_NAME)
-    s.setSourceCode(SOURCE % {"token": json.dumps(token), "mark": json.dumps(CARD_CALL)})
-    s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
-    s.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
-    s.setRunsOnSubFrames(True)  # (a checkout's card fields are often in a payment company's frame)
+def script(token: str) -> webengine.Script:
+    # (a checkout's card fields are often in a payment company's frame)
+    s = webengine.script(SCRIPT_NAME, SOURCE % {"token": json.dumps(token), "mark": json.dumps(CARD_CALL)},
+                         when=webengine.WHEN_READY, frames=True)
     return s
 
 
@@ -375,6 +383,7 @@ class SaveCard(PageCard):
     def __init__(self, manager, view, host, card):
         super().__init__(manager, view, host)
         self.card = card
+        self.carries_over = True  # (paying sends you to a new page, which took this away before you could answer)
         self._set_icon("ph.credit-card")
         self._text(f"Save {_escape(summary(card))} for next time? Its security code isn't kept.")
         self._buttons(("Not Now", lambda: manager.close(self), False), ("Save", lambda: manager.keep(self), True))
@@ -435,7 +444,7 @@ class Cards(QObject):
             if not valid_number(number) or known(number):
                 return
             card = {"number": number, "name": str(entered.get("name", ""))[:100],
-                    "month": str(entered.get("month", "")), "year": str(entered.get("year", ""))}
+                    "month": month_number(entered.get("month", "")), "year": str(entered.get("year", ""))}
             self._cards[id(view)] = SaveCard(self, view, self._host(view), card)
 
     def _host(self, view):
@@ -443,13 +452,13 @@ class Cards(QObject):
 
     def fill(self, card, chosen):
         """After Touch ID (or the Mac's password), every time: the card's number into the page (or its frames)."""
-        if not macos.can_verify_owner():
+        if not owner.can():
             self._fill(card, chosen)
             return
         answer = _Answer(self)
         answer.answered.connect(lambda ok: ok and self._fill(card, chosen))
         site = card.view.url().host().removeprefix("www.")
-        if not macos.verify_owner(f"fill your card on {site}", answer.answered.emit):
+        if not owner.ask(card.view, f"fill your card on {site}", answer.answered.emit):
             self.browser.toast("This Mac couldn't check it's you")
 
     def _fill(self, card, chosen):
@@ -500,8 +509,12 @@ class Cards(QObject):
 
     def _left(self, view):
         card = self._cards.get(id(view))
-        if card is not None:
-            self.close(card)
+        if card is None:
+            return
+        if getattr(card, "carries_over", False):
+            card.carries_over = False  # (once)
+            return
+        self.close(card)
 
     def close(self, card):
         if self._cards.get(id(card.view)) is card:
@@ -560,8 +573,8 @@ def settings_page(settings):
         except ValueError as error:
             prompts.tell(settings, "Card Not Saved", f"{error}: check the number and try again.", warning=True)
         except Locked:
-            prompts.tell(settings, "Card Not Saved", "Your saved passwords are locked on this Mac: enter your "
-                         "recovery PIN in Passwords & Passkeys first.", warning=True)
+            prompts.tell(settings, "Card Not Saved", for_here("Your saved passwords are locked on this Mac: enter your "
+                         "recovery PIN in Passwords & Passkeys first."), warning=True)
         fill()
 
     def add():
@@ -576,12 +589,12 @@ def settings_page(settings):
                 return
             if full is not None:
                 _card_form(settings, browser, lambda fields: saved(fields, full["id"]), full)
-        if not macos.can_verify_owner():
+        if not owner.can():
             open_it()
             return
         answer = _Answer(settings)
         answer.answered.connect(lambda ok: ok and open_it())
-        macos.verify_owner("show your card's number", answer.answered.emit)
+        owner.ask(settings, "show your card's number", answer.answered.emit)
 
     def remove(card):
         def gone():
@@ -596,8 +609,9 @@ def settings_page(settings):
                 item.widget().hide()
                 item.widget().deleteLater()
         rows = []
+        asked = owner.asks_for()
         for key, title, detail in ((SETTING, "Offer to fill in your cards", "On a checkout, a card offers your "
-                                    "saved cards; picking one asks for Touch ID, every time."),
+                                    "saved cards" + (f"; picking one asks for {asked}, every time." if asked else ".")),
                                    (SAVE_SETTING, "Offer to save cards", "After you pay with a card that isn't "
                                     "saved. Never in a Private window.")):
             switch = QCheckBox()
@@ -613,7 +627,7 @@ def settings_page(settings):
             cards = summaries()
         except Locked:
             cards = None
-            locked = QLabel("Locked on this Mac: enter your recovery PIN in Passwords & Passkeys to open them.")
+            locked = QLabel(for_here("Locked on this Mac: enter your recovery PIN in Passwords & Passkeys to open them."))
             locked.setObjectName("Hint")
             rows.append(locked)
         for card in cards or []:
@@ -627,7 +641,8 @@ def settings_page(settings):
             rows.append(settings._row(summary(card) + (" (expired)" if expired(card) else ""),
                                       card.get("name") or None, actions))
         if cards == []:
-            empty = QLabel("None yet. Add one, or save one after you pay, and checkouts are a Touch ID away.")
+            empty = QLabel("None yet. Add one, or save one after you pay" + (
+                ", and checkouts are a Touch ID away." if sys.platform == "darwin" else "."))
             empty.setObjectName("Hint")
             empty.setContentsMargins(0, 8, 0, 8)
             rows.append(empty)

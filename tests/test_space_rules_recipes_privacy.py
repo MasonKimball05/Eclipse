@@ -116,3 +116,11 @@ def test_saving_one_spaces_rules_doesnt_undo_a_switch_you_made_by_hand():
     SpaceRulesFeature.set_rule(me, work, {"start": "09:00", "end": "17:00", "days": [0]})  # (one that applies now)
     assert checked == [1]
 
+
+
+def test_the_same_time_twice_is_the_whole_day_and_a_site_is_let_through_whole():
+    rule = {"days": [0], "start": "09:00", "end": "09:00", "blocked": ["reddit.com"]}
+    monday = datetime.datetime(2026, 10, 26, 3, 0)
+    assert space_rules.on_schedule(rule, monday) and not space_rules.on_schedule(rule, monday + datetime.timedelta(days=1))
+    assert space_rules.blocked_as(rule, "old.reddit.com") == space_rules.blocked_as(rule, "www.reddit.com") == "reddit.com"
+    assert space_rules.blocked_as(rule, "notreddit.com") == "" == space_rules.blocked_as(rule, "")

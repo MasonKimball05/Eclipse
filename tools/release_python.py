@@ -4,7 +4,7 @@ Run it once with:   tools/release_python.py      (./run.sh --release then uses i
 
 Homebrew's Python is built for the macOS it's installed on (macOS 27 today), so a release made from it needs
 that macOS too. python.org's is built for macOS 11 and up, and its OpenSSL comes with it, so a release made
-from it runs wherever Qt does (macOS 13).
+from it runs wherever Qt does (macOS 14.4).
 
 The installer isn't installed (that would need an admin password and change the Mac's Python): its package
 is unpacked into the folder below, and the libraries that expect to be in /Library/Frameworks are pointed at

@@ -11,17 +11,17 @@
 import json
 import re
 import secrets
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 
-from PyQt6.QtCore import QObject, QUrl
+from PyQt6.QtCore import QObject, Qt, QUrl
 from PyQt6.QtGui import QFont
-from PyQt6.QtWebEngineCore import QWebEngineScript
 from PyQt6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                              QListWidget, QPlainTextEdit, QPushButton, QVBoxLayout)
 
-from . import forms
+from . import forms, webengine
 from .features import Feature
 from .models import new_id
+from .sidebar_common import allow
 from .theme import stylesheet
 
 SCRIPT_PREFIX = "eclipse-boost-"
@@ -92,25 +92,32 @@ ZAP_SCRIPT = r"""
                          'border-radius:999px;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:none';
   document.documentElement.append(box, banner);
   const selector = (el) => {
-    if (el.id && !/\d{3,}/.test(el.id)) return '#' + CSS.escape(el.id);
+    // (ids and classes of plain letters only: one like "w-1/2" made a selector safe_selector() turns down, and what
+    // you zapped was back the next time)
+    const plain = (id) => /^[\w:-]+$/.test(id) && !/\d{3,}/.test(id);
+    if (plain(el.id)) return '#' + CSS.escape(el.id);
     const parts = [];
     for (let node = el; node && node.nodeType === 1 && node !== document.body && parts.length < 5; node = node.parentElement) {
       let part = node.tagName.toLowerCase();
-      const classes = [...node.classList].filter(c => !/\d{3,}|^(is|has)-/.test(c)).slice(0, 2);
+      const classes = [...node.classList].filter(c => /^[\w:-]+$/.test(c) && !/\d{3,}|^(is|has)-/.test(c)).slice(0, 2);
       if (classes.length) part += '.' + classes.map(c => CSS.escape(c)).join('.');
       const siblings = node.parentElement ? [...node.parentElement.children].filter(s => s.tagName === node.tagName) : [];
       if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(node) + 1})`;
       parts.unshift(part);
-      if (node.id && !/\d{3,}/.test(node.id)) { parts[0] = '#' + CSS.escape(node.id); break; }
+      if (plain(node.id)) { parts[0] = '#' + CSS.escape(node.id); break; }
     }
     return parts.join(' > ');
   };
+  // (the page itself isn't something on it: a click on an empty part made everything vanish)
+  const page = (el) => el === document.body || el === document.documentElement;
   const move = (e) => {
+    box.style.display = page(e.target) ? 'none' : '';
     const r = e.target.getBoundingClientRect();
     Object.assign(box.style, {left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px'});
   };
   const click = (e) => {
     e.preventDefault(); e.stopPropagation();
+    if (page(e.target)) return;
     const sel = selector(e.target);
     e.target.style.setProperty('display', 'none', 'important');
     console.log('ECLIPSE_ZAP:' + window.__pbZapToken + sel);
@@ -135,7 +142,10 @@ class BoostManager(QObject):
         super().__init__(parent)
         self.store = store
         self.profiles = []
-        self.boosts = [Boost(**b) for b in store.settings.get("boosts", [])]
+        # (only what this version knows of one: a newer one's, synced here, stopped Eclipse from opening)
+        known = {f.name for f in fields(Boost)}
+        self.boosts = [Boost(**{k: v for k, v in b.items() if k in known}) for b in store.settings.get("boosts", [])
+                       if isinstance(b, dict) and b.get("site")]
 
     def attach(self, profile):
         self.profiles.append(profile)
@@ -156,7 +166,7 @@ class BoostManager(QObject):
     def add_zapped(self, site, selector) -> Boost | None:
         if not safe_selector(selector):
             return None
-        boost = next((b for b in self.boosts if b.site == site), None)
+        boost = next((b for b in self.boosts if b.site == site and b.enabled), None)  # (one that's off would hide nothing)
         if boost is None:
             boost = Boost(site, name=f"{site} (Zapped)")
             self.boosts.append(boost)
@@ -164,6 +174,15 @@ class BoostManager(QObject):
             boost.zapped.append(selector)
         self._changed()
         return boost
+
+    def unzap(self, boost: Boost, selector: str):
+        """Not hidden after all. (A Boost made only for it goes too.)"""
+        if boost not in self.boosts:
+            return
+        boost.zapped = [z for z in boost.zapped if z != selector]
+        if not (boost.zapped or boost.css.strip() or boost.js.strip()):
+            self.boosts.remove(boost)
+        self._changed()
 
     def _changed(self):
         self.store.settings["boosts"] = [asdict(b) for b in self.boosts]
@@ -183,7 +202,7 @@ class BoostManager(QObject):
                     scripts.insert(self._js_script(boost))
 
     @staticmethod
-    def _script(boost: Boost) -> QWebEngineScript:
+    def _script(boost: Boost) -> webengine.Script:
         css = boost.css
         if boost.zapped:
             css += "\n" + ",\n".join(boost.zapped) + " { display: none !important; }"
@@ -210,17 +229,12 @@ class BoostManager(QObject):
           document.documentElement ? add() : document.addEventListener('DOMContentLoaded', add);
         }})();
         """
-        script = QWebEngineScript()
-        script.setName(SCRIPT_PREFIX + boost.id)
-        script.setSourceCode(source)
-        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
-        script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
-        script.setRunsOnSubFrames(False)
+        script = webengine.script(SCRIPT_PREFIX + boost.id, source, world=webengine.THEIRS)
         return script
 
 
     @staticmethod
-    def _js_script(boost: Boost) -> QWebEngineScript:
+    def _js_script(boost: Boost) -> webengine.Script:
         """The Boost's JavaScript, a script of its own: a syntax error in it doesn't stop the CSS. Put into the page as
         it is, not run with eval (new Function), which a site's Content Security Policy can forbid: GitHub's does."""
         source = f"""
@@ -236,12 +250,7 @@ class BoostManager(QObject):
           document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', run) : run();
         }})();
         """
-        script = QWebEngineScript()
-        script.setName(SCRIPT_PREFIX + boost.id + "-js")
-        script.setSourceCode(source)
-        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
-        script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
-        script.setRunsOnSubFrames(False)
+        script = webengine.script(SCRIPT_PREFIX + boost.id + "-js", source, world=webengine.THEIRS)
         return script
 
 
@@ -269,7 +278,11 @@ class BoostEditor(QDialog):
         self.resize(640, 680)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(8)
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         self.name = QLineEdit(boost.name)
         self.name.setPlaceholderText(boost.site)
         self.site = QLineEdit(boost.site)
@@ -279,6 +292,7 @@ class BoostEditor(QDialog):
         form.addRow("Website", self.site)
         form.addRow("", self.enabled)
         layout.addLayout(form)
+        layout.addSpacing(6)
 
         layout.addWidget(QLabel("CSS"))
         self.css = _code_editor(boost.css, "body { font-family: Georgia, serif; }\n.sidebar { display: none; }")
@@ -289,23 +303,42 @@ class BoostEditor(QDialog):
 
         layout.addWidget(QLabel("Zapped elements (hidden)"))
         self.zapped = QListWidget()
+        self.zapped.setObjectName("SettingsList")  # (as Settings' lists: it was the system's black box)
         self.zapped.addItems(boost.zapped)
         self.zapped.setMaximumHeight(110)
         layout.addWidget(self.zapped)
-        unzap = QPushButton("Un-zap Selected")
-        unzap.clicked.connect(lambda: [self.zapped.takeItem(self.zapped.row(i)) for i in self.zapped.selectedItems()])
+        self.none = QLabel("None: Zap Elements on This Page hides things you click")
+        self.none.setObjectName("Hint")
+        layout.addWidget(self.none)
+        self.unzap = QPushButton("Un-zap Selected")
+        self.unzap.clicked.connect(self._unzap)
+        self.zapped.itemSelectionChanged.connect(self._show_zapped)
+        self._show_zapped()
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("Primary")
         delete = buttons.addButton("Delete Boost", QDialogButtonBox.ButtonRole.DestructiveRole)
         delete.setVisible(boost in manager.boosts)
         delete.clicked.connect(self._delete)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         row = QHBoxLayout()
-        row.addWidget(unzap)
+        row.addWidget(self.unzap)
         row.addStretch(1)
         row.addWidget(buttons)
         layout.addLayout(row)
+
+    def _unzap(self):
+        for item in self.zapped.selectedItems():
+            self.zapped.takeItem(self.zapped.row(item))
+        self._show_zapped()
+
+    def _show_zapped(self):
+        some = self.zapped.count() > 0
+        self.zapped.setVisible(some)
+        self.unzap.setVisible(some)
+        self.none.setVisible(not some)
+        allow(self.unzap, self.zapped.selectedItems(), "Pick one in the list first")
 
     def _save(self):
         b = self.boost
@@ -405,7 +438,6 @@ class BoostsFeature(Feature):
 
     def start_zap(self):
         import secrets
-        from PyQt6.QtWebEngineCore import QWebEngineScript
         window = self.window
         view = window._current_view()
         if view is None or not site_of(window.current_tab.url):
@@ -415,21 +447,33 @@ class BoostsFeature(Feature):
         self._zap_token = secrets.token_hex(8)
         view.setFocus()
         # (an isolated world: the page can't see the script's token, so it can't speak for it)
-        view.page().runJavaScript(zap_script(self._zap_token), QWebEngineScript.ScriptWorldId.ApplicationWorld)
+        view.page().runJavaScript(zap_script(self._zap_token), webengine.OURS)
 
     def console_message(self, tab, message):
         if tab is not self.zap_tab:
             return False  # only listen while the Zap tool is running on that tab
         token = self._zap_token
         if token and message.startswith(ZAP_MESSAGE + token):
-            boost = self.boosts.add_zapped(site_of(tab.url), message[len(ZAP_MESSAGE + token):])
+            selector = message[len(ZAP_MESSAGE + token):]
+            boost = self.boosts.add_zapped(site_of(tab.url), selector)
             if boost is not None:
-                self.window.toast(f"Zapped · {len(boost.zapped)} hidden on {boost.site}")
+                self.window.toast(f"Zapped · {len(boost.zapped)} hidden on {boost.site}",
+                                  lambda: self._undo_zap(tab, boost, selector), "Undo")
             return True
         if token and message == ZAP_DONE + token:
             self.zap_tab = self._zap_token = None
             return True
         return False
+
+    def _undo_zap(self, tab, boost, selector):
+        self.boosts.unzap(boost, selector)
+        view = tab.view
+        if view is not None and site_of(view.url().toString()) == boost.site:
+            view.page().runJavaScript("""(() => {
+              for (const el of document.querySelectorAll(%s)) el.style.removeProperty('display');
+              for (const style of document.querySelectorAll('style[data-boost=%s]'))
+                style.textContent = style.textContent.replace(%s, 'eclipse-unzapped');
+            })()""" % (json.dumps(selector), json.dumps(boost.id), json.dumps(selector)), webengine.OURS)
 
     def _fill_menu(self, menu):
         menu.clear()

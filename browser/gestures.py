@@ -14,18 +14,18 @@ import time
 from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, Qt, QTimer, QVariantAnimation
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QRegion
-from PyQt6.QtWebEngineCore import QWebEngineScript
 from PyQt6.QtWidgets import QWidget
 
 import qtawesome as qta
 
+from . import webengine
 from .features import Feature
 
 from .space_slide import (CONTENT_RADIUS, SpaceSlide, _smooth, content_rect, slide_pictures, slide_region,
                           space_pictures,  # noqa: F401
                           space_rect)
 
-WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+WORLD = webengine.OURS
 START_PX = 14         # sideways movement before a swipe counts as one
 COMMIT_PX = 150       # how far to swipe for letting go to navigate
 ARROW = 44
@@ -68,13 +68,8 @@ PROBE = """
 """
 
 
-def watch_script() -> QWebEngineScript:
-    script = QWebEngineScript()
-    script.setName("pb-swipe-watch")
-    script.setSourceCode(WATCH_WHEEL)
-    script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
-    script.setWorldId(WORLD)
-    script.setRunsOnSubFrames(False)
+def watch_script() -> webengine.Script:
+    script = webengine.script("pb-swipe-watch", WATCH_WHEEL, world=WORLD)
     return script
 
 
@@ -141,9 +136,8 @@ class Snapshots:
 
     def __init__(self):
         from concurrent.futures import ThreadPoolExecutor
-        from .memory import kept
         self._shots = {}  # (id(view), history index, url) → QPixmap (or, older, JPEG bytes and its pixel ratio)
-        self._sharp = kept(*SHARP)
+        self._sharp = None  # (how many stay as they are, if not SHARP's: tests)
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="snapshots")
         self._pending = {}  # key → (the picture it was, the compressing of it)
         self._done = QTimer(interval=150, timeout=self._collect)
@@ -170,8 +164,9 @@ class Snapshots:
     def _squeeze(self):
         """Compress the ones older than the newest few (off the main thread: a moment's work each)."""
         from PyQt6.QtGui import QPixmap
+        from .memory import kept
         keys = list(self._shots)
-        for key in keys[:max(0, len(keys) - self._sharp)]:
+        for key in keys[:max(0, len(keys) - (self._sharp or kept(*SHARP)))]:
             shot = self._shots[key]
             if isinstance(shot, QPixmap) and key not in self._pending:
                 image = shot.toImage()  # (a QImage can be worked on in another thread; a QPixmap can't)
@@ -739,6 +734,9 @@ class SpaceSwipe(QObject):
         from .motion import reduced
         b = self.browser
         spaces = b.store.spaces
+        if b.store.active_space not in spaces:
+            self.state = "switched"  # (inside a Constellation: there's nothing beside it to swipe to)
+            return
         if reduced() or not self._can_slide():
             self.state = "switched"  # no sliding: switch at once, and the rest of this swipe is used up
             b.cycle_space(direction)
@@ -923,6 +921,9 @@ class GesturesFeature(Feature):
         super().__init__(window)
         self.swipes = SwipeNavigator(window)
         self.space_swipe = SpaceSwipe(window)
+
+    def keep_fewer_pictures(self):
+        self.swipes.snapshots._squeeze()
 
     def profile_ready(self, profile):
         self.swipes.attach_profile(profile)

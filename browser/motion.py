@@ -7,7 +7,8 @@ import sys
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation
-from PyQt6.QtWidgets import QGraphicsOpacityEffect
+from PyQt6.QtGui import QKeySequence
+from PyQt6.QtWidgets import QGraphicsOpacityEffect, QLineEdit
 
 FAST, NORMAL = 140, 200
 FRAME_MS = 16
@@ -28,6 +29,8 @@ SPI_GETCLIENTAREAANIMATION = 0x1042  # (Windows: Settings → Accessibility → 
 def _reduce_motion() -> bool:
     if sys.platform == "win32":
         return _windows_animations_off()
+    if sys.platform == "linux":
+        return _gnome_animations_off()
     if sys.platform != "darwin":
         return False
     try:
@@ -36,6 +39,15 @@ def _reduce_motion() -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return out == "1"
+
+
+def _gnome_animations_off() -> bool:
+    """GNOME's Settings → Accessibility → Seeing → Reduce Animation."""
+    try:
+        return subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"],
+                              capture_output=True, text=True, timeout=1).stdout.strip() == "false"
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _windows_animations_off() -> bool:
@@ -54,6 +66,12 @@ _reduced = None  # looked up the first time something animates (asking `defaults
 
 
 saving = False  # (Low Power Mode: everything just appears too. power_saver.py)
+
+
+def forget(*_):
+    """Reduce Motion was turned on or off (it was asked about once, and heard of at the next start): looked up again."""
+    global _reduced
+    _reduced = None
 
 
 def reduced() -> bool:
@@ -333,6 +351,45 @@ def crossfade(host, widget, change, ms=FAST + 40):
     QTimer.singleShot(ms + COVER_GRACE_MS, gone_anyway)
 
 
+def leave(widget, ms=FAST):
+    """Something over the page going away: hidden now (so nothing about it has to wait), a picture of it fading where
+    it was. Things that eased in went in a single frame."""
+    if reduced() or not widget.isVisible() or widget.isWindow():
+        widget.hide()
+        return
+    from PyQt6.QtCore import QPoint, QRect
+    from PyQt6.QtGui import QPainter
+    from PyQt6.QtWidgets import QWidget
+    host, window = widget.parentWidget(), widget.window()
+    picture = widget.grab()
+    held = hold_picture(window, QRect(widget.mapTo(window, QPoint(0, 0)), widget.size()), picture)
+    if held:  # (faded by the render server: nothing of the page under it is drawn again for it)
+        widget.hide()
+        fade_held(held, ms)
+        return
+
+    class Leaving(QWidget):
+        opacity = 1.0
+
+        def paintEvent(leaving, event):
+            p = QPainter(leaving)
+            p.setOpacity(leaving.opacity)
+            p.drawPixmap(0, 0, picture)
+            p.end()
+
+    leaving = Leaving(host)
+    leaving.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    leaving.setGeometry(widget.geometry())
+    leaving.show()
+    leaving.raise_()
+    widget.hide()
+
+    def step(value):
+        leaving.opacity = value
+        leaving.update()
+    animate(leaving, 1.0, 0.0, step, ms, lambda: (leaving.hide(), leaving.deleteLater()))
+
+
 GIVES_WAY = 0.06  # (of the way in, at the end)
 COVER_GRACE_MS = 1000  # (after a crossfade's fade should have ended, its picture's taken away whatever happened)
 
@@ -423,12 +480,42 @@ def fade_held(number, ms):
 
 class FadesIn:
     """Mixin for panel windows (Settings, the Library, Downloads…): a quick fade in when one appears,
-    instead of popping up. It starts see-through before it's ever drawn, so nothing flashes."""
+    instead of popping up. It starts see-through before it's ever drawn, so nothing flashes. Esc closes one, and
+    Ctrl+W: the browser window's own Close Tab doesn't reach them. (Esc empties a search in it first.)"""
+
+    esc_closes = True
+
+    def keyPressEvent(self, event):
+        if not self.isWindow():
+            super().keyPressEvent(event)
+        elif event.matches(QKeySequence.StandardKey.Close):
+            self.close()
+        elif event.key() == Qt.Key.Key_Escape and self.esc_closes:
+            search = getattr(self, "search", None)
+            if isinstance(search, QLineEdit) and search.text():
+                search.clear()
+            else:
+                self.close()
+        else:
+            super().keyPressEvent(event)
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        if sys.platform == "linux":
+            from . import linux_panel
+            linux_panel.dress(self)
 
     def setVisible(self, visible):
         appearing = visible and not self.isVisible() and self.isWindow() and not reduced()
+        first = visible and sys.platform == "linux" and self.isWindow() and not self.isVisible()
+        if first:  # (before it's shown: the desktop leaves a window that says where it goes there)
+            from . import linux_panel, linux_system
+            linux_panel.make_room(self)
+            linux_system.put_over(self)
         if appearing:
             self.setWindowOpacity(0.0)
         super().setVisible(visible)
+        if first:
+            linux_system.come_with(self)
         if appearing:
             animate(self, 0.0, 1.0, self.setWindowOpacity, FAST + 30)

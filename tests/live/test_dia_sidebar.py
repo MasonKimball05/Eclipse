@@ -181,3 +181,63 @@ def test_the_tab_size_is_a_number_typed_in_settings(window, monkeypatch):
         window.store.settings.pop(TAB_SIZE_SETTING, None)
         window.sidebar.tab_size_changed()
         settings.close()
+
+
+def _two_folders(window):
+    from browser.models import Folder, Tab
+    folders = [Folder(f"Folder {n}", [Tab(f"about:blank#{n}{i}", f"{n}{i}", home_url=f"about:blank#{n}{i}") for i in range(3)])
+               for n in range(2)]
+    for folder in folders:
+        folder.expanded = True
+    space = window.store.active_space
+    space.pinned = [*folders, Tab("about:blank#p", "Pinned", home_url="about:blank#p")]
+    window.store.structure_changed.emit()
+    return space, folders
+
+
+def test_two_open_folders_dont_touch(window):
+    from PyQt6.QtCore import QPoint
+    space, folders = _two_folders(window)
+    pinned = window.sidebar.pinned
+    pause(0.4)
+    one, two = pinned.folder_cards()
+    assert two.top() - one.bottom() - 1 == 6
+    after = pinned._rect(pinned.entries[-1][0])
+    assert after.top() - two.bottom() - 1 == 4 and after.bottom() < pinned.height()
+    # A tab held in the room between them still has somewhere to go
+    parent, index, _rect, into = pinned.drop_target(QPoint(60, one.bottom() + 3))
+    assert (parent, index, into) == (None, 1, False)
+    # Closing one, what's under it only ever comes up: no jump back as its card's room goes
+    seen = []
+    window.toggle_folder(folders[0])
+    wait_until(lambda: seen.append(pinned._rect(pinned.entries[-1][0]).top()) or not pinned._reveals, 2)
+    pause(0.1)
+    seen.append(pinned._rect(pinned.entries[-1][0]).top())
+    assert seen == sorted(seen, reverse=True), str(seen)
+    assert len(pinned.folder_cards()) == 1 and after.top() - seen[-1] == 3 * 36 + 4
+    seen = seen[-1:]
+    window.toggle_folder(folders[0])
+    wait_until(lambda: seen.append(pinned._rect(pinned.entries[-1][0]).top()) or not pinned._reveals, 2)
+    pause(0.1)
+    seen.append(pinned._rect(pinned.entries[-1][0]).top())
+    assert seen[1] == seen[0]  # (it starts from where it was)
+    assert seen == sorted(seen) and seen[-1] == after.top(), (after.top(), str(seen))
+
+
+def test_two_open_folders_dont_touch_natively(window, monkeypatch):
+    from browser import sidebar_native
+    from tests.live.test_native_drag import _ask
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not sidebar_native.available():
+        pytest.skip("the native sidebar needs macOS 14 and the native pages built")
+    space, folders = _two_folders(window)
+    window.sidebar.use_native(True)
+    pause(0.8)
+    spots = _ask(window.sidebar.native, {"spots": True})["spots"]
+    last, first = spots[f"row {space.id} {folders[0].children[-1].id}"], spots[f"row {space.id} {folders[1].id}"]
+    assert abs(first[1] - last[1] - 34 - 6) < 1, (last, first)
+    if os.environ.get("OUT"):
+        window.sidebar.native.page.snapshot().save(os.environ["OUT"] + "/native.png")
+        window.sidebar.use_native(False)
+        pause(0.4)
+        window.sidebar.grab().save(os.environ["OUT"] + "/qt.png")

@@ -4,7 +4,7 @@ An Arc-style web browser for the Mac: tabs down the side, Spaces for different p
 instead of a new-tab page, and tabs that tidy themselves away. Arc is winding down, so Eclipse carries its ideas
 forward. It's a personal project, open source, and free.
 
-**[Download Eclipse for Mac](https://github.com/MasonKimball05/Eclipse/releases/latest/download/Eclipse.dmg)** · Macs with Apple silicon, macOS 13 or later
+**[Download Eclipse for Mac](https://github.com/MasonKimball05/Eclipse/releases/latest/download/Eclipse.dmg)** · Macs with Apple silicon, macOS 14.4 or later
 
 Eclipse renders pages with Chromium (through Qt WebEngine), so sites work as they do in Chrome. It's signed with a
 Developer ID and notarized by Apple, and **Settings → General** shows whether your copy is verified: exactly as
@@ -32,6 +32,7 @@ download is signed by Eclipse's maker and notarized.
 - **Little windows:** links from other apps open in a small window you can glance at, or keep with ⌘O.
 - **Split View, Peek, Reader view, Notes and Easels** (a whiteboard you can drop pages onto).
 - **Read Later, and listen**: keep articles to read offline, or have them read aloud.
+- **Constellations**: a paper's tabs, sources and quotations kept together in a place of its own inside a Space, with citations to paste in MLA, APA, ACS, AMA or CSE, and a star map of the sources where nearer means more alike. PDFs can be sources too. Or one for code: find it on GitHub, on your computer or on the web, put it in a repo of your own with where it came from, and commit your own changes. Or one for biochemistry: molecules looked up, drawn with every type of bond, or built from a peptide, DNA or RNA sequence, and turned in 3D, with reactions checked for balance, charges at any pH, R/S and E/Z labels, and curved arrows that draw the next step. Ask Claude about any of them, sync them between your computers, send one to someone as a file that opens whole in their Eclipse, or save its star map, molecules or sources as a PDF.
 - **Mark up PDFs**: highlight, fill in, sign, and save a copy (on a Mac).
 - **Built-in ad and tracker blocking**, cookie banners answered "Reject", and tracking tags taken off links.
 - **Passwords and passkeys**, kept by Eclipse (more below), with two-factor codes and a breached-password check.
@@ -90,6 +91,32 @@ browsers' saved passwords (bookmarks and history do come over, and passwords fro
 
 Every push is checked on a Windows machine on GitHub (the **Windows** workflow): Eclipse starts, opens its window,
 loads a page and keeps a secret in Credential Manager.
+
+## On Linux (first steps)
+
+Eclipse opens and browses on Ubuntu 26.04, from source. It has its own window top there, as on a Mac, with the menus behind
+the ☰ at the bottom of the sidebar (or F10). Passwords and cards are kept in your keyring.
+Set a recovery PIN (Settings → Passwords & Passkeys) and Eclipse asks for it before it shows or fills them; with none set,
+anyone at your unlocked desktop can see them. Passkeys work too, but a site that insists the browser check it's you needs
+that PIN, or a security key. There's no installer yet. In a copy of this repository:
+
+1. `./run-linux.sh --sandbox`, once. It installs what Eclipse needs in `.venv`, and adds the rule Ubuntu wants before an
+   app can keep web pages in Chromium's sandbox (it asks for your password; `--rule` prints the rule). Eclipse doesn't
+   open without it.
+2. `./run-linux.sh`.
+3. `./run-linux.sh --app` puts it among your desktop's apps (`--no-app` takes it out again). To have it open your links:
+   Settings → General → Default browser.
+
+**Your other apps** can list your open tabs, bring one up, open links, close tabs and switch Spaces, over D-Bus
+(`io.github.masonkimball05.Eclipse`; what it answers is at the top of `browser/linux_bus.py`). Private windows are never
+listed. Settings → General → "Let your other apps list and open tabs" turns it off.
+
+**Moons and the mini player** need X11, which Eclipse uses by itself where it can: Wayland doesn't let an app place its own
+windows. If they can't be moved, `sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1`.
+
+**To bring your Eclipse over** from a Mac you can `ssh` to it from: `./run.sh --send-to <that computer>`, on the Mac. Your Spaces,
+tabs, settings and passwords are there the next time Eclipse opens (what it had is kept in a folder beside them). The
+passwords open with your recovery PIN: Settings → Passwords → Recover…. You sign in to sites again: sign-ins don't go.
 
 ## License
 

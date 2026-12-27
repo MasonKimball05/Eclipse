@@ -12,8 +12,10 @@ from PyQt6 import sip
 from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QPushButton, QVBoxLayout
 
-from . import forms, macos
+from . import forms, macos, motion
 from .features import Feature
+from .sidebar_common import ElidedLabel
+from .theme import set_plain_tip
 from .webview import WebPage
 
 SETTING = "focus_session"  # ({"until": time, "space": id, "minutes": n, "blocked": [sites]} while one's on)
@@ -29,9 +31,14 @@ ALLOW_FOR = 10 * 60  # seconds "Open Anyway" lets a blocked site through
 TICK_MS = 15 * 1000
 
 
-def blocked(sites: list[str], host: str) -> bool:
+def blocked_as(sites: list[str], host: str) -> str:
+    """The site of these that keeps this host away ("youtube.com" for m.youtube.com), or ""."""
     host = host.lower().removeprefix("www.")
-    return bool(host) and any(host == site or host.endswith("." + site) for site in sites)
+    return next((site for site in sites if host and (host == site or host.endswith("." + site))), "")
+
+
+def blocked(sites: list[str], host: str) -> bool:
+    return bool(blocked_as(sites, host))
 
 
 def minutes_text(minutes: int) -> str:
@@ -59,9 +66,9 @@ class FocusCard(QFrame):
         self.icon.setFixedSize(QSize(18, 18))
         text = QVBoxLayout()
         text.setSpacing(0)
-        self.title = QLabel()
+        self.title = ElidedLabel()  # (a long Space's name was cut off mid-letter)
+        self.title.tells = False
         self.title.setObjectName("NowPlayingTitle")
-        self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.left = QLabel()
         self.left.setObjectName("NowPlayingSub")
         self.left.setTextFormat(Qt.TextFormat.PlainText)
@@ -78,9 +85,10 @@ class FocusCard(QFrame):
 
     def show_session(self, where: str, seconds_left: float, theme):
         self.icon.setPixmap(qta.icon("ph.timer", color=theme.accent).pixmap(18, 18))
-        self.title.setText(f"Focusing in {where}" if where else "Focusing")
+        self.title.set_full_text(f"Focusing in {where}" if where else "Focusing")
         self.left.setText(left_text(seconds_left))
-        self.setToolTip("Distracting sites are kept away until then. End stops early.")
+        set_plain_tip(self, (f"Focusing in {where}\n" if where else "")
+                      + "Distracting sites are kept away until then. End stops early.")
         self.show()
 
 
@@ -120,7 +128,7 @@ class FocusFeature(Feature):
     def ask(self, space=None):
         """The form: how long, and which sites to keep away; Start begins it."""
         from .space_rules import clean_sites
-        space = space or self.window.store.active_space
+        space = space or self.window.store.outer_space
         sites = self.default_sites(space)
 
         def answered(button, values):
@@ -153,7 +161,7 @@ class FocusFeature(Feature):
     def start(self, minutes: int, sites: list[str], space=None, remember=True):
         """`remember`: offer these sites again next time (not when a script started it: you didn't choose them)."""
         settings = self.window.store.settings
-        space = space or self.window.store.active_space
+        space = space or self.window.store.outer_space
         minutes = max(1, int(minutes))
         replaced = self.session
         settings[SETTING] = {"until": time.time() + minutes * 60, "space": space.id if space else None,
@@ -162,7 +170,7 @@ class FocusFeature(Feature):
             settings[LAST_SITES] = list(sites)
         self.allowed.clear()
         self.window.store.schedule_save()
-        if space is not None and space is not self.window.store.active_space:
+        if space is not None and space is not self.window.store.outer_space:
             self.window.switch_space(space)
         self._bring_back()  # (started over another session: what that one kept away and this one doesn't)
         # (a distracting page already open in front of you goes too. The others as you go to them: tab_shown)
@@ -202,7 +210,7 @@ class FocusFeature(Feature):
         if session is None:
             self.ticker.stop()
             if self.card is not None:
-                self.card.hide()
+                self._in_or_out(False, self.card.hide)
             return
         if not self.ticker.isActive():
             self.ticker.start()
@@ -211,15 +219,23 @@ class FocusFeature(Feature):
             QTimer.singleShot(max(0, int(left * 1000)) + 50, self.tick)
         if self.card is not None:
             space = self.window.store.space(session.get("space")) if session.get("space") else None
-            self.card.show_session(space.name if space else "", left, self.window.theme)
+            self._in_or_out(True, lambda: self.card.show_session(space.name if space else "", left, self.window.theme))
+
+    def _in_or_out(self, showing, change):
+        """Coming or going, the sidebar crossfades round it, as Up Next's card does; counting down, it only changes."""
+        if showing != self.card.isHidden():
+            change()
+        else:
+            motion.crossfade(self.window.centralWidget(), self.window.sidebar, change)
 
     # --- Keeping sites away ---------------------------------------------------------------------------------
 
     def _keeps_away(self, url: QUrl) -> bool:
         session = self.session
-        if session is None or url.scheme() not in ("http", "https") or not blocked(session["blocked"], url.host()):
+        if session is None or url.scheme() not in ("http", "https") or not (
+                site := blocked_as(session["blocked"], url.host())):
             return False
-        return self.allowed.get(url.host().lower().removeprefix("www."), 0) <= time.time()
+        return self.allowed.get(site, 0) <= time.time()  # (let through, its other addresses are too)
 
     def _allow_navigation(self, page, url: QUrl) -> bool:
         if sip.isdeleted(self.window):
@@ -234,7 +250,7 @@ class FocusFeature(Feature):
         View too. (Not all of them as it starts: one you don't go back to keeps its place, and what you'd typed in it)"""
         if self.session is None or tab is None:
             return
-        for shown in self.window.store.split_of(tab) or [tab]:
+        for shown in self.window.store.split_here(tab) or [tab]:
             view = shown.view
             if view is None or not hasattr(view, "page"):
                 continue
@@ -290,7 +306,8 @@ class FocusFeature(Feature):
         self.window.toast(f"{site} is kept away while you focus", lambda: self.open_anyway(page, url), "Open Anyway")
 
     def open_anyway(self, page, url):
-        self.allowed[url.host().lower().removeprefix("www.")] = time.time() + ALLOW_FOR
+        site = url.host().lower().removeprefix("www.")
+        self.allowed[blocked_as((self.session or {}).get("blocked", []), site) or site] = time.time() + ALLOW_FOR
         self._kept = [k for k in self._kept if k[0] is not page]
         page.load(url)
 

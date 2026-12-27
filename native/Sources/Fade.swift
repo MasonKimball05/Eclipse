@@ -84,6 +84,7 @@ public func eclipseNativeMoveHeld(_ number: Int, _ over: Int, _ x: Double, _ y: 
         stretch.toValue = CGRect(origin: .zero, size: to.size)
         for (key, animation) in [("move", move), ("stretch", stretch)] {
             animation.duration = seconds
+            if let range = Frames.range { animation.preferredFrameRateRange = range }
             animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.215, 0.61, 0.355, 1)
             picture.add(animation, forKey: key)
         }

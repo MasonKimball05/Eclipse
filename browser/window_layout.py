@@ -10,7 +10,7 @@ from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, QTimer, Qt
 from PyQt6.QtGui import QPainterPath
 from PyQt6.QtWidgets import QApplication
 
-from . import motion, native
+from . import linux_frame, motion, native
 from .floating_sidebar import PADDING
 from .sidebar import COMPACT_WIDTH
 from .theme import stylesheet, theme_for_space
@@ -40,6 +40,12 @@ class Layout:
         for window in getattr(self, "_extra_windows", ()):
             if hasattr(window, "theme_changed") and not sip.isdeleted(window):
                 window.theme_changed()  # (a Little window: its background changed, and its words stayed the old color)
+        from .reader import ReaderView
+        for reader in self.content.findChildren(ReaderView):  # (the one over pages, and each article kept in a tab)
+            reader.theme_changed()
+        if getattr(self, "devmode", None) is not None:
+            self.devmode.theme_changed()
+        self.unreachable.theme_changed()
         if self._downloads is not None:
             self._downloads.apply_theme()
         if self._native_downloads is not None:
@@ -133,7 +139,7 @@ class Layout:
     def place_traffic_lights(self):
         """Arc's traffic lights: in the sidebar (moved over to it when it's on the right), hidden with it.
         The hidden sidebar brings them out with it when it slides out (see floating_sidebar.py)."""
-        if not MAC or not self.isVisible():
+        if not linux_frame.IN_SIDEBAR or not self.isVisible():
             return  # (before it's shown: asking for the native window then would make it too soon)
         if (top_bar := self.feature("top_bar")) is not None:
             top_bar.lights_placed()

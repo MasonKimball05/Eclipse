@@ -4,11 +4,11 @@ import traceback
 from PyQt6.QtCore import QEvent, QObject, QStandardPaths, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QContextMenuEvent, QMouseEvent
 from PyQt6.QtNetwork import QNetworkCookie
-from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings
+from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QApplication
 
-from . import storage
+from . import last_picture, storage, webengine
 from .external_links import OWN_SCHEME, is_external
 from .theme import held_open
 
@@ -22,6 +22,7 @@ def build_profile(parent, name=DEFAULT_PROFILE) -> QWebEngineProfile:
     # A named profile keeps cookies, logins and cache on disk between launches.
     # Spaces can each use their own profile, so they're signed in to different accounts.
     folder = storage.profile_dir(name)
+    storage.clear_unopened_site_data()
     storage.clear_site_data_if_asked(folder)  # (Clear Cookies & Site Data: what Chromium had open last time)
     profile = QWebEngineProfile(name, parent)
     profile.setPersistentStoragePath(str(folder))
@@ -85,28 +86,16 @@ def harden(profile):
     profile.settings().setUnknownUrlSchemePolicy(QWebEngineSettings.UnknownUrlSchemePolicy.DisallowUnknownUrlSchemes)
     if not profile.scripts().find("eclipse-quirks"):
         from . import site_quirks
-        quirks = QWebEngineScript()  # (Google's sign-in sees the engine as it is: site_quirks.py)
-        quirks.setName("eclipse-quirks")
-        quirks.setSourceCode(site_quirks.script_source())
-        quirks.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
-        quirks.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
-        quirks.setRunsOnSubFrames(True)
+        # (Google's sign-in sees the engine as it is: site_quirks.py)
+        quirks = webengine.script("eclipse-quirks", site_quirks.script_source(), world=webengine.THEIRS, frames=True)
         profile.scripts().insert(quirks)
     if not profile.scripts().find("eclipse-painted"):
-        painted = QWebEngineScript()  # (each page says when it's about to draw its first frame)
-        painted.setName("eclipse-painted")
-        painted.setSourceCode(f"requestAnimationFrame(() => console.debug({PAINTED_CALL!r}));")
-        painted.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
-        painted.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
-        painted.setRunsOnSubFrames(False)
+        # (each page says when it's about to draw its first frame)
+        painted = webengine.script("eclipse-painted", f"requestAnimationFrame(() => console.debug({PAINTED_CALL!r}));")
         profile.scripts().insert(painted)
     if not profile.scripts().find("eclipse-link-menu"):
-        link_menu = QWebEngineScript()  # (a right-clicked link isn't selected: LINK_MENU_SCRIPT)
-        link_menu.setName("eclipse-link-menu")
-        link_menu.setSourceCode(LINK_MENU_SCRIPT)
-        link_menu.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
-        link_menu.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
-        link_menu.setRunsOnSubFrames(True)
+        # (a right-clicked link isn't selected: LINK_MENU_SCRIPT)
+        link_menu = webengine.script("eclipse-link-menu", LINK_MENU_SCRIPT, frames=True)
         profile.scripts().insert(link_menu)
 
 
@@ -179,6 +168,9 @@ class WebPage(QWebEnginePage):
     # Set by the window, for every page: (page, url, main_frame, redirect) when a page tries to open
     # another app's link
     external_link = None
+    # Closed, and only here till its pictures are gone (letting_go.py): it goes nowhere else, and says nothing more
+    leaving = False
+    quiet = False  # its alert() and the like aren't shown
 
     def __init__(self, profile, parent=None):
         super().__init__(profile, parent)
@@ -189,7 +181,19 @@ class WebPage(QWebEnginePage):
         # acceptNavigationRequest, which refuses them too, and asks you (only pages you see do this)
         self.settings().setUnknownUrlSchemePolicy(QWebEngineSettings.UnknownUrlSchemePolicy.AllowAllUnknownUrlSchemes)
 
+    def javaScriptAlert(self, origin, message):
+        if not (self.leaving or self.quiet):
+            super().javaScriptAlert(origin, message)
+
+    def javaScriptConfirm(self, origin, message):
+        return False if self.leaving or self.quiet else super().javaScriptConfirm(origin, message)
+
+    def javaScriptPrompt(self, origin, message, default):
+        return (False, "") if self.leaving or self.quiet else super().javaScriptPrompt(origin, message, default)
+
     def acceptNavigationRequest(self, url, nav_type, is_main_frame):
+        if self.leaving:
+            return False
         if url.scheme().lower() == OWN_SCHEME:
             return False  # (Eclipse's own links are for other apps, never a page: external_links.py)
         if is_external(url):
@@ -225,6 +229,8 @@ class WebPage(QWebEnginePage):
         return True
 
     def javaScriptConsoleMessage(self, level, message, line, source):
+        if self.leaving:
+            return
         if message == PAINTED_CALL:
             if self.first_paint is not None:
                 self.first_paint()
@@ -268,9 +274,15 @@ class WebPage(QWebEnginePage):
 class WebView(QWebEngineView):
     def __init__(self, profile, parent=None):
         super().__init__(parent)
+        last_picture.watch(self)
         self.setPage(WebPage(profile, self))
         # Set by the window: (view, menu, request) adds extensions' items to the right-click menu
         self.context_menu_hook = None
+        self.drawn = False  # (shown since it was made, or last woke: letting_go.py)
+
+    def showEvent(self, event):
+        self.drawn = True
+        super().showEvent(event)
 
     def contextMenuEvent(self, event):
         # (kept: it's Python's, which let it go as this returned. With the button up already, from a quick tap on a link,

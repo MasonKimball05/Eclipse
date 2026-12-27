@@ -60,6 +60,7 @@ struct ReleaseNotesView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 34, height: 34)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.string("app")).font(.headline)
                     if !model.string("updated").isEmpty {
@@ -100,6 +101,7 @@ private struct AreaNotes: View {
             VStack(alignment: .leading, spacing: 22) {
                 HStack(spacing: 12) {
                     Image(systemName: area.str("symbol")).font(.title).foregroundStyle(.tint).frame(width: 36)
+                        .accessibilityHidden(true)
                     Text(area.str("name")).font(.title.weight(.bold))
                     Spacer()
                     if !area.str("settings").isEmpty {
@@ -123,7 +125,7 @@ private struct AreaNotes: View {
             ForEach(Array(notes.enumerated()), id: \.offset) { i, note in
                 if i > 0 { Divider() }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    if kind == "new" { Image(systemName: "plus.circle.fill").foregroundStyle(.tint) }
+                    if kind == "new" { Image(systemName: "plus.circle.fill").foregroundStyle(.tint).accessibilityHidden(true) }
                     Text(markdown: note)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)

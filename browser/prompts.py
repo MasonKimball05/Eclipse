@@ -1,6 +1,7 @@
 # The small questions Eclipse asks (a name for a new Space, "Delete this folder?", a note that something didn't
 # work) as macOS's own alert, a sheet on the window that asks (native/Sources/Alert.swift), where native pages are
-# built and the window is showing. Otherwise Qt's QInputDialog and QMessageBox, as before.
+# built and the window is showing; on Linux, a box of Eclipse's own (linux_box.py). Otherwise Qt's QInputDialog and
+# QMessageBox, as before.
 #
 # A native alert doesn't wait: the answer comes later, to the function given. Qt's does, so with it the function
 # is called before the ask returns. Callers do what follows in that function either way.
@@ -11,12 +12,12 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
 
-from . import native
+from . import linux_box, native
 
 def _plain(text: str) -> str:
     """Text for Qt's boxes, shown as it is (Qt takes anything that looks like HTML as HTML: theme.plain_tip)."""
     from .theme import plain_tip
-    return plain_tip(text) if "<" in text else text
+    return plain_tip(text, tip=False) if "<" in text else text
 
 
 _open: set = set()  # (alerts still up: kept, so their answers have somewhere to go)
@@ -55,6 +56,8 @@ def confirm_now(parent, title: str, text: str, *, action: str = "OK", cancel: st
                                  "buttons": [action, cancel], "style": "warning", "escape": 1})
             if answer >= 0:
                 return answer == 0
+        if linux_box.ours:
+            return linux_box.ask(parent, title, text, [action, cancel], safe=True)[0] == 0
         box = QMessageBox(QMessageBox.Icon.Question, title, _plain(text),
                           QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel, parent)
         box.button(QMessageBox.StandardButton.Save).setText(action)  # (the words asked for, not "Save")
@@ -151,6 +154,12 @@ def ask_text(parent, title: str, label: str, on_done, *, text: str = "", placeho
                   lambda index, typed: on_done(typed) if index == 0 else None)
     if page is not None:
         return page
+    if linux_box.ours:
+        number, typed = linux_box.ask(parent, title, label, [action, "Cancel"],
+                                      field={"value": text, "placeholder": placeholder, "secret": secret})
+        if number == 0:
+            on_done(typed)
+        return None
     echo = QLineEdit.EchoMode.Password if secret else QLineEdit.EchoMode.Normal
     typed, ok = QInputDialog.getText(parent, title, _plain(label), echo, text)
     if ok:
@@ -166,6 +175,10 @@ def confirm(parent, title: str, text: str, on_yes, *, action: str = "OK", destru
                   lambda index, _: on_yes() if index == 0 else None)
     if page is not None:
         return page
+    if linux_box.ours:
+        if linux_box.ask(parent, title, text, [action, "Cancel"], destructive=0 if destructive else None)[0] == 0:
+            on_yes()
+        return None
     if QMessageBox.question(parent, title, _plain(text)) == QMessageBox.StandardButton.Yes:
         on_yes()
     return None
@@ -180,7 +193,10 @@ def tell(parent, title: str, text: str, *, warning: bool = False, on_done=None):
         if on_done is not None:
             page.closed.connect(on_done)  # (OK pressed, or put away with the window: once either way)
         return page
-    (QMessageBox.warning if warning else QMessageBox.information)(parent, title, _plain(text))
+    if linux_box.ours:
+        linux_box.ask(parent, title, text, ["OK"])
+    else:
+        (QMessageBox.warning if warning else QMessageBox.information)(parent, title, _plain(text))
     if on_done is not None:
         on_done()
     return None
@@ -188,14 +204,22 @@ def tell(parent, title: str, text: str, *, warning: bool = False, on_done=None):
 
 @_in_turn
 def choose(parent, title: str, text: str, buttons: list[str], on_choice, *, detail: str = "",
-           destructive: int | None = None):
-    """A question with its own answers (the first the default) and Cancel: on_choice(index) unless cancelled.
+           destructive: int | None = None, on_cancel=None):
+    """A question with its own answers (the first the default) and Cancel: on_choice(index), or on_cancel() if that
+    matters to whoever asked.
     `text` is shown as plain text (a name in it is whatever a file said)."""
     page = _alert(parent, {"title": text, "text": detail, "buttons": [*buttons, "Cancel"],
                            **({"destructive": destructive} if destructive is not None else {})},
-                  lambda index, _: on_choice(index) if 0 <= index < len(buttons) else None)
+                  lambda index, _: on_choice(index) if 0 <= index < len(buttons) else on_cancel() if on_cancel else None)
     if page is not None:
         return page
+    if linux_box.ours:
+        number, _ = linux_box.ask(parent, title, text, [*buttons, "Cancel"], detail=detail, destructive=destructive)
+        if number < len(buttons):
+            on_choice(number)
+        elif on_cancel is not None:
+            on_cancel()
+        return None
     box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=parent)
     box.setTextFormat(Qt.TextFormat.PlainText)
     if detail:
@@ -206,4 +230,6 @@ def choose(parent, title: str, text: str, buttons: list[str], on_choice, *, deta
     box.exec()
     if box.clickedButton() in made:
         on_choice(made.index(box.clickedButton()))
+    elif on_cancel is not None:
+        on_cancel()
     return None

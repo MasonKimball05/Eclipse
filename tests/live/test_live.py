@@ -6,6 +6,7 @@ import ctypes
 import os
 import shutil
 import signal
+import sys
 import threading
 import time
 
@@ -83,10 +84,10 @@ def test_command_bar_completes_answers_and_finds_what_you_read(window, site):
     assert bar.input.text().startswith("git") and _rows(window)[0].title.startswith("github.com")
     # The box says what Tab would do, and stops once it's done (or the words aren't a site)
     bar.input.setText("yout")
-    assert bar.tab_hint.isVisible() and bar.tab_hint.text() == "Tab to search YouTube"
+    assert not bar.tab_hint.isHidden() and bar.tab_hint.text() == "Tab to search YouTube"
     from PyQt6.QtGui import QKeyEvent
     QApplication.sendEvent(bar.input, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
-    assert bar.site == "youtube" and not bar.tab_hint.isVisible()
+    assert bar.site == "youtube" and bar.tab_hint.isHidden()
     bar._set_site(None)
     bar.input.setText("23*4+7")
     assert _rows(window)[0].title == "99"
@@ -114,6 +115,34 @@ def test_reader_shows_the_article_without_scripts(window, site):
     assert reader.isVisible()
     tab.view.load(QUrl(f"{site}/links.html"))
     assert wait_until(lambda: not reader.isVisible(), 5)
+
+
+def test_readers_size_and_theme_keep_your_place(window, site):
+    """Each made the page again: back at the top, and a translation lost."""
+    open_page(window, f"{site}/article.html")
+    window.toggle_reader()
+    reader = window.reader
+    assert wait_until(lambda: reader.isVisible(), 8) and loaded(reader.view)
+    reader.article["html"] = "".join(f"<p id='p{i}'>{'Paragraph %d of a long one. ' % i * 12}</p>" for i in range(80))
+    reader.render()
+    assert wait_until(lambda: run_js(reader.view, "!!document.getElementById('p79')"), 8)
+    run_js(reader.view, "document.getElementById('p1').textContent = 'Translated'; document.getElementById('p40').scrollIntoView(); 1")
+    top = "Math.round(document.getElementById('p40').getBoundingClientRect().top)"
+    size = "getComputedStyle(document.body).fontSize"
+    was = run_js(reader.view, size)
+    size_kept, theme_kept = reader.settings.get("reader_size", 2), reader.settings.get("reader_theme", "light")
+    try:
+        reader.step_size(1)
+        assert wait_until(lambda: run_js(reader.view, size) != was, 5)
+        assert abs(run_js(reader.view, top)) <= 3
+        ground = run_js(reader.view, "getComputedStyle(document.documentElement).backgroundColor")
+        reader.cycle_theme()
+        assert wait_until(lambda: run_js(reader.view, "getComputedStyle(document.documentElement).backgroundColor") != ground, 5)
+        assert abs(run_js(reader.view, top)) <= 3
+        assert run_js(reader.view, "document.getElementById('p1').textContent") == "Translated"
+    finally:
+        reader.settings.update(reader_size=size_kept, reader_theme=theme_kept)
+    reader.close_reader()
 
 
 def test_dev_console_runs_code_and_reloads_on_save(window, tmp_path):
@@ -1083,7 +1112,10 @@ def test_copy_links_and_share(window, site):
     folder = Folder("Reading", [a])
     window.copy_links(folder.children)
     assert QApplication.clipboard().text() == f"- [{a.label}]({a.url})"
-    assert macos.share_picker(b.url)  # the share menu has something to share (showing it would take focus)
+    if sys.platform == "darwin":
+        assert macos.share_picker(b.url)  # the share menu has something to share (showing it would take focus)
+    else:  # (a menu of Eclipse's own)
+        assert [a.text() for a in window.share_menu(b.url, b.label).actions()] == ["Copy Link", "Email Link…"]
 
 
 def test_several_tabs_picked_with_command_and_shift_click(window, site, monkeypatch):
@@ -1124,7 +1156,7 @@ def test_several_tabs_picked_with_command_and_shift_click(window, site, monkeypa
     assert [t.url for t in below[:2]] == [order[1].url, order[2].url]
 
     first, second = window.store.active_space.today[:2]
-    monkeypatch.setattr("browser.window.QInputDialog.getText", lambda *a, **k: ("Reading", True))
+    monkeypatch.setattr("browser.prompts.QInputDialog.getText", lambda *a, **k: ("Reading", True))
     window.folder_from([first, second])
     folder = next(f for f in window.store.active_space.pinned if getattr(f, "name", "") == "Reading")
     assert folder.children == [first, second]
@@ -1705,7 +1737,7 @@ def test_pinned_tabs_get_their_icons_without_loading(window, site, site_root, mo
     image.save(icon_file, "ICO")
     try:
         monkeypatch.setattr(window.favicons, "want", Favicons.want.__get__(window.favicons))  # (the real one)
-        monkeypatch.setattr("browser.window.is_dev_url", lambda url: False)  # (the test site is on localhost)
+        monkeypatch.setattr("browser.window_views.is_dev_url", lambda url: False)  # (the test site is on localhost)
         url = site.replace("127.0.0.1", "localhost") + "/index.html?pinned"  # (a site with no icon yet)
         tab = Tab(url, "Pinned, never opened")
         window.store.add_tab(tab, PINNED)
@@ -1901,6 +1933,10 @@ def _stand_ins(monkeypatch, answer=True):
     asked = []
     monkeypatch.setattr(macos, "verify_owner", lambda reason, done, interactive=True: (
         asked.append(reason), QTimer.singleShot(50, lambda: done(answer)))[0] is None)
+    from PyQt6.QtWidgets import QApplication
+    for window in QApplication.topLevelWidgets():
+        if hasattr(window, "passkeys"):
+            window.passkeys.checks_changed()  # (sites are told whether it can be asked: on Linux with no PIN, not)
     return asked
 
 

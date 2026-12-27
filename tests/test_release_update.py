@@ -37,6 +37,20 @@ def test_nothing_newer(tmp_path, fetch):
     assert release_update.inspect(_app(tmp_path, 202610271452), fetch=fetch)["state"] == "current"
 
 
+def test_one_this_mac_is_too_old_for_isnt_offered(tmp_path, monkeypatch):
+    fetch = _release()
+    def needing(url):
+        found = fetch(url)
+        return {**found, "body": found["body"] + "\n\n<!-- needs macOS 14.4 -->"}
+    monkeypatch.setattr(release_update.platform, "mac_ver", lambda: ("13.6.1", ("", "", ""), "arm64"))
+    found = release_update.inspect(_app(tmp_path / "a", 202610271452), fetch=needing)
+    assert found["state"] == "blocked" and "macOS 14.4" in found["reason"] and "<!--" not in found["notes"]
+    monkeypatch.setattr(release_update.platform, "mac_ver", lambda: ("15.0", ("", "", ""), "arm64"))
+    assert release_update.inspect(_app(tmp_path / "b", 202610271452), fetch=needing)["state"] == "available"
+    assert release_update.runs_on("14.4", "14.4") and release_update.runs_on("14.0", "14") and release_update.runs_on("14.4", "")
+    assert not release_update.runs_on("14.4", "14.3.9")
+
+
 def test_offline_and_translocated(tmp_path):
     def offline(_url):
         raise OSError("no network")

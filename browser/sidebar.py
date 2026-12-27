@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollAr
 
 from PyQt6 import sip
 
-from . import macos
+from . import linux_frame, macos
 from .address_pill import AddressPill
 from .devmode import dev_label, is_dev_url
 from .models import PINNED, TODAY, Tab, display_host
@@ -32,7 +32,7 @@ from .icons import is_symbol, space_icon
 from .theme import overlay_scrollbar
 # (the sidebar's parts, each a file of its own: here too, for whatever imports them from here)
 from .sidebar_common import (COMPACT_WIDTH, ElidedLabel, FAVORITE_COLUMNS, FOLDER_COLORS, FOLDER_ICONS,
-                             GITHUB_SECTION_ICONS, HoverFade, INDENT, IconButton, LIGHTS_GAP, LIGHTS_ROW_SPACING,
+                             GITHUB_SECTION_ICONS, HoverFade, INDENT, IconButton, TipToolButton, unsafe, LIGHTS_GAP, LIGHTS_ROW_SPACING,
                              PILL_FONT_PX, PILL_ICON, PILL_ICON_DROP, PILL_MIN_FONT_PX, PILL_PADDING,
                              PILL_PLACEHOLDER, ROW_BUTTON, ROW_BUTTON_ICON, ROW_HEIGHT, ROW_SPACING, SIDEBAR_ICON, SPACE_BUTTON,
                              SPACE_BUTTON_SMALLEST, SPACE_MORE, SIDEBAR_MAX, SIDEBAR_MIN, SPACE_SHOWN, SpokenTooltips, TABS_MIME, TAB_MIME,
@@ -80,7 +80,7 @@ class Sidebar(QWidget):
         top.setSpacing(0)
         # The room after the traffic lights never shrinks (squeezed, it put the first button over them); the
         # gaps between back, forward and reload give way instead when the sidebar is narrow
-        self._lights_gap = QSpacerItem(66 if sys.platform == "darwin" else 0, 0, QSizePolicy.Policy.Fixed)
+        self._lights_gap = QSpacerItem(66 if linux_frame.IN_SIDEBAR else 0, 0, QSizePolicy.Policy.Fixed)
         top.addItem(self._lights_gap)
         # (the row keeps its height with its buttons hidden, the collapsed sidebar's: or what's below rose under the
         # traffic lights)
@@ -100,6 +100,7 @@ class Sidebar(QWidget):
             menu.aboutToShow.connect(lambda m=menu, f=forward: browser.fill_history_menu(m, f))
             button.setMenu(menu)
             button.setPopupMode(QToolButton.ToolButtonPopupMode.DelayedPopup)
+            button.tip_now = lambda f=forward: browser.history_tip(f)
             button.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0; }")
             button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             button.customContextMenuRequested.connect(
@@ -133,7 +134,7 @@ class Sidebar(QWidget):
         self.shield_btn.clicked.connect(
             lambda: browser.show_site_settings(self.shield_btn.mapToGlobal(QPoint(0, self.shield_btn.height()))))
         # Developer Mode: a DEV chip on localhost and file pages, with the error count; opens the console
-        self.dev_btn = QToolButton()
+        self.dev_btn = TipToolButton()
         self.dev_btn.setObjectName("DevChip")
         self.dev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dev_btn.setToolTip("Developer Mode · click for the console (⌥⌘J)")
@@ -197,8 +198,8 @@ class Sidebar(QWidget):
         self.space_title.setObjectName("SpaceTitle")
         self.space_title.setIconSize(QSize(16, 16))
         self.space_title.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.space_title.setToolTip("Edit Space: name, icon, color, profile")
-        self.space_title.clicked.connect(lambda: browser.edit_space())
+        self.space_title.setToolTip("Your Spaces (right-click to edit this one)")
+        self.space_title.clicked.connect(lambda: browser.choose_space())
         self.space_title.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.space_title.customContextMenuRequested.connect(lambda _pos: browser.edit_space())
         self.profile_badge = QLabel()
@@ -208,6 +209,10 @@ class Sidebar(QWidget):
         title_row.addStretch(1)
         body_layout.addLayout(title_row)
         self._title_row = title_row
+
+        from .constellation_sidebar import ConstellationPart
+        self.constellations = ConstellationPart(browser)
+        body_layout.addWidget(self.constellations)
 
         self.pinned = TabSection(browser, PINNED, "Drag tabs here to pin them")
         body_layout.addWidget(self.pinned)
@@ -240,6 +245,7 @@ class Sidebar(QWidget):
         body_layout.addStretch(1)
 
         self.scroll = QScrollArea()
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # (Tab stopped at it, with nothing to show for it)
         self.scroll.setWidget(body)
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -266,6 +272,11 @@ class Sidebar(QWidget):
         self.switcher.setSpacing(2)
         self.space_buttons: list[QToolButton] = []
         self._bottom_buttons = [self.new_space_btn]
+        if linux_frame.HERE:  # (the menus, which have no row of their own across the window)
+            self.menu_btn = IconButton("ph.list", "Menu (F10)")
+            self.menu_btn.clicked.connect(lambda: linux_frame.open_menus(browser, self.menu_btn))
+            self._bottom_buttons.append(self.menu_btn)
+            bottom.addWidget(self.menu_btn)
         for button in browser.gather("sidebar_buttons"):  # (a feature's own)
             self._bottom_buttons.append(button)
             if not button.property("row_end"):
@@ -308,7 +319,7 @@ class Sidebar(QWidget):
         """How much of the top row is left clear for the traffic lights."""
         return self._lights_full
 
-    _lights_full = 66 if sys.platform == "darwin" else 0  # (that room, before any of it is given back)
+    _lights_full = 66 if linux_frame.IN_SIDEBAR else 0  # (that room, before any of it is given back)
     _lights_closer = 0
 
     def _set_lights_room(self, width: int):
@@ -440,13 +451,14 @@ class Sidebar(QWidget):
         space = store.active_space
         theme = self.browser.theme
         for btn in (self.toggle_btn, self.back_btn, self.forward_btn, self.reload_btn,
-                    self.new_space_btn, self.compact_search):
+                    self.new_space_btn, self.compact_search, *([self.menu_btn] if linux_frame.HERE else [])):
             btn.set_color(theme.text)
         self.new_tab_row.set_color(theme.text)
 
         preview = getattr(self.browser, "tab_preview", None)
         if preview is not None:
             preview.dismiss()  # (its row may be about to go)
+        self.constellations.update_for(space)
         self.space_title.setText("" if self.compact else space.name)
         self.space_title.setIcon(space_icon(space, theme.text, 32))
         self.profile_badge.setText(space.profile)
@@ -475,6 +487,12 @@ class Sidebar(QWidget):
         self._rebuild_switcher()
         self.update_selection()
         self.update_nav()
+        if self.native is not None:
+            self.native.schedule()
+
+    def constellations_changed(self):
+        """One's name, star sign or count of sources."""
+        self.constellations.update_for(self.browser.store.active_space)
         if self.native is not None:
             self.native.schedule()
 
@@ -571,7 +589,8 @@ class Sidebar(QWidget):
 
     def _rebuild_switcher(self):
         store = self.browser.store
-        same = (tuple((s.id, s.name, s.icon, s.color) for s in store.spaces), store.active_space_id,
+        here = store.outer_space.id  # (inside a Constellation too)
+        same = (tuple((s.id, s.name, s.icon, s.color) for s in store.spaces), here,
                 self.browser.theme.text.name())
         if self.space_buttons and same == getattr(self, "_switcher_built", None):
             return  # (nothing about the Spaces changed: the buttons stay)
@@ -587,12 +606,13 @@ class Sidebar(QWidget):
             btn.setFixedSize(SPACE_BUTTON, SPACE_BUTTON)
             btn.setProperty("has_icon", bool(space.icon))
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(f"{space.name}  (⌃{i + 1})" if i < 9 else space.name)
+            btn.setToolTip((f"{space.name}  (⌃{i + 1})" if i < 9 else space.name) + ("\nClick for its start page (⇧⌘H), and again to go back"
+                                                                                  if space.id == here else ""))
             btn.setProperty("name_tip", btn.toolTip())
-            btn.setProperty("selected", space.id == store.active_space_id)  # (first: it's styled once, as it shows)
-            self._dress_space_button(btn, space.id == store.active_space_id)
+            btn.setProperty("selected", space.id == here)  # (first: it's styled once, as it shows)
+            self._dress_space_button(btn, space.id == here)
             btn.setIconSize(QSize(16, 16) if space.icon else QSize(10, 10))
-            btn.clicked.connect(lambda _, s=space: self.browser.switch_space(s))
+            btn.clicked.connect(lambda _, s=space: self.browser.space_icon_clicked(s))
             btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             btn.customContextMenuRequested.connect(
                 lambda pos, s=space, b=btn: self.browser.show_space_menu(s, b.mapToGlobal(pos)))
@@ -667,9 +687,10 @@ class Sidebar(QWidget):
 
     def update_selection(self):
         current = self.browser.current_tab
-        split = (self.browser.store.split_of(current) or []) if current else []
+        split = (self.browser.store.split_here(current) or []) if current else []
         self.marked = self._trimmed([t for t in self.marked if self.browser.store.locate(t)])  # (closed ones drop out)
         marked = {id(t) for t in self.marked}
+        self.constellations.update_selection()
         for tile in self.favorites.tiles:
             tile.set_selected(tile.tab is current)
         # Only the tab you're on and the one you've left say anything new (a tooltip only where there's no preview):
@@ -718,6 +739,10 @@ class Sidebar(QWidget):
             self.url_pill.setIcon(pill_icon("ph.bookmark-simple", color=_with_alpha(theme.text, 0.55)))
             self._set_pill_text("Read Later")
             self.url_pill.setToolTip("")
+        elif tab and tab.url.startswith(("constellation:", "source:")):
+            self.url_pill.setIcon(pill_icon("ph.star-four", color=_with_alpha(theme.text, 0.55)))
+            self._set_pill_text((tab.title if tab.url.startswith("constellation:") else "") or "Constellation")
+            self.url_pill.setToolTip("")
         elif tab and is_answer_page(tab.url):
             self.url_pill.setIcon(pill_icon("ph.compass", color=_with_alpha(theme.text, 0.55)))
             self._set_pill_text("Browse for Me")
@@ -746,7 +771,7 @@ class Sidebar(QWidget):
                 self._set_pill_text(host, host=True, title=title)
             else:
                 self._set_pill_text(host or tab.url, host=bool(host))
-            self.url_pill.setToolTip(tab.url)
+            self.url_pill.setToolTip(tab.url + unsafe(self.browser, tab.url))
         else:
             self.url_pill.setIcon(pill_icon("ph.magnifying-glass", color=_with_alpha(theme.text, 0.55)))
             self._set_pill_text(PILL_PLACEHOLDER)
@@ -892,13 +917,21 @@ class Sidebar(QWidget):
         if not buttons:
             return
         margins = self.layout().contentsMargins()
-        others = [b for b in self._bottom_buttons if not sip.isdeleted(b) and b.isVisibleTo(self)]
-        room = self.width() - margins.left() - margins.right() - sum(b.sizeHint().width() for b in others) \
-            - 2 * (len(others) + 1)
+
+        def left_over():
+            others = [b for b in self._bottom_buttons if not sip.isdeleted(b) and b.isVisibleTo(self)]
+            return self.width() - margins.left() - margins.right() - sum(b.sizeHint().width() for b in others) \
+                - 2 * (len(others) + 1)
 
         def fits(room):
             full = room // (SPACE_BUTTON + 2)
             return full if full >= SPACE_SHOWN else min(SPACE_SHOWN, max(1, room // (SPACE_BUTTON_SMALLEST + 1)))
+        for button in self._bottom_buttons:  # (Downloads: there if SPACE_SHOWN Spaces are, full size, or it's busy)
+            if button.property("gives_way") and not self.compact:
+                button.setVisible(not button.property("off"))
+                if not button.busy and left_over() < min(SPACE_SHOWN, len(buttons)) * (SPACE_BUTTON + 2):
+                    button.hide()
+        room = left_over()
         fit = fits(room)
         if fit < len(buttons):  # (some will be hidden: room for the arrows that say so)
             room -= 2 * (SPACE_MORE + 2)
@@ -985,8 +1018,8 @@ class Sidebar(QWidget):
             count = blocker.count_for(tab.url)
             self.shield_btn.setIcon(qta.icon("ph.shield-check", color=color))
             self.shield_btn.setText(str(count) if count else "")
-            self.shield_btn.setToolTip(f"{count} ads and trackers blocked on {display_host(tab.url)} · click for Site "
-                                       "Settings")
+            some = f"{count:,} ad{'' if count == 1 else 's'} and tracker{'' if count == 1 else 's'} blocked" if count else "Nothing blocked yet"
+            self.shield_btn.setToolTip(f"{some} on {display_host(tab.url)} · click for Site Settings")
         self.site_btn.setIcon(qta.icon("ph.sliders-horizontal", color=color))
         self.site_btn.setVisible(self.url_pill.plain and self.url_pill.pointed)
         self.shield_btn.setToolButtonStyle(  # (no count: no room kept for one)

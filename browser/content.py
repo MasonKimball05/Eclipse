@@ -1,15 +1,18 @@
 # The right-hand side of the window: the rounded "card" that holds the web
 # pages, plus the small floating overlays Arc draws on top of it.
 
+import re
+
 import qtawesome as qta
 from PyQt6 import sip
-from PyQt6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, QVariantAnimation
-from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap
+from PyQt6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, QVariantAnimation, pyqtSignal
+from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap, QTextDocument
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QTextBrowser,
                              QToolButton, QVBoxLayout, QWidget)
 
-from . import macos, motion, shortcuts
+from . import macos, motion, prompt_fit, shortcuts
+from .floating_sidebar import MARGIN, cut_out
 from .models import display_host
 from .theme import LOADING_HEIGHT
 
@@ -89,9 +92,19 @@ def answer_browser(browser, margin=12) -> QTextBrowser:
     return view
 
 
+def draw_answer(view, text: str):
+    """An answer (Markdown) in a text view. Its tags are words, never HTML: "use the <section> tag" lost the tag and
+    all of the answer after it."""
+    # (but for a line break in a table's cell, which Markdown has no other way to write)
+    text = "\n".join(re.sub(r"\s*<br\s*/?>\s*", " ", line, flags=re.I) if line.lstrip().startswith("|") else line
+                     for line in text.split("\n"))
+    how = QTextDocument.MarkdownFeature
+    view.document().setMarkdown(text, how.MarkdownDialectGitHub | how.MarkdownNoHTML)
+
+
 def fit_answer(view, width, text, max_height=ANSWER_MAX_HEIGHT):
     # `width` is the view's full width: it has no frame or padding, only the document margin
-    view.setMarkdown(text)
+    draw_answer(view, text)
     view.document().setTextWidth(width)
     view.setFixedHeight(min(int(view.document().size().height()) + 4, max_height))
     view.show()
@@ -101,6 +114,7 @@ def fit_answer(view, width, text, max_height=ANSWER_MAX_HEIGHT):
 
 class FindBar(QFrame):
     """⌘F. Plain text finds on the page; a question + Return asks Claude about the page (Arc's "Ask on Page")."""
+    room_changed = pyqtSignal()  # (it came, went or grew: what else is at the top of the page goes under it, or back)
 
     def __init__(self, browser, parent):
         super().__init__(parent)
@@ -108,6 +122,7 @@ class FindBar(QFrame):
         self.request = None
         self._ask_id = 0
         self.asking = False  # (opened to ask: whatever's typed is a question, not something to find)
+        self._missed = False  # (what's typed wasn't on the page: looked for again once it's all there)
         self.turns: list[list[str]] = []  # (asking: the conversation about this page, [question, answer] each)
         self.setObjectName("FindBar")
         self.setFixedWidth(340)
@@ -156,8 +171,9 @@ class FindBar(QFrame):
     MORE_HINT = "Ask a follow-up…"
 
     def forget(self):
-        """Another page: the conversation was about the last one."""
+        """Another page: the conversation was about the last one, and so was the count."""
         self.turns = []
+        self.count.setText("")
         if self.asking:
             self._cancel()
             self.answer.hide()
@@ -189,6 +205,7 @@ class FindBar(QFrame):
                            easing=motion.spring())
         self.show()
         self.raise_()
+        self.room_changed.emit()
         self.input.setFocus()
         self.input.selectAll()
         self._on_text()
@@ -209,6 +226,7 @@ class FindBar(QFrame):
                 self.hide()
         motion.animate(self, self.y(), -self.height() - 4, lambda y: self.move(self.x(), round(y)), motion.FAST, gone)
         self.count.setText("")
+        self.room_changed.emit()
 
     def dismiss(self):
         """Gone at once, for the page you're leaving: its highlights cleared, and Ask on Page's answer (and the
@@ -222,12 +240,28 @@ class FindBar(QFrame):
         self.answer.hide()
         self.count.setText("")
         self.hide()
+        self.room_changed.emit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.isVisible() and event.size().height() != event.oldSize().height():
+            self.room_changed.emit()
 
     def find(self, backward=False):
         self.browser.find_in_page("" if self.asking else self.input.text(), backward)
 
     def show_result(self, active, total):
-        self.count.setText(f"{active}/{total}" if self.input.text() and not self.ask_hint.isVisible() else "")
+        """(None says so in words: "0/0" was all there was to say a word isn't on the page.)"""
+        looking = self.input.text() and not self.asking and not self.ask_hint.isVisible()
+        self._missed = bool(looking) and not total
+        self.count.setText("" if not looking else f"{active}/{total}" if total else "No matches")
+
+    def page_loaded(self):
+        """The page is all there: a word typed before it was gets looked for again ("No matches" stayed up, over a page
+        with the word on it). One that was found isn't: that would go on to the next."""
+        if self._missed and self.isVisible() and not getattr(self, "_closing", False):
+            self._missed = False
+            self.find()
 
     def _is_question(self):
         claude = self.browser.feature("claude")  # (Ask on Page: a question asks Claude about the page)
@@ -421,7 +455,9 @@ class PreviewCard(QFrame):
         height = (margins.top() + margins.bottom() + self.layout().spacing() * (len(labels) - 1)
                   + sum(l.heightForWidth(inner) if l.wordWrap() else l.sizeHint().height() for l in labels))
         self.setFixedHeight(height)
-        self.move(12, self.parentWidget().height() - self.height() - 44)
+        content = self.browser.content
+        left = content.covered()[0] if self.parentWidget() is content else 0
+        self.move(left + 12, self.parentWidget().height() - self.height() - 44)
 
     def keep(self):
         self._hide_timer.stop()
@@ -465,8 +501,9 @@ class PageVeil(QWidget):
         # the page area on the main thread as a swipe glided on and the next began. This widget's then never shown,
         # just its timing
         window = content.window()
-        self.held = motion.hold_picture(window, self.geometry().translated(content.mapTo(window, QPoint(0, 0))),
-                                        picture, RADIUS, VEIL_MAX_MS + VEIL_FADE_MS + 500)
+        area = self.geometry().translated(content.mapTo(window, QPoint(0, 0)))
+        self.held = motion.hold_picture(window, area, self._clear(content, cut_out(window, picture, area)), RADIUS,
+                                        VEIL_MAX_MS + VEIL_FADE_MS + 500)
         if not self.held:
             self.show()
             content._raise_overlays()  # (the rounded corners stay over it)
@@ -478,6 +515,24 @@ class PageVeil(QWidget):
             QTimer.singleShot(VEIL_MAX_MS, self.fade)  # (whatever happens, never stuck over the page)
         else:
             QTimer.singleShot(VEIL_SETTLE_MS, self.fade)  # (no page to wait for: the start view's there at once)
+
+    def _clear(self, content, picture):
+        """`picture` with a hole where the toast is: held over all Qt draws, it hid "Moved to…" as you went on to that
+        Space."""
+        toast = content.toast
+        if not toast.isVisible() or toast.parentWidget() is not content:
+            return picture
+        cut = QPixmap(picture.size())  # (one that can be see-through: see cut_out)
+        cut.setDevicePixelRatio(picture.devicePixelRatio())
+        cut.fill(Qt.GlobalColor.transparent)
+        p, path = QPainter(cut), QPainterPath()
+        p.drawPixmap(0, 0, picture)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path.addRoundedRect(QRectF(toast.geometry().translated(-self.pos())), TOAST_RADIUS, TOAST_RADIUS)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        p.fillPath(path, Qt.GlobalColor.black)
+        p.end()
+        return cut
 
     def eventFilter(self, obj, event):
         if obj is self._watched and event.type() in (QEvent.Type.Paint, QEvent.Type.UpdateRequest):
@@ -512,6 +567,7 @@ class PageVeil(QWidget):
 
 VEIL_SETTLE_MS = 40   # after the new page first draws, before the old one fades off it
 VEIL_FADE_MS = 160
+TOAST_RADIUS = 14     # (theme.py's #Toast)
 VEIL_MAX_MS = 450     # the longest the old page is held there (a page still loading shows its progress then)
 
 
@@ -562,7 +618,7 @@ class ContentFrame(QFrame):
         self.toast_button.clicked.connect(self._toast_action)
         toast_layout.addWidget(self.toast_text)
         toast_layout.addWidget(self.toast_button)
-        self._toast_do = None
+        self._toast_do, self._toast_says = None, ""
         self.toast.hide()
         self._toast_timer = QTimer(self, singleShot=True, interval=1800, timeout=self._hide_toast)
         # Its button waits while the pointer or the keyboard is on it (⌥⇧⌘A reaches it: prompt_keys)
@@ -598,8 +654,10 @@ class ContentFrame(QFrame):
     def _update_chrome(self):
         # In Split View each pane is its own rounded card, so the frame itself disappears; with nothing
         # open it's a faint, rounded shade of the Space's colors
+        reader = getattr(self.browser, "reader", None)  # (over all the panes, it's one card again)
+        whole = not self.splitting or (reader is not None and not reader.isHidden())
         for c in self.corners:
-            c.setVisible(self._rounded and not self.splitting)
+            c.setVisible(self._rounded and whole)
         if (self.property("split") is True) != self.splitting or (self.property("blank") is True) != self.blank:
             self.setProperty("split", self.splitting)
             self.setProperty("blank", self.blank)
@@ -631,6 +689,12 @@ class ContentFrame(QFrame):
         self.preview_card.dismiss()
         self._update_chrome()
         self._raise_overlays()
+
+    def put_away(self):
+        """Closing: no page on screen."""
+        if self.splitting:
+            self.split_view.release(self.stack)
+        self.stack.setCurrentWidget(self.empty)
 
     def remove_view(self, view):
         self.split_view.forget(view)
@@ -687,14 +751,48 @@ class ContentFrame(QFrame):
             self._sweep = None
         self.shimmer.hide()
 
+    def covered(self) -> tuple[int, int]:
+        """How much of the page the sidebar out over it covers, on its left and its right: what's said over the page (a
+        link's address, a notice, a link's preview) goes beside it, not under it."""
+        w = self.browser
+        out = next((s for s in (getattr(w, "floating_sidebar", None), getattr(w, "spread_sidebar", None))
+                    if s is not None and s.active and getattr(s, "state", "in") != "out"), None)
+        if out is None or not w.sidebar.isVisible():
+            return 0, 0
+        wide, root = w.sidebar.width() + MARGIN, w.centralWidget()
+        at = self.mapTo(root, QPoint(0, 0)).x()
+        if w.sidebar_on_right:
+            return 0, max(at + self.width() - (root.width() - wide), 0)
+        return max(wide - at, 0), 0
+
+    def keep_beside_sidebar(self):
+        """The sidebar's come out over the page, or gone: what's up moves with it."""
+        if self.toast.isVisible() and self.toast.parentWidget() is self:
+            self._place_toast()
+        if self.link_label.isVisible():
+            self.show_link(self._link)
+        if self.preview_card.isVisible():
+            self.preview_card.reposition()
+        self._place_find_bar()
+        prompt_fit.beside_sidebar(self)
+        if (notices := getattr(self.browser, "notifications", None)) is not None:
+            notices.relayout()
+
+    def _place_find_bar(self):
+        self.find_bar.move(self.width() - self.covered()[1] - self.find_bar.width() - 12,
+                           self.find_bar.y() if self.find_bar.isVisible() else FindBar.TOP)
+
     def show_link(self, url):
+        self._link = url
         if not url:
             self.link_label.hide()
             return
-        text = self.link_label.fontMetrics().elidedText(url, Qt.TextElideMode.ElideMiddle, self.width() // 2)
+        left, right = self.covered()
+        text = self.link_label.fontMetrics().elidedText(url, Qt.TextElideMode.ElideMiddle,
+                                                        (self.width() - left - right) // 2)
         self.link_label.setText(text)
         self.link_label.adjustSize()
-        self.link_label.move(8, self.height() - self.link_label.height() - 8)
+        self.link_label.move(left + 8, self.height() - self.link_label.height() - 8)
         self.link_label.show()
         self.link_label.raise_()
 
@@ -703,7 +801,7 @@ class ContentFrame(QFrame):
         stays a little longer to give you time for it."""
         if action is None and self.toast_button.hasFocus():
             self.browser.focus_current()  # (the keyboard was on the last one's button, which goes now: the page)
-        self.toast_text.setText(shortcuts.for_here(text))  # (Windows' keys and names, off a Mac)
+        self._toast_says = shortcuts.for_here(text)  # (Windows' keys and names, off a Mac)
         self._toast_do = action
         self.toast_button.setText(label)
         self.toast_button.setVisible(action is not None)
@@ -711,13 +809,64 @@ class ContentFrame(QFrame):
         self.toast.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, action is None)
         self._toast_timer.setInterval(TOAST_ACTION_MS if action is not None else 1800)
         self.toast.layout().setContentsMargins(16, 8, 8 if action is not None else 16, 8)
-        self.toast.adjustSize()
-        self.toast.move((self.width() - self.toast.width()) // 2, self.height() - self.toast.height() - 20)
+        peek = getattr(self.browser, "peek", None)
+        self._toast_in(peek if peek is not None and peek.isVisible() else self)
+        self._place_toast()
         self.toast.raise_()
         motion.fade(self.toast, True)
         self._toast_timer.start()
-        macos.announce(f"{self.toast_text.text()}. {label}: {shortcuts.for_here('⌥⇧⌘A')}" if action is not None
-                       else self.toast_text.text())  # (VoiceOver says it)
+        macos.announce(f"{self._toast_says}. {label}: {shortcuts.for_here('⌥⇧⌘A')}" if action is not None
+                       else self._toast_says)  # (VoiceOver says it, all of it)
+
+    def _toast_in(self, host):
+        """The toast in `host`: this, or a Peek, whose card was over most of it ("Copied link", from the Peek's page)."""
+        if self.toast.parentWidget() is not host:
+            shown = self.toast.isVisible()
+            self.toast.setParent(host)
+            if shown:
+                self._place_toast()
+                self.toast.show()
+                self.toast.raise_()
+
+    def peek_shown(self, peek, shown):
+        """A Peek opened or closed: what was up goes over it, or comes back."""
+        self._toast_in(peek if shown else self)
+
+    TOAST_LINES = 3
+
+    def _place_toast(self):
+        """In the middle of the page's foot, never wider than the page: longer words go onto another line, so its
+        button's always there to press."""
+        words, layout = self.toast_text, self.toast.layout()
+        edges = layout.contentsMargins()
+        left, right = self.covered()
+        room = self.width() - left - right - 24 - edges.left() - edges.right() - 2
+        if self._toast_do is not None:
+            room -= self.toast_button.sizeHint().width() + layout.spacing()
+        room = max(room, 80)
+        metrics, says = words.fontMetrics(), self._toast_says
+        lines = lambda text: -(-metrics.boundingRect(0, 0, room, 10_000, int(Qt.TextFlag.TextWordWrap), text).height()
+                               // metrics.lineSpacing())  # noqa: E731
+        fits = "\n" not in says and metrics.horizontalAdvance(says) + 4 <= room
+        if not fits:  # (a very long title: its middle goes)
+            wide = room * self.TOAST_LINES
+            while lines(says) > self.TOAST_LINES and wide > room // 2:
+                says = metrics.elidedText(self._toast_says, Qt.TextElideMode.ElideMiddle, wide)
+                wide -= room // 6
+        words.setMinimumSize(0, 0)
+        words.setMaximumSize(16777215, 16777215)
+        words.setWordWrap(not fits)
+        words.setText(says)
+        if not fits:
+            words.setFixedSize(room, words.heightForWidth(room))
+        layout.activate()
+        self.toast.adjustSize()
+        at = QPoint(left + (self.width() - left - right - self.toast.width()) // 2,
+                    self.height() - self.toast.height() - 20)
+        if (host := self.toast.parentWidget()) is not self:
+            root = self.browser.centralWidget()
+            at = host.mapFrom(root, self.mapTo(root, at))
+        self.toast.move(at)
 
     def eventFilter(self, obj, event):
         if obj is self.toast or obj is self.toast_button:
@@ -786,9 +935,11 @@ class ContentFrame(QFrame):
         if self.drawer is not None:
             self.drawer.setGeometry(0, self.height() - drawer_h, self.width(), drawer_h)
         w, h = self.width(), self.height()
-        self.find_bar.move(w - self.find_bar.width() - 12, self.find_bar.y() if self.find_bar.isVisible() else FindBar.TOP)
+        self._place_find_bar()
         if self.preview_card.isVisible():
             self.preview_card.reposition()
+        if self.toast.isVisible():
+            self._place_toast()
         positions = {"tl": (0, 0), "tr": (w - RADIUS, 0), "bl": (0, h - RADIUS), "br": (w - RADIUS, h - RADIUS)}
         for c in self.corners:
             c.move(*positions[c.which])
@@ -797,6 +948,11 @@ class ContentFrame(QFrame):
     def _raise_overlays(self):
         for widget in (self.loading, self.link_label, self.find_bar, self.preview_card, self.toast, *self.corners):
             widget.raise_()
+
+    def unveil(self):
+        """The page held there, if one still is, starts fading now."""
+        for veil in self.findChildren(PageVeil):
+            veil.fade()
 
     def veil(self, picture, view):
         """Hold `picture` (the page just left) over the page area till `view` has drawn, then fade it (PageVeil)."""

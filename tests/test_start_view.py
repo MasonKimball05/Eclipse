@@ -23,3 +23,15 @@ def test_tile_names_come_from_the_site():
     assert _site_name("3.14 Documentation", "docs.python.org") == "Python"
     assert _site_name("Hacker News", "news.ycombinator.com") == "Hacker News"
     assert _site_name("", "example.com") == "Example"
+    assert _site_name("BBC - Homepage", "bbc.co.uk", home=True) == "BBC" and _site_name("", "bbc.co.uk") == "Bbc"
+    assert _site_name("The New York Times - Breaking News, US News", "nytimes.com", home=True) == "The New York Times"
+    assert _site_name("GitHub · Build and ship software", "github.com", home=True) == "GitHub"
+    assert _site_name("Home | Vanguard Group", "example.com", home=True) == "Vanguard Group"
+    assert _site_name("", "127.0.0.1") == "127.0.0.1"
+    assert _site_name("", "www.bücher.example") == _site_name("", "xn--bcher-kva.example") == "Bücher"
+
+
+def test_a_site_taken_off_isnt_there():
+    now = time.time()
+    history = [{"url": f"https://{h}/", "title": h, "ts": now, "visits": 9} for h in ("a.example", "b.example")]
+    assert [s["host"] for s in most_visited(history, without=["a.example"])] == ["b.example"]

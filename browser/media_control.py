@@ -13,12 +13,11 @@ import json
 import time
 
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWebEngineCore import QWebEnginePage
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 
-from . import macos
+from . import macos, webengine
 from .features import Feature
-from .now_playing import FIND, NEXT, PAUSE, TOGGLE, WORLD
+from .now_playing import NEXT, PAUSE, TOGGLE, WORLD
+from .sites import CHAPTERS, FIND, PREVIOUS_BUTTON, YOUTUBE_BUTTONS
 
 CHANGED = "com.masonkimball.eclipse.media-changed"  # (Hop listens for this name: keep it)
 POLL_MS = 2000
@@ -30,32 +29,6 @@ CAN = {"captions": "captions", "like": "liked"}  # (command: whether it's on, No
 SHORTEST = 15  # seconds: a recording this long is, right away
 MOST = 5  # tabs, the latest to start first
 
-PREVIOUS_BUTTON = """['.ytp-prev-button', '[data-testid="control-button-skip-back"]', '.skipControl__previous',
-   'button[aria-label="Previous"]', 'button[aria-label="Previous track"]', 'ytmusic-player-bar .previous-button']
-  .map((s) => document.querySelector(s)).find((b) => b && b.offsetParent !== null)"""
-# YouTube's own buttons, where they'd do something: captions if the video has them, like if you're signed in and it's the
-# page's video that plays
-YOUTUBE_BUTTONS = """
-  const seen = (b) => b && b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
-  const pressed = (b) => b.getAttribute('aria-pressed') === 'true';
-  const captions = player && el && player.contains(el) && [player.querySelector('.ytp-subtitles-button')].find((b) =>
-    seen(b) && !b.querySelector('svg[fill-opacity="0.3"]') && b.hasAttribute('aria-pressed'));
-  const like = watching && player && el && player.contains(el) && document.querySelector('ytd-masthead #avatar-btn') &&
-    [...document.querySelectorAll('ytd-watch-metadata like-button-view-model button')].find((b) =>
-      seen(b) && b.hasAttribute('aria-pressed'));
-"""
-# A YouTube video's chapters, [[second, title]]: from the page's own lists of them (more than one, so each second once),
-# whose links name their video. The page goes on to the next video before its lists do
-CHAPTERS = """
-  const chapters = new Map();
-  if (watching && player && el && player.contains(el))
-    for (const a of document.querySelectorAll('ytd-macro-markers-list-item-renderer a[href*="/watch"]')) {
-      const to = new URL(a.href, location.href).searchParams, at = parseFloat(to.get('t') || 0);  // (the first has no time)
-      const title = a.textContent.split('\\n').map((s) => s.replace(/\\s+/g, ' ').trim())
-        .find((s) => s && !/^[\\d:.]+$/.test(s));
-      if (to.get('v') === watching && at >= 0 && title && !chapters.has(at)) chapters.set(at, title);
-    }
-"""
 INFO = "(() => {" + FIND + YOUTUBE_BUTTONS + CHAPTERS + f"const previous = {PREVIOUS_BUTTON};" + """
   return {...said, ad, captions: captions ? pressed(captions) : null, liked: like ? pressed(like) : null, video: watching,
           chapters: [...chapters].sort((a, b) => a[0] - b[0]), fast: !!el && isFinite(el.duration),  // (what's live can't go faster)
@@ -124,8 +97,8 @@ class MediaControl(Feature):
     @staticmethod
     def _awake(tab) -> bool:
         """Whether its page can answer and do as it's told: asleep or frozen, a button for it would do nothing."""
-        return (isinstance(tab.view, QWebEngineView)
-                and tab.view.page().lifecycleState() == QWebEnginePage.LifecycleState.Active)
+        return (webengine.is_page(tab.view)
+                and webengine.is_awake(tab.view.page()))
 
     def _on_call(self, tab) -> bool:
         """Given the camera, microphone or screen: "pause" would be pausing the people on it. Asked every time, as a tab

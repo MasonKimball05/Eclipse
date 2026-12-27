@@ -15,8 +15,7 @@ import uuid
 from urllib.parse import parse_qs
 
 from PyQt6.QtCore import QUrl
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit,
-                             QMessageBox, QPlainTextEdit, QPushButton)
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QPlainTextEdit, QPushButton)
 
 from . import forms, prompts
 from .external_links import OWN_SCHEME
@@ -67,7 +66,7 @@ class RecipesFeature(Feature):
     def current_tabs(self) -> tuple[list[str], bool]:
         """What "Save Tabs as Recipe" would keep: the Split View on screen, or the Space's Today tabs."""
         store, tab = self.window.store, self.window.current_tab
-        split = store.split_of(tab) if tab is not None else None
+        split = store.split_here(tab) if tab is not None else None
         if split:
             return web_urls([t.url for t in split]), True
         return web_urls([t.url for t in walk_tabs(store.active_space.today)]), False
@@ -83,9 +82,10 @@ class RecipesFeature(Feature):
                              lambda typed: self.save_current(typed) if typed.strip() else None, action="Save")
             return None
         recipe = {"id": uuid.uuid4().hex[:12], "name": name.strip(), "urls": urls, "split": split,
-                  "space": self.window.store.active_space.id, "ask": ""}
+                  "space": self.window.store.outer_space.id, "ask": ""}
         old = self.find(recipe["name"])
-        if old is not None:
+        if old is not None:  # (its pages as they are now; what it asks Claude after stays)
+            recipe.update(id=old.get("id", recipe["id"]), ask=old.get("ask", ""))
             self.recipes().remove(old)
         self.recipes().append(recipe)
         self.window.store.schedule_save()
@@ -219,6 +219,7 @@ class RecipeDialog(QDialog):
         self.setProperty("panel", True)
         self.resize(480, 0)
         form = QFormLayout(self)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.name = QLineEdit(recipe["name"])
         self.space = QComboBox()
         for space in browser.store.spaces:
@@ -244,10 +245,10 @@ class RecipeDialog(QDialog):
         form.addRow(buttons)
 
     def _delete(self):
-        if QMessageBox.question(self, "Delete Recipe", f"Delete “{self.name.text()}”?") == \
-                QMessageBox.StandardButton.Yes:
+        def yes():
             self.deleted = True
             self.reject()
+        prompts.confirm(self, "Delete Recipe", f"Delete “{self.name.text()}”?", yes, action="Delete", destructive=True)
 
     def result_recipe(self) -> dict:
         return {"name": self.name.text().strip() or "Recipe", "space": self.space.currentData(),

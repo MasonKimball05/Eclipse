@@ -24,6 +24,7 @@ struct DownloadsView: View {
                     TextField("", text: $link,
                               prompt: Text("Paste a video or playlist link (YouTube, Vimeo, SoundCloud, …)"))
                         .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Video link")
                         .onSubmit { model.act("url", ["value": link, "submit": true]) }
                     Button("Get Info") { model.act("url", ["value": link, "submit": true]) }
                         .disabled(!model.bool("can_fetch") || link.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -39,7 +40,7 @@ struct DownloadsView: View {
             if items.isEmpty && past.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: query.isEmpty ? "arrow.down.circle" : "magnifyingglass")
-                        .font(.system(size: 40, weight: .light)).foregroundStyle(.tertiary)
+                        .font(.system(size: 40, weight: .light)).foregroundStyle(.tertiary).accessibilityHidden(true)
                     Text(query.isEmpty ? "No downloads yet" : "No downloads match").font(.headline)
                     Text(query.isEmpty ? "Files you download appear here. Paste a video link above to save it with yt-dlp."
                                        : "Searched by name, site and the page it came from.")
@@ -79,8 +80,10 @@ struct DownloadsView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button("Clear Finished") { model.act("clear") }
                     .disabled(!items.contains { $0.str("state") != "running" })
+                Button { model.act("show_folder") } label: { Image(systemName: "folder") }
+                    .tipped("Open the Downloads folder")
                 Button { model.act("settings") } label: { Image(systemName: "gearshape") }
-                    .help("Download settings: folder, file names, default formats")
+                    .tipped("Download settings: folder, file names, default formats")
             }
         }
         .searchable(text: $query, placement: .toolbar, prompt: "Search downloads")
@@ -129,8 +132,8 @@ struct OptionsCard: View {
     let options: JSON
     @State private var subs = ""
 
-    func choice(_ field: String, _ labels: String) -> some View {
-        Picker("", selection: Binding(get: { options.int(field) ?? 0 }, set: { model.act(field, ["value": $0]) })) {
+    func choice(_ name: String, _ field: String, _ labels: String) -> some View {
+        Picker(name, selection: Binding(get: { options.int(field) ?? 0 }, set: { model.act(field, ["value": $0]) })) {
             ForEach(Array((options[labels] as? [String] ?? []).enumerated()), id: \.offset) { i, label in
                 Text(label).tag(i)
             }
@@ -149,7 +152,7 @@ struct OptionsCard: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 GridRow {
                     Text("Type").foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-                    Picker("", selection: Binding(get: { video ? "video" : "audio" },
+                    Picker("Type", selection: Binding(get: { video ? "video" : "audio" },
                                                   set: { model.act("kind", ["value": $0]) })) {
                         Text("Video").tag("video")
                         Text("Audio only").tag("audio")
@@ -158,14 +161,15 @@ struct OptionsCard: View {
                     .disabled(!options.flag("video_enabled", true))
                 }
                 if video {
-                    GridRow { Text("Format").foregroundStyle(.secondary); choice("video_format", "video_formats") }
-                    GridRow { Text("Quality").foregroundStyle(.secondary); choice("quality", "qualities") }
+                    GridRow { Text("Format").foregroundStyle(.secondary); choice("Format", "video_format", "video_formats") }
+                    GridRow { Text("Quality").foregroundStyle(.secondary); choice("Quality", "quality", "qualities") }
                 } else {
-                    GridRow { Text("Format").foregroundStyle(.secondary); choice("audio_format", "audio_formats") }
+                    GridRow { Text("Format").foregroundStyle(.secondary); choice("Format", "audio_format", "audio_formats") }
                 }
                 GridRow {
                     Text("Subtitles").foregroundStyle(.secondary)
                     TextField("", text: $subs, prompt: Text("Language codes, e.g. en, es (blank for none)"))
+                        .accessibilityLabel("Subtitles")
                         .textFieldStyle(.roundedBorder).frame(maxWidth: 280)
                         .onSubmit { model.act("subs", ["value": subs]) }
                         .onChange(of: subs) { model.act("subs", ["value": $0]) }
@@ -182,7 +186,7 @@ struct OptionsCard: View {
                     Button { model.act("folder") } label: {
                         Label(options.str("folder_name"), systemImage: "folder").lineLimit(1).truncationMode(.middle)
                     }
-                    .help(options.str("folder"))
+                    .help(options.str("folder")).accessibilityLabel("Save to \(options.str("folder_name"))")
                 }
             }
             HStack {
@@ -220,9 +224,9 @@ struct DownloadRowView: View {
         HStack(alignment: .top, spacing: 10) {
             Group {
                 if !path.isEmpty {
-                    Image(nsImage: DownloadRowView.icon(path)).resizable()
+                    Image(nsImage: DownloadRowView.icon(path)).resizable().accessibilityHidden(true)
                 } else {
-                    Image(systemName: item.str("symbol")).font(.title3).foregroundStyle(.secondary)
+                    Image(systemName: item.str("symbol")).font(.title3).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
             }
             .frame(width: 28, height: 28)
@@ -245,13 +249,16 @@ struct DownloadRowView: View {
                     Button { model.act("pause", ["id": item.itemId]) } label: {
                         Image(systemName: item.flag("paused") ? "play.circle.fill" : "pause.circle.fill")
                     }
-                    .buttonStyle(.borderless).help(item.flag("paused") ? "Resume" : "Pause")
+                    .buttonStyle(.borderless).tipped(item.flag("paused") ? "Resume" : "Pause")
                 }
                 Button { model.act("cancel", ["id": item.itemId]) } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.borderless).help("Cancel")
+                    .buttonStyle(.borderless).tipped("Cancel")
+            } else if item.flag("retry") {
+                Button { model.act("retry", ["id": item.itemId]) } label: { Image(systemName: "arrow.clockwise.circle.fill") }
+                    .buttonStyle(.borderless).tipped("Try Again")
             } else if !path.isEmpty {
                 Button { model.act("reveal", ["id": item.itemId]) } label: { Image(systemName: "magnifyingglass.circle.fill") }
-                    .buttonStyle(.borderless).help(model.string("finder"))
+                    .buttonStyle(.borderless).tipped(model.string("finder"))
             }
         }
         .padding(.vertical, 4)
@@ -259,7 +266,7 @@ struct DownloadRowView: View {
         .onDrag {  // (a finished file, out into Finder, Mail, Messages…)
             path.isEmpty ? NSItemProvider() : NSItemProvider(contentsOf: URL(fileURLWithPath: path)) ?? NSItemProvider()
         }
-        .help(path.isEmpty ? item.str("title") : "Drag it into another app, double-click to open it, or press space for Quick Look")
+        .help(path.isEmpty ? item.str("tip") : item.str("tip") + "\nDrag it into another app, double-click to open it, or press space for Quick Look")
     }
 }
 

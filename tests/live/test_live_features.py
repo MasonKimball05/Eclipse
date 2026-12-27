@@ -3,6 +3,7 @@
 
 import json
 import os
+import sys
 import time
 
 import pytest
@@ -101,6 +102,7 @@ def test_now_playing_card_controls_a_background_tab(window, site):
     assert player.dismissed is None
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="Metal is a Mac's")
 def test_the_first_page_after_a_launch_doesnt_remake_the_window(window, site):
     # (a launch opens on no tab: the first page used to have Qt switch the window to the GPU there and then,
     # remaking it, so everything in it hid, showed again and jumped)
@@ -738,8 +740,9 @@ def test_a_video_keeps_playing_in_the_mini_player_when_you_leave_its_tab(window,
     from browser import mini_player
     from PyQt6.QtCore import QRect
     player = window.mini_player
-    # (its corners on a pretend screen, off yours: a test window mustn't float over yours)
-    screen = QRect(-6000, -4000, 1600, 1000)
+    # (its corners on a pretend screen, off yours: a test window mustn't float over yours. Linux's desktop brings a window
+    # that's off the screen back onto it, so there it's the screen itself, which is one nobody sees)
+    screen = window.screen().availableGeometry() if sys.platform == "linux" else QRect(-6000, -4000, 1600, 1000)
     player._screen_area = lambda: screen
     video = open_page(window, f"{site}/video.html")  # (a video with sound, made in the page)
     assert wait_until(lambda: window.tab_audio(video)[0], 5)
@@ -750,7 +753,6 @@ def test_a_video_keeps_playing_in_the_mini_player_when_you_leave_its_tab(window,
     assert player.window.title.text() == "Video Tab"
     corner = player._corner_spot(window.store.settings.get(mini_player.CORNER_SETTING, "br"), screen)
     assert player.window.pos() == corner  # (in its corner of the screen the browser's on)
-    import sys
     if sys.platform == "darwin":  # rounded like Arc's, the page in it too (macOS clips it: its style can't)
         from browser import macos
         assert macos.window_rounding(player.window) == (mini_player.RADIUS, True, False)
@@ -815,7 +817,11 @@ def test_a_video_keeps_playing_in_the_mini_player_when_you_leave_its_tab(window,
     press = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(5, 5), QPointF(mini.mapToGlobal(QPoint(5, 5))),
                         Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
     QApplication.sendEvent(mini, press)
+    assert mini._drag_from == QPoint(5, 5)  # (by the point under the pointer, wherever Qt says the window is)
+    pause(0.05)  # (Linux says where it was last put a moment late. A glide takes far longer)
     held = mini.pos()
+    corner = player._corner_spot("bl", screen)
+    assert held != corner
     pause(0.3)
     assert mini.pos() == held  # (stopped where it was)
     mini._drag_from = None
@@ -1182,7 +1188,8 @@ def test_a_folder_opens_and_closes_as_one_block(window):
     while closing in section._reveals:
         tops.append(section._rect(folder_row).top())
         QApplication.processEvents()
-    assert set(tops) == {folder_top}  # (the folder's own row never moves: it bounced as its rows went)
+    # (the folder's own row only comes up by the room over its card, 2 points, and never back: it bounced as its rows went)
+    assert tops == sorted(tops, reverse=True) and tops[0] <= folder_top and tops[-1] >= folder_top - 2, tops
     window.toggle_folder(folder)
     window.toggle_folder(folder)
     pause(0.03)
@@ -1333,6 +1340,9 @@ def test_the_spaces_that_fit_show_at_full_size(window):
     from browser.models import Space
     from browser.sidebar import SPACE_BUTTON, SPACE_SHOWN
     store, sidebar = window.store, window.sidebar
+    width = sidebar.width()
+    if sys.platform == "linux":  # (the menus' button is there too)
+        window._set_sidebar_size(width + 60)
     while len(store.spaces) < 5:
         store.spaces.append(Space(f"Extra {len(store.spaces)}", "#3b82f6"))
     store._changed()
@@ -1352,6 +1362,7 @@ def test_the_spaces_that_fit_show_at_full_size(window):
         while len(store.spaces) > 2:
             store.remove_space(store.spaces[-1])
         store._changed()
+        window._set_sidebar_size(width)
         pause(0.3)
 
 
@@ -1444,7 +1455,7 @@ def test_settings_shows_the_version_and_an_updates_progress(window, tmp_path):
     line = row.findChildren(QLabel, "Hint")[0]
     install = next(b for b in row.findChildren(QPushButton) if b.text() == "Update && Restart")
     bar = row.findChildren(QProgressBar)[0]
-    assert line.text().startswith("From source, commit") and install.isHidden() and bar.isHidden()
+    assert line.text().startswith("From source") and install.isHidden() and bar.isHidden()
     updater._set_status({"state": "checking"})
     assert line.text().endswith("Checking…")
     found = {"state": "available", "build": 202611011200, "version": "Eclipse 2026.11.1",
@@ -1993,10 +2004,10 @@ def test_picking_an_eclipse_item_in_spotlight_reaches_eclipse(window, monkeypatc
 
 def test_low_power_mode_pauses_background_tabs_and_motion(window, site, monkeypatch):
     from PyQt6.QtWebEngineCore import QWebEnginePage
-    from browser import macos, motion, power_saver
+    from browser import motion, power_saver
     feature = window.feature("power_saver")
     low = [True]
-    monkeypatch.setattr(macos, "low_power", lambda: low[0])
+    monkeypatch.setattr(power_saver, "system_saving", lambda: low[0])
     State = QWebEnginePage.LifecycleState
     background = open_page(window, site + "/article.html")
     front = open_page(window, site + "/index.html")
@@ -2004,7 +2015,7 @@ def test_low_power_mode_pauses_background_tabs_and_motion(window, site, monkeypa
     window.store.settings["power_saver"] = True
     feature.check()
     assert feature.saving and motion.reduced() and window.saving_minutes == power_saver.SLEEP_MINUTES
-    assert window.toasts[-1].startswith("Low Power Mode")
+    assert window.toasts[-1].startswith(power_saver.NAME)
     assert wait_until(lambda: background.view.page().lifecycleState() == State.Frozen, 3)  # (once it's said)
     assert front.view.page().lifecycleState() == State.Active  # (the tab on screen carries on)
     # Switched to, a frozen tab carries on
@@ -2305,6 +2316,16 @@ def test_a_space_comes_forward_on_its_schedule_and_blocks_its_distractions(windo
     assert tab.url == site + "/article.html"  # (kept, not the quiet page's own address: Open Anyway's not all that has it)
     window.toast_action()
     assert wait_until(lambda: tab.view.url().toString() == site + "/article.html", 5)
+    # The message gone, the blocked page itself has a way in; a page that only knows the address doesn't
+    feature.allowed.clear()
+    tab.view.load(__import__("PyQt6.QtCore").QtCore.QUrl(site + "/index.html"))
+    assert wait_until(lambda: run_js(tab.view, "document.querySelectorAll('a').length", timeout=0.5) == 1, 10)
+    run_js(tab.view, "location.href = document.querySelector('a').href.split('#')[0]; 1")
+    pause(0.4)
+    assert not feature.allowed
+    assert wait_until(lambda: run_js(tab.view, "document.querySelectorAll('a').length", timeout=0.5) == 1, 10)
+    run_js(tab.view, "document.querySelector('a').click(); 1")
+    assert wait_until(lambda: tab.view.url().toString() == site + "/index.html", 5)
     # The same site in another Space opens as ever
     window.switch_space(first)
     other = open_page(window, site + "/index.html")
@@ -2386,7 +2407,7 @@ def test_the_start_view_can_be_just_the_background_from_a_right_click(window, mo
     view.refresh()
     assert view.body.count() > 0
     chosen = []
-    monkeypatch.setattr("browser.window.PlainMenu.exec", lambda menu, *a: chosen.append(menu.actions()[0]))
+    monkeypatch.setattr("browser.window_menus.PlainMenu.exec", lambda menu, *a: chosen.append(menu.actions()[0]))
     view.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(20, 20), QPoint(20, 20)))
     assert chosen[-1].text() == "Show Just the Background"
     chosen[-1].trigger()
@@ -2465,7 +2486,7 @@ def test_a_downloads_icon_flies_to_the_button_downloads_is_behind(window, site, 
     from browser import download_arc, motion
     tab = open_page(window, site + "/index.html")
     feature = window.feature("download_arc")
-    button = window.feature("search_panel").button
+    button = window.feature("downloads_button").button
     size = button.iconSize()
 
     class Download:
@@ -2598,6 +2619,9 @@ def test_dragging_the_theme_intensity_keeps_up_and_cancel_wins(window):
         editor.intensity.setValue(70)
         editor.intensity.sliderReleased.emit()  # letting go: where it ended, at once
         assert applied[-1] == 0.7
+        assert not editor.amount.isEnabled()
+        editor.texture.setCurrentIndex(editor.texture.findData("dots"))
+        assert editor.amount.isEnabled() and window.theme.texture == "dots" and space.theme["texture"] == "dots"
         editor.intensity.setValue(80)
         editor.reject()  # Cancel straight after: the old theme, not the last bit of dragging
         pause(DRAG_MS * 3 / 1000)
@@ -3587,7 +3611,9 @@ def test_the_native_sidebar_shows_and_drives_the_spaces_tabs(window, site, monke
     window.switch_space(space)
     pause(0.5)
     assert window.store.active_space is space and body.page.state()["current"] == space.id
-    assert window.sidebar.space_title.text() == space.name  # (the window rebuilt for it, not for the one between)
+    assert wait_until(lambda: window.sidebar.space_title.text() == space.name, 3)  # (rebuilt for it, not the one between)
+    pause(0.3)
+    assert window.sidebar.space_title.text() == space.name  # (and it stays so)
     # The hidden Qt rows aren't made on a switch (nor on later changes), only when something reads them
     from browser.models import walk_tabs
     window.switch_space(other)
@@ -3782,6 +3808,7 @@ def test_the_space_and_theme_editors_are_native(window, monkeypatch):
     opened[0].close()
     assert wait_until(lambda: not opened[0].is_open(), 3)
     # The theme editor: previews as it goes, and Cancel puts the old one back
+    window.resize(1100, 860)
     form = edit_theme(window, space)
     if shots:
         pause(0.6)
@@ -3794,6 +3821,12 @@ def test_the_space_and_theme_editors_are_native(window, monkeypatch):
     if shots:
         pause(0.4)
         subprocess.run(["screencapture", "-x", "-o", "-l", str(form.page.window_number()), f"{shots}/theme_editor_two.png"])
+    assert window.theme.texture == ""
+    form.fill({"texture": "linen", "texture_amount": 0.8})
+    assert wait_until(lambda: (window.theme.texture, window.theme.amount) == ("linen", 0.8), 3)
+    if shots:
+        pause(0.6)
+        subprocess.run(["screencapture", "-x", "-o", "-l", str(form.page.window_number()), f"{shots}/theme_editor_texture.png"])
     form.fill({}, press="cancel")
     assert wait_until(lambda: not form.is_open() and space.color.lower() == "#14b8a6", 3)
     form = edit_theme(window, space)
@@ -3851,7 +3884,7 @@ def test_right_clicking_a_link_doesnt_select_it(window, site):
     QMenu.popup = lambda self, *a: (shown.append(self), real_popup(self, *a))
     try:
         assert right_click("a") == ""
-        assert right_click("h1") == "Links"  # (a word, still: as everywhere on a Mac)
+        assert right_click("h1") == ("Links" if sys.platform == "darwin" else "")  # (a word, still, as everywhere on a Mac)
         run_js(tab.view, "getSelection().selectAllChildren(document.querySelector('h1'))")
         assert right_click("a") == "Links"  # (what you'd selected yourself stays)
     finally:
@@ -4386,11 +4419,13 @@ def test_two_quick_questions_about_a_page_get_one_answer_each(window, site, monk
     monkeypatch.setattr(chat, "_askable", lambda tab=None: True)
     chat.ask("First question")
     chat.ask("Second question")
+    assert wait_until(lambda: held, 3)
     for callback in held:
         callback("the page's text")  # (both page texts arrive, the first's late)
     assert len(asked) == 1 and "First question" in asked[0]
     held.clear()
     chat.stop()  # (the first, stopped before its answer: gone, and the second's asked)
+    assert wait_until(lambda: held, 3)
     held[0]("the page's text")
     assert len(asked) == 2 and "Second question" in asked[1] and "First question" not in asked[1]
     chat.stop_all()
@@ -5118,7 +5153,7 @@ def test_the_updater_never_sticks_runs_twice_or_tidies_under_a_download(window, 
     from browser import release_update, self_update
     feature = window.feature("self_update")
     updater = feature.updater
-    monkeypatch.setattr(threading, "Thread", lambda target, daemon=True: type("T", (), {"start": lambda s: target()})())
+    monkeypatch.setattr(threading, "Thread", lambda target, daemon=True, args=(): type("T", (), {"start": lambda s: target(*args)})())
     monkeypatch.setattr(updater, "_offer", lambda result: None)
     monkeypatch.setattr(self_update.prompts, "tell", lambda *a, **k: None)
     monkeypatch.setattr(window, "toast", lambda *a, **k: None)
@@ -5140,7 +5175,7 @@ def test_the_updater_never_sticks_runs_twice_or_tidies_under_a_download(window, 
     ran = []
     monkeypatch.setattr(self_update, "release_bundle", lambda: None)
     monkeypatch.setattr(self_update, "apply_update", lambda: ran.append(1) or (False, "stopped here"))
-    monkeypatch.setattr(threading, "Thread", lambda target, daemon=True: type("T", (), {"start": lambda s: None})())
+    monkeypatch.setattr(threading, "Thread", lambda target, daemon=True, **_kw: type("T", (), {"start": lambda s: None})())
     updater._preparing = False
     updater.update_and_restart({"state": "available"})
     updater.update_and_restart({"state": "available"})
@@ -6028,6 +6063,38 @@ def test_menu_keys_with_a_peek_up_act_on_its_page_not_the_tab_under_it(window, s
     window._menu_for_front("Close Tab", lambda: ran.append("closed the tab"))
     assert ran == [] and wait_until(lambda: not window.peek.isVisible(), 3)
     assert window.store.locate(tab) is not None and tab.view is not None
+    window.close_tab(tab)
+
+
+def test_find_with_a_peek_up_looks_in_its_page(window, site, monkeypatch):
+    """⌘F did nothing with the card up."""
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QKeyEvent
+    tab = open_page(window, site + "/index.html")
+    peek = window.peek
+    peek.open(window.profile, url=f"{site}/article.html")
+    assert wait_until(lambda: "tostadores" in (run_js(peek.view, "document.body && document.body.innerText") or ""), 8)
+    assert wait_until(lambda: peek.card.isVisible() and peek.ghost is None, 5)
+    monkeypatch.setattr("browser.window_menus.QApplication.activeWindow", staticmethod(lambda: window))
+    window._menu_for_front("Find…", lambda: 1 / 0)
+    bar = peek._find_bar
+    assert peek.finding() and not window.content.find_bar.isVisible()
+    bar.input.setText("tostadores")
+    assert wait_until(lambda: bar.count.text().startswith("1/"), 5), bar.count.text()
+    assert wait_until(lambda: bar.y() == bar.TOP, 3) and peek.card.rect().contains(bar.geometry())
+    assert not bar.geometry().intersects(peek.close_btn.geometry())
+    esc = lambda: window.eventFilter(window, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape,  # noqa: E731
+                                                       Qt.KeyboardModifier.NoModifier))
+    esc()
+    assert peek.isVisible() and not peek.finding()  # (the bar first, then the card)
+    esc()
+    assert wait_until(lambda: not peek.isVisible(), 3)
+    # Opened as a tab with the bar up: the tab hasn't got it, and the next card starts without it
+    peek.open(window.profile, url=f"{site}/article.html")
+    peek.open_find()
+    peek.promote()
+    assert not bar.isVisible()
+    window.close_tab(window.current_tab)
     window.close_tab(tab)
 
 

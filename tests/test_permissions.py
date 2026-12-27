@@ -69,7 +69,7 @@ def test_a_new_question_on_the_card_waits_and_only_what_was_shown_is_answered(qa
                               content=host)
     manager = perms.PermissionManager.__new__(perms.PermissionManager)
     perms.QObject.__init__(manager)
-    manager.browser, manager._waiting, manager._prompts, manager._capturing = browser, {}, {}, set()
+    manager.browser, manager._waiting, manager._prompts, manager._capturing, manager._asked_on = browser, {}, {}, set(), {}
     notifications = Request(T.Notifications)
     manager._waiting[id(view)] = [(view, notifications)]
     manager._show(view)
@@ -85,6 +85,15 @@ def test_a_new_question_on_the_card_waits_and_only_what_was_shown_is_answered(qa
     manager.answer(prompt, True)
     assert notifications.answer == "granted" and camera.answer is None  # the camera waits for its own card
     assert "camera" not in str(browser.store.settings)
+    # It moves about in itself: still asking. To another site: the question's gone with the page that asked it
+    from PyQt6.QtCore import QUrl
+    manager._waiting[id(view)] = [(view, Request(T.Geolocation))]
+    manager._asked_on[id(view)] = perms.origin_key(QUrl("https://a.example/"))
+    manager._show(view)
+    manager._moved(view, QUrl("https://a.example/other#x"))
+    assert manager._waiting.get(id(view)) and id(view) in manager._prompts
+    manager._moved(view, QUrl("https://b.example/"))
+    assert not manager._waiting.get(id(view)) and id(view) not in manager._prompts
     from PyQt6 import sip
     sip.delete(host)  # (gone now, with its card and the card's timer: never left for a later test's event loop)
 

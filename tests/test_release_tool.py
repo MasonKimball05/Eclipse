@@ -199,7 +199,7 @@ def test_the_release_opens_signed_as_it_ships_and_publishes_only_what_it_was_bui
     assert flow.index("sign_all(app, identity)") < flow.index("check_launches(app)") < flow.index("notarize(")
     assert flow.index("head = git(") < flow.index("assemble(")
     publishing = flow[flow.index("if publishing:\n        #"):]
-    assert "publishable()" in publishing and "BUILT_FROM" in publishing and "publish(archive, build, version, dmg, head)" in publishing
+    assert "publishable()" in publishing and "BUILT_FROM" in publishing and "publish(archive, build, version, dmg, head, minimum)" in publishing
     assert "BUILT_FROM" in inspect.getsource(release.publish_built)
     assert "built_from_here()" in inspect.getsource(release.assemble)
     # (and what the app says, written to a file: into a pipe nothing read, a chatty app stopped, and looked open)

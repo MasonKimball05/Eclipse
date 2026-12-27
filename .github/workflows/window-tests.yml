@@ -1,0 +1,76 @@
+# What the other checks can't see: Eclipse's native pages (Swift) compile, and its real windows work (tests/live, shared
+# out over a few of GitHub's Macs). For what doesn't pass there but does on a Mac you're at, see each part's log.
+#
+# release-check: no  (until it's been seen to pass reliably on GitHub's Macs: take this line out, and releases wait for it)
+name: Window tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:  # (a newer push takes over: these take a while)
+  group: window-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native pages compile
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Which Swift
+        run: swiftc --version && xcrun --show-sdk-version
+      - name: The native pages
+        run: python tools/build_native.py --force
+      - name: Sync's format (EclipseKit)
+        run: swift test -q
+        working-directory: native/EclipseKit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native
+          path: native/build/libEclipseNative.dylib
+          retention-days: 1
+
+  windows:
+    name: Windows, part ${{ matrix.part }}
+    needs: native
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 5  # (GitHub gives a free account five Macs at once)
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    env:
+      ECLIPSE_TEST_MEMORY_GB: "5"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v4
+        with:
+          name: native
+          path: native/build
+      - name: Install Eclipse's requirements
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: The tests
+        run: |
+          touch native/build/libEclipseNative.dylib
+          python -X faulthandler -m pytest tests/live --live -q -rs --shard ${{ matrix.part }}/10 -o faulthandler_timeout=120 -o faulthandler_exit_on_timeout=true | tee part.txt
+        shell: bash  # (with pipefail: a failure isn't lost in tee)
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: log-${{ matrix.part }}
+          path: part.txt
+          retention-days: 14

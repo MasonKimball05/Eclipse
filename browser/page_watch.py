@@ -28,8 +28,8 @@ import time
 
 from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QImage
-from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineScript
 
+from . import prompts, webengine
 from .features import Feature
 from .models import display_host
 from .page_menu import menu_item
@@ -48,22 +48,28 @@ TICK_MS = 60_000           # how often it looks for a watch that's due
 LOAD_TIMEOUT_MS = 45_000
 ABANDONED_MS = 4000  # (a load that failed: how long another may start before it counts)
 SETTLE_MS = 3_000          # after loading, for apps that draw their page with scripts
-WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+WORLD = webengine.OURS
 
 # --- What counts as a change ----------------------------------------------------------------------------------
 
-_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|"
+          r"nov(?:ember)?|dec(?:ember)?)\b\.?")  # (whole: "3 marked down" isn't a date in March)
+_CLOCK_TIME = r"\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?"
 NOISE = [re.compile(p, re.IGNORECASE) for p in (
     r"\b(?:\d+|an?|one|a few)\s+(?:second|sec|minute|min|hour|hr|day|week|month|year)s?\s+ago\b",
     r"\b(?:just now|moments? ago|yesterday|today)\b",
     r"\b\d{4}-\d{2}-\d{2}(?:[t ][\d:.]+(?:z|[+-]\d{2}:?\d{2})?)?\b",
-    r"\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b",
+    r"(?<![\d/])\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})(?![\d/])",
+    r"(?<![\d.])(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|[12]\d|3[01])\.(?:19|20)\d{2}(?![\d.]*\d)",  # (3.12.11 is a version)
     rf"\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?\b",
     rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}(?:,?\s+\d{{4}})?\b",
-    r"\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?",
+    _CLOCK_TIME,
     r"\b\d[\d,.]*\s*[km]?\s+(?:views?|likes?|comments?|replies|reply|shares?|followers?|watching|online|visitors?|"
     r"reactions?|retweets?|reposts?|upvotes?|points?|stars?|downloads?|plays?|listens?)\b",
 )]
+
+
+CLOCK = next(p for p in NOISE if p.pattern == _CLOCK_TIME)  # (moon_words.py's: a score isn't one)
 
 
 def normalize(text: str) -> str:
@@ -139,6 +145,8 @@ def clean_watch(data) -> dict | None:
         "selector": _text(data.get("selector"), 1000),
         # (a question's page is never compared with, so it isn't kept: it can be your mail, or your bank's)
         "text": _text(data.get("text"), MAX_TEXT) if not data.get("question") else None,
+        # (the site it came out on, past any redirect: a sign-in page somewhere else isn't the page changing)
+        "landed": _text(data.get("landed"), 260) or None,
         "interval": min(max(interval, INTERVALS[0]), INTERVALS[-1]),
         "paused": data.get("paused") is True,
         "failures": max(int(_number(data.get("failures"), 0)), 0),
@@ -205,6 +213,10 @@ SELECTION = r"""
   return {selector: parts.join(' > '), text: (el.innerText || '').slice(0, %(max)d)};
 })()
 """
+
+
+def _site(page) -> str:
+    return page.url().host().lower().removeprefix("www.")
 
 
 def read_script(selector, was) -> str:
@@ -347,7 +359,7 @@ class Watcher(QObject):
         # (the profile of the Space it was watched from: loaded signed out, a page you're only signed in to there
         # "changed", or lost the part you watched)
         profile = self.window.profile_named(watch["profile"]) if watch.get("profile") else self.window.profile
-        page = self.page = QWebEnginePage(profile, self)
+        page = self.page = webengine.new_page(profile, self)
         page.setAudioMuted(True)
         self._timeout = QTimer(self, singleShot=True, interval=LOAD_TIMEOUT_MS,
                                timeout=lambda: self._result(watch_id, {"error": "It took too long to load"}))
@@ -368,7 +380,8 @@ class Watcher(QObject):
             succeeded[0] = True
             page.loadFinished.disconnect(loaded)
             QTimer.singleShot(SETTLE_MS, lambda: self.page is page and page.runJavaScript(
-                read_script(watch["selector"], watch["text"]), WORLD, lambda data: self._result(watch_id, data)))
+                read_script(watch["selector"], watch["text"]), WORLD, lambda data: self._result(
+                    watch_id, {**data, "landed": _site(page)} if isinstance(data, dict) else data)))
         page.loadFinished.connect(loaded)
         page.load(QUrl(watch["url"]))
 
@@ -391,6 +404,14 @@ class Watcher(QObject):
             return  # (removed while it was being looked at)
         now = time.time()
         text = data.get("text") if isinstance(data, dict) else None
+        landed = data.get("landed") if isinstance(data, dict) else None
+        if isinstance(text, str):
+            # Not the page: its site's sign-in (yours ran out), or an app that hadn't drawn itself yet. Taken for it, you
+            # were told it was all gone, then that it was all back, and never what really changed between
+            if landed and watch.get("landed") and landed != watch["landed"]:
+                data, text = {"error": f"It opened {landed} instead (are you signed in?)"}, None
+            elif not text.strip() and (watch["text"] or "").strip():
+                data, text = {"error": "It came up empty"}, None
         if not isinstance(text, str):
             watch["failures"] += 1
             error = data.get("error") if isinstance(data, dict) else None
@@ -400,6 +421,8 @@ class Watcher(QObject):
             return
         text = text[:MAX_TEXT]
         old = watch["text"]
+        if landed:
+            watch["landed"] = landed
         watch.update(error="", checked=now, due=now + next_delay(watch["interval"], 0))
         if watch.get("question"):
             self._ask(watch, text)  # (asked every time: the answer's what you wanted, changed or not)
@@ -606,13 +629,28 @@ class PageWatchFeature(Feature):
             self._refresh_settings()
         view.page().runJavaScript(SELECTION % {"max": MAX_TEXT}, WORLD, got)
 
+    def stop_watching(self, watch_id):
+        """From a tab's menu: said, and with an Undo (what it's found so far goes with it)."""
+        watch = self.watcher.get(watch_id)
+        if watch is None:
+            return
+        self.watcher.remove(watch_id)
+        self._refresh_settings()
+
+        def undo():
+            if self.watcher.find(watch["url"], watch["selector"], watch.get("question")) is None:
+                self.watcher.watches.append(watch)
+                self.watcher._save()
+                self._refresh_settings()
+        self.window.toast(f"Stopped watching {display_host(watch['url'])}", undo)
+
     def tab_menu(self, menu, tab, kind):
         if not self._watchable(tab.url):
             return
         watched = self.watcher.find(tab.url)
         if watched is not None:
             self.window._act(menu, "ph.bell-ringing", "Stop Watching for Changes",
-                             lambda: (self.watcher.remove(watched["id"]), self._refresh_settings()))
+                             lambda: self.stop_watching(watched["id"]))
         else:
             self.window._act(menu, "ph.bell-ringing", "Watch for Changes…", lambda: self.watch_tab(tab))
 
@@ -683,7 +721,9 @@ class PageWatchFeature(Feature):
                 pause = QPushButton("Resume" if w["paused"] else "Pause")
                 pause.clicked.connect(lambda _=False, x=w: (watcher.set_paused(x["id"], not x["paused"]), fill()))
                 remove = QPushButton("Remove")
-                remove.clicked.connect(lambda _=False, x=w: (watcher.remove(x["id"]), fill()))
+                remove.clicked.connect(lambda _=False, x=w: prompts.confirm(
+                    settings, "Stop Watching", f"Stop watching “{x['title']}”? What it's found so far goes too.",
+                    lambda: (watcher.remove(x["id"]), fill()), action="Stop Watching", destructive=True))
                 for widget in (often, pause):
                     a.addWidget(widget)
                 if w.get("question") and w.get("answer"):

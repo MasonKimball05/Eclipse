@@ -93,13 +93,15 @@ class SplitView(QSplitter):
 
     def release(self, stack):
         """Hand every pane's page back to the normal page stack and drop the panes."""
-        for pane in self.panes:
+        # (none of them a pane any more, first: the keyboard goes from one's page to the next's as they're taken out,
+        # which read as a click in it, and took the window to that tab, and its Space)
+        panes, self.panes = self.panes, []
+        for pane in panes:
             view = pane.take_view()
             if view is not None:
                 stack.addWidget(view)
             pane.setParent(None)
             pane.deleteLater()
-        self.panes = []
 
     def forget(self, view):
         # The view is being destroyed (tab closed or unloaded)

@@ -12,11 +12,11 @@
 import re
 import time
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtWebEngineCore import QWebEnginePage
 from PyQt6.QtWidgets import QPushButton
 
-from . import storage
+from . import storage, webengine
 from .features import Feature, LibrarySection
 from .highlights import page_key
 from .models import display_host, new_id
@@ -104,6 +104,19 @@ class ReadingList:
         self._file(item["id"]).unlink(missing_ok=True)
         self.save()
 
+    def as_kept(self, item: dict):
+        """What put_back() needs to have it again as it is now."""
+        return dict(item), self.article(item), self.items.index(item)
+
+    def put_back(self, kept):
+        item, article, at = kept
+        if article is not None:
+            self.folder.mkdir(exist_ok=True)
+            storage.write_json(self._file(item["id"]), article)
+        self.items = [i for i in self.items if i["id"] != item["id"]]
+        self.items.insert(at, item)
+        self.save()
+
     def matching(self, query: str) -> list[dict]:
         words = query.lower().split()
         return [i for i in self.items if words and all(w in f"{i['title']} {i['site']}".lower() for w in words)]
@@ -122,7 +135,7 @@ class ArticleFetch(QObject):
     def __init__(self, profile, url, parent):
         super().__init__(parent)
         self._size, self._loaded, self._over = -1, False, False
-        self.page = QWebEnginePage(profile, self)
+        self.page = webengine.new_page(profile, self)
         self.page.setAudioMuted(True)
         self.page.loadFinished.connect(self._finished_loading)
         self._poll = QTimer(self, interval=1000, timeout=self._look)
@@ -158,7 +171,7 @@ class ArticleFetch(QObject):
         self._over = True
         self._poll.stop()
         title = self.page.title()
-        self.page.triggerAction(QWebEnginePage.WebAction.Stop)
+        webengine.stop(self.page)
         self.done.emit(title, article)
         self.deleteLater()
 
@@ -175,12 +188,16 @@ class SavedArticle(ReaderView):
         self.translate_btn.hide()
         original = QPushButton("Open Original")
         original.setObjectName("ReaderButton")
+        original.setVisible(bool(item["url"]))
         original.clicked.connect(lambda: browser.open_url(item["url"]))
         self.bar_row.insertWidget(self.bar_row.count() - 1, original)
         self.setFocusProxy(self.view)
         file = self.file_path()
         self.destroyed.connect(lambda: file.unlink(missing_ok=True))
         self.show_article(article, item["url"], browser.profile)
+
+    def _under(self):
+        return None  # (it's the tab itself, laid out as any page is: over nothing)
 
     def open_link(self, url):
         if url.scheme() in ("http", "https"):
@@ -207,7 +224,7 @@ class ReadLaterSection(LibrarySection):
         self.feature.open(entry["source"])
 
     def remove(self, entry):
-        self.feature.remove(entry["source"])
+        self.feature.take_off(entry["source"])
 
 
 class ReadLaterFeature(Feature):
@@ -228,7 +245,7 @@ class ReadLaterFeature(Feature):
             return
         view = tab.view
         if view is None or not hasattr(view, "page") or \
-                view.page().lifecycleState() == QWebEnginePage.LifecycleState.Discarded:
+                webengine.is_asleep(view.page()):
             self.save_link(tab.url, tab.title, done)
             return
         url, title = tab.url, tab.title  # (it may go elsewhere before it answers)
@@ -248,10 +265,13 @@ class ReadLaterFeature(Feature):
         fetch.done.connect(got)
 
     def _keep(self, url, title, article, done=None):
+        old = self.list.find(url)
+        before = self.list.as_kept(old) if old is not None else None
         item = self.list.add(url, title, article)
+        # (kept already: undone, it's as it was. It went altogether, the text kept the first time with it)
         self.window.toast("Saved to Read Later" if item["offline"] else
                           "Saved to Read Later (the link only: no article was found on the page)",
-                          lambda: self.remove(item))
+                          lambda: self.remove(item) if before is None else self.list.put_back(before))
         if done is not None:
             done(item)
 
@@ -260,11 +280,24 @@ class ReadLaterFeature(Feature):
             self.window.delete_tab(tab)
         self.list.remove(item)
 
+    def take_off(self, item):
+        """Taken off the list by you: with an Undo, as its text is gone from here too."""
+        if item not in self.list.items:
+            return
+        kept = self.list.as_kept(item)
+        self.remove(item)
+
+        def undo():
+            self.list.put_back(kept)
+            library = getattr(self.window, "_library", None)
+            if library is not None and not sip.isdeleted(library):
+                library.refresh()
+        self.window.toast("Removed from Read Later", undo)
+
     def toggle(self, tab):
         item = self.list.find(tab.url)
         if item is not None:
-            self.remove(item)
-            self.window.toast("Removed from Read Later")
+            self.take_off(item)
         else:
             self.save_tab(tab)
 

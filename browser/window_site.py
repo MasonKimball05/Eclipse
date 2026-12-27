@@ -4,9 +4,8 @@
 
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QUrl
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 
-from . import dark_pages, native
+from . import dark_pages, native, webengine
 from .models import display_host
 from .permissions import KINDS, origin_key
 
@@ -23,7 +22,7 @@ class SiteControls:
         views += [site.view for site in getattr(panel, "sites", [])]
         views.append(getattr(self.peek, "view", None))
         for view in views:
-            if isinstance(view, QWebEngineView) and not sip.isdeleted(view):
+            if webengine.is_page(view) and not sip.isdeleted(view):
                 dark_pages.apply(view.page(), self.store.settings)
 
     def _set_dark_here(self, host, dark):
@@ -91,7 +90,7 @@ class SiteControls:
 
     def _site_permissions_menu(self, menu, tab):
         """Site Controls: what this site may use, changeable here."""
-        view = tab.view if isinstance(tab.view, QWebEngineView) else None
+        view = tab.view if webengine.is_page(tab.view) else None
         origin = origin_key(QUrl(tab.url))
         if view is None or not origin:
             return
@@ -127,7 +126,7 @@ class SiteControls:
         self.sidebar.update_shield()
         # The page you're on, as for one site, and every YouTube page: what blocking did there stays till it's loaded again
         for tab in self.store.all_tabs():
-            if isinstance(tab.view, QWebEngineView) and not self.is_sleeping(tab):
+            if webengine.is_page(tab.view) and not self.is_sleeping(tab):
                 address = tab.view.url()
                 if address.scheme() in ("http", "https") and (tab is self.current_tab or f".{address.host()}".endswith(".youtube.com")):
                     tab.view.reload()

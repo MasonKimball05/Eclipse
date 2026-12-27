@@ -9,12 +9,14 @@ import os
 import ssl
 import subprocess
 import struct
+import sys
 import threading
 import wave
 from pathlib import Path
 
 import pytest
 
+from footprint import footprint_gb
 from live_helpers import pause, wait_until  # noqa: F401
 
 TONE_LEVEL = 20  # (of 32,767: the test tone's loudness, see site())
@@ -23,6 +25,12 @@ MEMORY_CAP_GB = float(os.environ.get("ECLIPSE_TEST_MEMORY_GB", 4))  # the run st
 # The Qt pages, unless a test asks for the native ones (monkeypatch.setenv("ECLIPSE_NATIVE", "1")): most tests read
 # a window's Qt widgets
 os.environ.setdefault("ECLIPSE_NATIVE", "0")
+
+# (with no camera there, Chromium turns a page away before Eclipse hears of it, so nothing about being asked could be
+# tested: a pretend one. The question is still asked, and still refused unless a test allows it)
+if sys.platform == "linux" and not list(Path("/dev").glob("video*")):
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = \
+        f'{os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")} --use-fake-device-for-media-stream'.strip()
 
 SITE = Path(__file__).parent / "site"
 _site_root = [""]  # where `site` copied the pages
@@ -101,19 +109,10 @@ def _never_come_forward():
     instead(b"makeKeyAndOrderFront:", None, (pointer,), key_and_front)
 
 
-def _memory_gb() -> float:
-    """How much memory this process (the tests and their browser window) holds now."""
-    try:
-        out = subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())], capture_output=True, text=True, timeout=5)
-        return int(out.stdout.strip()) / 2 ** 20
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return 0.0
-
-
 def pytest_runtest_logfinish(nodeid, location):
     # A cap, so a run can never take the whole Mac with it (14 GB once, with other apps open): over it, the run
     # stops, saying which test it got to. ECLIPSE_TEST_MEMORY_GB=8 (say) raises it
-    used = _memory_gb()
+    used = footprint_gb(os.getpid())
     if used > MEMORY_CAP_GB:
         pytest.exit(f"The live tests stopped: they were using {used:.1f} GB, over the {MEMORY_CAP_GB:g} GB cap, "
                     f"after {nodeid}", returncode=3)
@@ -133,10 +132,25 @@ def _slot_error(kind, value, trace):
 
 @pytest.fixture(scope="session", autouse=True)
 def slot_errors_fail_their_test():
-    import sys
     sys.excepthook = _slot_error
     yield
     sys.excepthook = sys.__excepthook__
+
+
+@pytest.fixture(autouse=True)
+def macos_lets_go():
+    """What macOS keeps until it's told a stretch of work is over (its autorelease pool): the app's event loop says so
+    all the time, the tests never did, and each test's closed windows stayed in memory (45 MB a test)."""
+    if sys.platform != "darwin":
+        yield
+        return
+    import ctypes
+    objc = ctypes.CDLL("/usr/lib/libobjc.dylib")
+    objc.objc_autoreleasePoolPush.restype = ctypes.c_void_p
+    objc.objc_autoreleasePoolPop.argtypes = [ctypes.c_void_p]
+    pool = objc.objc_autoreleasePoolPush()
+    yield
+    objc.objc_autoreleasePoolPop(pool)
 
 
 @pytest.fixture(autouse=True)
@@ -159,6 +173,14 @@ def no_button_left_down(qapp):
         spare = QWidget()
         QTest.mouseRelease(spare, Qt.MouseButton.LeftButton)
         spare.deleteLater()
+
+
+@pytest.fixture(autouse=True)
+def your_pointer_isnt_the_tests(monkeypatch):
+    """A tab's card asks where the pointer's heading: yours, while you work, isn't it."""
+    from PyQt6.QtCore import QPoint
+    from browser.tab_preview import TabPreview
+    monkeypatch.setattr(TabPreview, "_pointer", staticmethod(lambda: QPoint(100, 100)))
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -234,7 +256,7 @@ def bad_https(site, tmp_path_factory):
 
 
 @pytest.fixture
-def window(data_dir, qapp, request):
+def window(macos_lets_go, data_dir, qapp, request):
     """A real MainWindow on a throwaway profile, closed again after the test. (@pytest.mark.start_with({…}): opened with
     those settings already on.)"""
     from browser import storage
@@ -263,6 +285,9 @@ def window(data_dir, qapp, request):
     w.toast = lambda text, action=None, label="Undo": (w.toasts.append(text), setattr(w, "toast_action", action))
     wait_until(lambda: False, 0.3)
     yield w
+    # (tests/conftest.py has a temporary folder stand in for it)
+    real = Path.home() / "Downloads"
+    left = [i.path for i in (w._downloads.items if w._downloads else ()) if i.path and real in Path(i.path).parents]
     w.shutdown()
     w.close()
     w.deleteLater()
@@ -274,4 +299,22 @@ def window(data_dir, qapp, request):
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
     import gc
     gc.collect()
+    assert not left, f"downloaded into your own Downloads folder: {left}"
 
+
+def _mouse_moved(widget, *args, pos=None, delay=-1):
+    """QTest.mouseMove(widget, pos), without moving the pointer you're using: only the widget hears of it, dragging."""
+    from PyQt6.QtCore import QEvent, QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication
+    at = QPointF(args[0] if args else pos if pos is not None else widget.rect().center())
+    QApplication.sendEvent(widget, QMouseEvent(QEvent.Type.MouseMove, at, QPointF(widget.mapToGlobal(at)),
+                                               Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+                                               Qt.KeyboardModifier.NoModifier))
+    QApplication.processEvents()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def your_pointer_stays_where_it_is():
+    from PyQt6.QtTest import QTest
+    QTest.mouseMove = staticmethod(_mouse_moved)

@@ -21,15 +21,17 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
+from contextlib import closing
+from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer, QUrl
-from PyQt6.QtWebEngineCore import QWebEngineScript
 
-from . import storage
+from . import storage, webengine
 from .models import display_host
 from .timefmt import portable
 
-WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+WORLD = webengine.OURS
 SETTING = "page_index"
 SKIP_SETTING = "page_index_skip"
 UNSKIP_SETTING = "page_index_unskipped"  # (defaults you've let back in)
@@ -154,12 +156,33 @@ def question_words(text: str) -> list[str]:
     return list(dict.fromkeys(w for w in words if w and w not in LITTLE_WORDS and len(w) > 1))
 
 
+def _folded(text: str) -> str:
+    """Without capitals or accents, as the index has its words, each letter still in its place."""
+    return text.lower() if text.isascii() else "".join((unicodedata.normalize("NFD", c)[0].lower() or c)[0] for c in text)
+
+
+def _stem(word: str) -> str:
+    if len(word) <= 4:
+        return word
+    stem = re.sub(r"(ies|ied|ing|ed|es|e|s|y|i)$", "", word)
+    return re.sub(r"([bdgmnprt])\1$", r"\1", stem) if stem != word else word  # ("running", "runs")
+
+
+def _first_at(text: str, word: str) -> int:
+    """Where a word is, or another form of it: "studies" was found by "study", and the wrong part of the page sent."""
+    word = _folded(word)
+    if (at := text.find(word)) >= 0:
+        return at
+    found = re.search(rf"\b{re.escape(_stem(word))}\w{{0,4}}\b", text)
+    return found.start() if found else -1
+
+
 def excerpt(body: str, words: list[str], size: int = PASSAGE_CHARS) -> str:
     """Up to `size` characters of a page: the parts around the first place each word appears (the start, if
     none do)."""
     body = " ".join(body.split())
-    lower = body.lower()
-    hits = sorted(p for p in (lower.find(w) for w in words) if p >= 0)
+    lower = _folded(body)
+    hits = sorted(p for p in (_first_at(lower, w) for w in words) if p >= 0)
     if not hits:
         return body[:size]
     share = size // len(hits)
@@ -215,7 +238,7 @@ def cite(answer: str, passages: list[dict]) -> str:
     answer = re.sub(r"\[(\d{1,2})\](?!\()", link, answer)
     listed = []
     for n, p in enumerate(passages, 1):
-        title = " ".join(re.sub(r"[\[\]]", "", p["title"] or display_host(p["url"])).split())
+        title = " ".join(re.sub(r"[\[\]]", "", p["title"] or display_host(p["url"])).split()).replace("<", "&lt;")
         when = read_on(p.get("visited"))
         listed.append(f"{n}. [{title}]({_md_url(p['url'])})" + (f" · {when}" if when else ""))
     return answer + "\n\n**Sources**\n\n" + "\n".join(listed)
@@ -227,20 +250,33 @@ class PageIndex(QObject):
         self.browser = browser
         self.path = path or storage.data_dir() / "pages.db"
         self._read = None  # the main thread's connection, for searching
-        try:
-            # Set up once, here, before the writer starts: two connections switching the journal mode
-            # at the same moment would make one of them fail
-            setup = sqlite3.connect(str(self.path), timeout=5)
-            setup.execute("PRAGMA journal_mode=WAL")
-            setup.executescript(SCHEMA)
-            setup.close()
-        except sqlite3.Error:
-            pass
+        for _ in range(2):
+            try:
+                self._set_up()
+                break
+            except sqlite3.OperationalError:
+                break  # (locked, or a full disk)
+            except sqlite3.DatabaseError:  # (damaged past reading: it only ever held what can be read again)
+                for end in ("", "-wal", "-shm"):
+                    Path(f"{self.path}{end}").unlink(missing_ok=True)
+            except OSError:
+                break
         self._writes = queue.Queue()
         self._writer = threading.Thread(target=self._write_loop, daemon=True)
         self._writer.start()
         # Pages kept from sites that are skipped now (the defaults, new to an index from before them): gone
         self._writes.put(("forget_sites", skipped_sites(self.settings)))
+
+    def _set_up(self):
+        # Once, here, before the writer starts: two connections switching the journal mode at the same moment would make
+        # one of them fail
+        with closing(sqlite3.connect(str(self.path), timeout=5)) as setup:
+            setup.execute("PRAGMA journal_mode=WAL")
+            setup.executescript(SCHEMA)
+            # (what's deleted goes from the word index too, not only the text: SQLite 3.42 and later)
+            if sqlite3.sqlite_version_info >= (3, 42):
+                setup.execute("INSERT INTO pages(pages, rank) VALUES('secure-delete', 1)")
+                setup.commit()
 
     @property
     def settings(self):
@@ -266,6 +302,10 @@ class PageIndex(QObject):
         url = tab.url
         when = self._generation
         QTimer.singleShot(SETTLE_MS, lambda: self._read_page(tab, url, when))
+
+    def page_changed(self, tab):
+        """A page went to another without loading one, and has had its moment to settle (window._changed_itself)."""
+        self._read_page(tab, tab.url)
 
     def _still_wanted(self, url, when) -> bool:
         """Asked again as it's read and as it's kept: in the seconds since the page loaded, its site may have been
@@ -295,7 +335,9 @@ class PageIndex(QObject):
             if job is None:
                 break
             try:
-                connection = connection or self._connect()
+                if connection is None:
+                    connection = self._connect()
+                    self._once_rebuilt(connection)
                 if job[0] == "add":
                     _kind, url, title, text = job
                     with connection:
@@ -336,8 +378,25 @@ class PageIndex(QObject):
                         connection.execute("DELETE FROM pages")
                         connection.execute("DELETE FROM seen")
                     connection.execute("VACUUM")
+                if job[0] in ("forget_sites", "forget_url", "clear"):
+                    # (nor left in the log beside it, where every page passes through)
+                    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
             except sqlite3.Error:
                 pass  # a locked or damaged index loses a page, never the browser
+        if connection is not None:
+            connection.close()
+
+    @staticmethod
+    def _once_rebuilt(connection):
+        """An index from before "secure-delete": the words of pages deleted then are still in it. Made again, once."""
+        try:
+            if connection.execute("PRAGMA user_version").fetchone()[0] < 1:
+                with connection:
+                    connection.execute("INSERT INTO pages(pages) VALUES('rebuild')")
+                    connection.execute("PRAGMA user_version = 1")
+                connection.execute("VACUUM")
+        except sqlite3.Error:
+            pass  # (tried again the next time Eclipse opens; what was asked for now still goes ahead)
 
     _generation = 0  # (one more each time what may be kept changes: pages read before that aren't)
 
@@ -352,6 +411,10 @@ class PageIndex(QObject):
         self._generation += 1
         host = host.lower().removeprefix("www.")
         skip = self.settings.setdefault(SKIP_SETTING, [])
+        back = self.settings.get(UNSKIP_SETTING, [])
+        if host in back:  # (one kept out from the start, let back in, and now out again: its pages went on being kept)
+            back.remove(host)
+            self.browser.store.schedule_save()
         if host and host not in skip:
             skip.append(host)
             self.browser.store.schedule_save()
@@ -390,6 +453,9 @@ class PageIndex(QObject):
     def shutdown(self):
         self._writes.put(None)
         self._writer.join(timeout=2)
+        if self._read is not None:
+            self._read.close()
+            self._read = None
 
     # --- Searching ----------------------------------------------------------------------------------
 

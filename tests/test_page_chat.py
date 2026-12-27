@@ -26,7 +26,7 @@ def test_a_new_conversation_on_one_tab_leaves_anothers_question_alone():
     cancelled = []
     row = ["What's this?", "It's a"]
     chat = SimpleNamespace(tab=b, _asking_tab=a, _asking_row=row, chats={"a": [row], "b": [["Hi", "Hello"]]},
-                           added={}, queue=[], _ask_next=lambda: None,
+                           added={}, queue=[], _ask_next=lambda: None, browser=SimpleNamespace(toast=lambda *a: None),
                            request=SimpleNamespace(cancel=lambda: cancelled.append(1)), refresh=lambda: None,
                            input=SimpleNamespace(setFocus=lambda: None))
     chat.cancel = lambda: PageChat.cancel(chat)
@@ -82,3 +82,23 @@ def test_a_file_cant_end_its_own_block():
     assert block.count("</file>") == 1 and block.endswith("</file>")
     from browser import ai
     assert "<file>" in ai.SYSTEM_PROMPT
+
+
+def test_tags_and_stars_in_a_question_or_an_answer_are_words(qapp):
+    from PyQt6.QtWidgets import QTextBrowser
+    from browser.content import draw_answer
+    view = QTextBrowser()
+    for typed in ("What does <div> do?", "how does __init__ work", "2*3*4?", "# of `x` & [a](b)", "1. what"):
+        draw_answer(view, transcript([[typed, "Use the <section> tag, **always**.\n\n- one\n\n|a|b|\n|-|-|\n|1<br>2|3|"]]))
+        said = view.toPlainText()
+        assert said.startswith(typed) and "Use the <section> tag, always." in said and "one" in said and "1 2" in said
+
+
+def test_an_answer_that_never_came_isnt_sent_with_the_next_question():
+    prompt = prompt_for("t", "u", "x", [["One", "**Couldn't ask:** offline"], ["Two", "Yes"]], "Three")
+    assert "offline" not in prompt and "Answer: Yes" in prompt
+
+
+def test_a_long_file_says_it_was_cut():
+    from browser.page_chat import FILE_TEXT_LIMIT, file_block
+    assert "only the start" in file_block("a.txt", "x" * FILE_TEXT_LIMIT) and "only the start" not in file_block("a", "x")

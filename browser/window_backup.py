@@ -4,11 +4,12 @@
 
 import time
 
-from PyQt6.QtCore import QStandardPaths
+from PyQt6.QtCore import QStandardPaths, QUrl
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QFileDialog
 from pathlib import Path
 
-from . import backup, brand, prompts, quitting
+from . import backup, brand, prompts, quitting, saved_data, storage
 from .timefmt import portable
 
 
@@ -22,7 +23,14 @@ class Backups:
             return
         # Everything on disk first: the session (and history), open notes, extensions' storage
         self.store.save()
-        self.store.save_history()
+        if not self.store.saved():  # (backed up anyway, it'd be your tabs as they were the last time they could be)
+            prompts.tell(self, "Backup Failed", "Your tabs as they are now couldn't be saved. The disk may be full.", warning=True)
+            return
+        try:
+            self.store.save_history()
+        except OSError as error:
+            prompts.tell(self, "Backup Failed", str(error), warning=True)
+            return
         for tab in self.store.all_tabs():
             _save_editor(tab.view)
         self.emit("before_backup")  # (extensions' storage, say)
@@ -32,6 +40,10 @@ class Backups:
             prompts.tell(self, "Backup Failed", str(error), warning=True)
             return
         self.toast(f"Backed up {count} file{'' if count == 1 else 's'} to {Path(path).name}")
+
+    def show_update_copies(self):
+        """The folder of copies put by before each new version (saved_data.py): Restore from Backup opens one."""
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(storage.private_folder(storage.data_dir() / saved_data.FOLDER))))
 
     def restore_backup(self):
         folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)

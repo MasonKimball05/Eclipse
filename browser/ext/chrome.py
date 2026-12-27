@@ -9,6 +9,7 @@
 # Extension files are served from pbext://<id>/…, a private URL scheme registered at startup.
 
 import fnmatch
+import hashlib
 import io
 import json
 import mimetypes
@@ -24,20 +25,20 @@ from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QUrl
 from PyQt6.QtWebEngineCore import (QWebEngineScript, QWebEngineUrlRequestJob, QWebEngineUrlScheme,
                                    QWebEngineUrlSchemeHandler)
 
-from .. import storage
-from .patterns import glob_pattern, match_pattern, matches, qt_header
+from .. import storage, webengine
+from .patterns import glob_pattern, host_permission, match_pattern, matches, qt_header
 
 SCHEME = b"pbext"
 BACKGROUND_PAGE = "__background.html"
 META_FILE = "__pb_meta.json"
 RUN_AT = {
-    "document_start": QWebEngineScript.InjectionPoint.DocumentCreation,
-    "document_end": QWebEngineScript.InjectionPoint.DocumentReady,
-    "document_idle": QWebEngineScript.InjectionPoint.Deferred,
+    "document_start": webengine.AT_START,
+    "document_end": webengine.WHEN_READY,
+    "document_idle": webengine.WHEN_IDLE,
 }
 UNSUPPORTED_PERMISSIONS = {
     "webRequestBlocking", "debugger", "sidePanel", "cookies", "management",
-    "privacy", "proxy", "tabGroups", "declarativeContent", "history", "bookmarks", "identity", "tabCapture",
+    "privacy", "tabGroups", "declarativeContent", "history", "bookmarks", "identity", "tabCapture",
     "desktopCapture", "devtools",
 }
 
@@ -66,6 +67,7 @@ class ChromeExtension:
     enabled: bool = True
     messages: dict = field(default_factory=dict)
     badge: str = ""
+    icon_data: bytes | None = None  # (its picture, before it's installed: archive_preview)
 
     @classmethod
     def load(cls, ext_id: str, path: Path, enabled=True) -> "ChromeExtension":
@@ -123,6 +125,12 @@ class ChromeExtension:
         perms = self.manifest.get("permissions", []) + self.manifest.get("optional_permissions", [])
         return sorted({p for p in perms if isinstance(p, str) and p in UNSUPPORTED_PERMISSIONS})
 
+    @property
+    def missing(self) -> list[str]:
+        """Those of `unsupported` it can't do without: not the ones it'd only ask for later."""
+        return [p for p in self.unsupported if p in self.manifest.get("permissions", [])
+                and not (p == "privacy" and self.has_permission("proxy"))]  # (all a VPN wants of it is here: vpn.py)
+
     def has_permission(self, *names) -> bool:
         perms = self.manifest.get("permissions", [])
         return any(name in perms for name in names)
@@ -133,8 +141,10 @@ class ChromeExtension:
         treats them, the sites its content scripts run on)."""
         patterns = list(self.manifest.get("host_permissions", []))
         patterns += [p for p in self.manifest.get("permissions", []) if isinstance(p, str) and ("://" in p or p == "<all_urls>")]
-        patterns += [m for cs in self.manifest.get("content_scripts", []) for m in cs.get("matches", [])]
-        return [r for r in (match_pattern(p) for p in patterns if isinstance(p, str)) if r]
+        found = [host_permission(p) for p in patterns if isinstance(p, str)]
+        found += [match_pattern(m) for cs in self.manifest.get("content_scripts", []) for m in cs.get("matches", [])
+                  if isinstance(m, str)]
+        return [r for r in found if r]
 
     def has_host_access(self, url: str) -> bool:
         return matches(url, self.host_patterns)
@@ -165,17 +175,18 @@ class ChromeExtension:
 
     @property
     def icon_file(self) -> Path | None:
+        return next((f for f in (self.path / name for name in self.icon_names) if f.exists()), None)
+
+    @property
+    def icon_names(self) -> list[str]:
+        """Its icons' files, the biggest first."""
         icons = self.manifest.get("icons") or {}
         default = self.action.get("default_icon")
         if isinstance(default, str):
             icons = {"16": default, **icons}
         elif isinstance(default, dict):
             icons = {**default, **icons}
-        for size in sorted(icons, key=lambda s: -int(s) if str(s).isdigit() else 0):
-            file = self.path / str(icons[size]).lstrip("/")
-            if file.exists():
-                return file
-        return None
+        return [str(icons[size]).lstrip("/") for size in sorted(icons, key=lambda s: -int(s) if str(s).isdigit() else 0)]
 
     @property
     def commands(self) -> list[tuple[str, str, str]]:
@@ -210,7 +221,7 @@ class ChromeExtension:
             return ""
         return file.read_text(encoding="utf-8", errors="replace")
 
-    def content_scripts(self, world=QWebEngineScript.ScriptWorldId.ApplicationWorld) -> list[QWebEngineScript]:
+    def content_scripts(self, world=webengine.OURS) -> list[QWebEngineScript]:
         """The manifest's content scripts; they run in `world`, the extension's own isolated world."""
         scripts = []
         for i, entry in enumerate(self.manifest.get("content_scripts", [])):
@@ -246,15 +257,13 @@ class ChromeExtension:
     }}).call(window, chrome, browser);
   }} catch (e) {{ console.error({json.dumps("[" + self.id + "]")}, e); }}
 }})();"""
-            script = QWebEngineScript()
-            script.setName(f"pbx-ext-{self.id}-{i}")
             # Where it may run, said to Qt too: the check above is in the same text as the extension's own, which
             # can close it early and run on every page (file: too)
-            script.setSourceCode(qt_header([p for p in entry.get("matches", []) if isinstance(p, str)]) + source)
-            script.setInjectionPoint(RUN_AT.get(entry.get("run_at", "document_idle"),
-                                                QWebEngineScript.InjectionPoint.Deferred))
-            script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld if main_world else world)
-            script.setRunsOnSubFrames(bool(entry.get("all_frames")))
+            script = webengine.script(f"pbx-ext-{self.id}-{i}",
+                                      qt_header([p for p in entry.get("matches", []) if isinstance(p, str)]) + source,
+                                      when=RUN_AT.get(entry.get("run_at", "document_idle"), webengine.WHEN_IDLE),
+                                      world=webengine.THEIRS if main_world else world,
+                                      frames=bool(entry.get("all_frames")))
             scripts.append(script)
         return scripts
 
@@ -325,18 +334,42 @@ def _extension_id(source: Path, store_id: str) -> str:
 
 
 def local_id(name: str) -> str:
-    """The id of an extension installed from a file or folder ("-" keeps it apart from store ids)."""
+    """The id of an extension installed from a file or folder ("-" keeps it apart from store ids). A name that isn't
+    all in it (another alphabet, or a long one) has a mark of its own too: every one in Chinese was "local-extension",
+    each taking the last one's place and what it had stored."""
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-    return "local-" + (slug or "extension")[:40]
+    plain = "local-" + (slug or "extension")[:40]
+    if slug and name.isascii() and len(slug) <= 40:
+        return plain
+    try:
+        if ChromeExtension.load(plain, extensions_dir() / plain).name == name:
+            return plain  # (added before they had one: it keeps its place, and what it's stored)
+    except (OSError, ValueError):
+        pass
+    return f"{plain[:46]}-{hashlib.sha256(name.encode()).hexdigest()[:10]}"
 
 
 def install_folder(source: Path, store_id: str = "") -> str:
     """Copy an unpacked extension into our data folder; returns its id."""
     ext_id = _extension_id(source, store_id)
     dest = extensions_dir() / ext_id
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(source, dest, ignore=shutil.ignore_patterns("_metadata", ".DS_Store"))
+    # Copied beside it first, then put in its place: with a full disk, the one that worked was gone, and nothing said so
+    fresh, old = (extensions_dir() / f".{word}-{ext_id}" for word in ("fresh", "old"))
+    for left in (fresh, old):
+        shutil.rmtree(left, ignore_errors=True)
+    try:
+        shutil.copytree(source, fresh, ignore=shutil.ignore_patterns("_metadata", ".DS_Store"))
+        if dest.exists():
+            dest.rename(old)
+        try:
+            fresh.rename(dest)
+        except OSError:
+            if old.exists():
+                old.rename(dest)
+            raise
+    finally:
+        shutil.rmtree(fresh, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
     return ext_id
 
 
@@ -357,6 +390,9 @@ def _archive_root(names) -> str:
                                                      if n.endswith("/manifest.json")), "")
 
 
+MAX_ICON = 2_000_000  # (bytes: an icon bigger than this isn't one)
+
+
 def archive_preview(data: bytes) -> ChromeExtension:
     """Read a .crx/.zip's manifest (and its localized name) without installing it."""
     archive = zipfile.ZipFile(io.BytesIO(crx_zip_bytes(data)))
@@ -369,6 +405,13 @@ def archive_preview(data: bytes) -> ChromeExtension:
             ext.messages = {k.lower(): v for k, v in messages.items()}
             break
         except (KeyError, ValueError):
+            continue
+    for name in ext.icon_names:
+        try:
+            if archive.getinfo(root + name).file_size <= MAX_ICON:
+                ext.icon_data = archive.read(root + name)
+                break
+        except (KeyError, zipfile.BadZipFile):
             continue
     return ext
 

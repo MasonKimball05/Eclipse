@@ -82,3 +82,19 @@ def test_a_field_typed_in_is_saved_when_the_window_closes(qapp):
     assert saved == []  # (still typing)
     NativeSettings._closed(settings)
     assert saved == ["octocat"]
+
+
+def test_a_picture_sent_to_native_settings_is_see_through():
+    """The shield beside "Built from source" was on a dark square in light mode: Qt's own background, in its picture."""
+    import base64
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QImage, QPixmap
+    drawn = QPixmap(20, 20)
+    drawn.fill(Qt.GlobalColor.red)
+    label = QLabel()
+    label.setPixmap(drawn)
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    label.resize(40, 40)
+    image = QImage.fromData(base64.b64decode(_reader()._picture(label)["png"]))
+    middle = image.pixelColor(image.width() // 2, image.height() // 2)
+    assert image.pixelColor(1, 1).alpha() == 0 and (middle.red(), middle.alpha()) == (255, 255)

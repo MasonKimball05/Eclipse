@@ -5,13 +5,12 @@
 #
 # One set never to reload isn't looked at: it's one you use, or you said so.
 
-import time
 
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer
 from PyQt6.QtWidgets import QWidget
 
-from .moon_kinds import DRAWN_MS, SAVING, PagePiece
+from .moon_kinds import DRAWN_MS, SAVING, PagePiece, clock
 
 TICK_MS = 20_000
 LONGEST_MS = 45_000  # (its piece isn't there, or the site doesn't answer: let go, and tried again when it's next due)
@@ -43,7 +42,7 @@ class Glances(QObject):
 
     def wanted(self, moon) -> bool:
         what = moon["what"]
-        return (moon["kind"] == "page" and self.moons.unseen(moon) and moon["alert"] and bool(what["reload"])
+        return (moon["kind"] == "page" and self.moons.unseen(moon) and self.moons.alerts.listens(moon) and bool(what["reload"])
                 and PagePiece.can_tell(what) and moon in self.moons.kept)
 
     def follow(self):
@@ -60,7 +59,7 @@ class Glances(QObject):
 
     def looked(self, moon):
         """It's known what it says (it was out till now)."""
-        self.at[moon["id"]] = time.monotonic()
+        self.at[moon["id"]] = clock()
 
     def _wait(self, moon) -> float:
         saver = self.moons.window.feature("power_saver")
@@ -70,7 +69,7 @@ class Glances(QObject):
         """The one that's been due the longest."""
         if self.moon is not None:
             return
-        now = time.monotonic()
+        now = clock()
         late = [(now - self.at[m["id"]] - self._wait(m) if m["id"] in self.at else float("inf"), i, m)
                 for i, m in enumerate(self.moons.kept) if self.wanted(m)]
         due = [entry for entry in late if entry[0] >= -5]
@@ -117,7 +116,7 @@ class Glances(QObject):
         self.moon = self.kind = self.holder = None
         if moon is None or sip.isdeleted(holder):
             return
-        self.at[moon["id"]] = time.monotonic()
+        self.at[moon["id"]] = clock()
         kind.stop()
         holder.hide()
         if now:

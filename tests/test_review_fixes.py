@@ -207,7 +207,7 @@ def test_a_theme_change_skips_pages_whose_owner_is_gone(qapp):
     page = QObject(owner)
     native._pages[987654] = page
     sip.delete(page)
-    native.retheme(owner, SimpleNamespace(dark=True, accent=QColor("#123456")))
+    native.retheme(owner, SimpleNamespace(dark=True, accent=QColor("#123456"), accent_text=QColor("#123456")))
     assert 987654 not in native._pages
 
 

@@ -12,7 +12,8 @@
 
 import json
 
-from PyQt6.QtWebEngineCore import QWebEngineScript
+from . import webengine
+
 
 SCRIPT_NAME = "eclipse-cookie-banners"
 SETTING = "reject_cookie_banners"
@@ -126,15 +127,11 @@ SOURCE = r"""
 """
 
 
-def script(allowed_sites) -> QWebEngineScript:
+def script(allowed_sites) -> webengine.Script:
     source = SOURCE % {"allowed": json.dumps(sorted(allowed_sites)), "known": json.dumps(KNOWN_BUTTONS),
                        "labels": json.dumps(REJECT_LABELS)}
-    s = QWebEngineScript()
-    s.setName(SCRIPT_NAME)
-    s.setSourceCode(source)
-    s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
-    s.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
-    s.setRunsOnSubFrames(True)  # Sourcepoint, TrustArc and others show theirs in a frame
+    # Sourcepoint, TrustArc and others show theirs in a frame
+    s = webengine.script(SCRIPT_NAME, source, when=webengine.WHEN_READY, frames=True)
     return s
 
 

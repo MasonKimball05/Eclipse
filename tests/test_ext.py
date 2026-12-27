@@ -4,6 +4,7 @@ import struct
 import zipfile
 from pathlib import Path
 
+import pytest
 from PyQt6.QtWebEngineCore import QWebEngineScript
 
 from browser.ext import chrome, userscripts
@@ -142,3 +143,33 @@ def test_a_resource_for_named_extensions_only_isnt_given_to_every_site(data_dir)
     assert not ext.web_accessible("shared.html", "https://site.example")
     assert ext.web_accessible("shared.html", "pbext://friend")
     assert not ext.web_accessible("shared.html", "pbext://stranger")
+
+
+def _named(folder, name, version="1"):
+    folder.mkdir()
+    (folder / "manifest.json").write_text(json.dumps({"manifest_version": 3, "name": name, "version": version}))
+    return folder
+
+
+def test_extensions_named_in_other_alphabets_each_have_their_place(data_dir, tmp_path):
+    ids = {chrome.install_folder(_named(tmp_path / str(i), name)) for i, name in enumerate(
+        ("翻译助手", "密码管理器", "A" * 41 + " one", "A" * 41 + " two"))}
+    assert len(ids) == 4 and all((chrome.extensions_dir() / i / "manifest.json").exists() for i in ids)
+    assert chrome.local_id("Demo Tool") == "local-demo-tool"
+
+
+def test_one_added_before_keeps_its_place(data_dir, tmp_path):
+    chrome.extensions_dir().mkdir(parents=True, exist_ok=True)
+    _named(chrome.extensions_dir() / "local-extension", "翻译助手")
+    assert chrome.local_id("翻译助手") == "local-extension" != chrome.local_id("密码管理器")
+
+
+def test_a_copy_that_fails_leaves_the_one_that_works(data_dir, tmp_path, monkeypatch):
+    ext_id = chrome.install_folder(_named(tmp_path / "a", "Demo"))
+
+    def full(*_args, **_more):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(chrome.shutil, "copytree", full)
+    with pytest.raises(OSError):
+        chrome.install_folder(_named(tmp_path / "b", "Demo", "2"))
+    assert chrome.ChromeExtension.load(ext_id, chrome.extensions_dir() / ext_id).version == "1"

@@ -127,7 +127,7 @@ def log_exception(kind, value, tb):
         log = logs_dir() / "errors.log"
         if log.exists() and log.stat().st_size > MAX_LOG_BYTES:
             log.replace(log.with_suffix(".old.log"))
-        with open(log, "a") as f:
+        with open(log, "a", encoding="utf-8", errors="replace") as f:
             f.write(f"--- {datetime.datetime.now():%Y-%m-%d %H:%M:%S}\n{text}\n")
     except OSError:
         pass
@@ -151,11 +151,10 @@ class CrashedCard(QFrame):
         title.setObjectName("CrashedTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         detail = QLabel("Your other tabs are fine." if reason == "crash" else
-                        "macOS may have closed it to free memory. Your other tabs are fine.")
+                        {"linux": "Linux", "win32": "Windows"}.get(sys.platform, "macOS") + " may have closed it to free memory. Your other tabs are fine.")
         detail.setObjectName("CrashedDetail")
         detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
         detail.setWordWrap(True)
-        self.setFixedWidth(380)
         reload = QPushButton("Reload")
         reload.setObjectName("CrashReload")
         reload.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -163,13 +162,14 @@ class CrashedCard(QFrame):
         for widget in (icon, title, detail):
             layout.addWidget(widget)
         layout.addWidget(reload, 0, Qt.AlignmentFlag.AlignCenter)
-        self.adjustSize()
         view.installEventFilter(self)
         self._place()
         self.show()
 
     def _place(self):
         host = self.parentWidget()
+        self.setFixedWidth(max(min(380, host.width() - 24), 200))  # (Split View's pages can be narrower than it)
+        self.setFixedHeight(self.layout().totalHeightForWidth(self.width()))
         self.move((host.width() - self.width()) // 2, max((host.height() - self.height()) // 3, 20))
 
     def eventFilter(self, obj, event):

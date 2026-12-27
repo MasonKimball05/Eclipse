@@ -70,3 +70,49 @@ def test_a_typed_bullet_starts_a_list_without_a_stray_space(qapp, data_dir):
     assert first.text() == "one" and first.textList() is not None
     assert first.next().text() == "two" and first.next().textList() is first.textList()
     assert editor.document().lastBlock().textList() is None  # (an empty item ends it)
+
+
+def _kept(typed):
+    """What's typed in a note, as its lines are after it's saved and opened again."""
+    from PyQt6.QtGui import QTextDocument
+    from browser.notes import load, to_markdown
+    first, again = QTextDocument(typed), QTextDocument()
+    saved = to_markdown(first)
+    load(again, saved)
+    assert to_markdown(again) == saved  # (and saving it once more changes nothing)
+    return again.toPlainText()
+
+
+def test_a_note_comes_back_as_it_was_typed(qapp):
+    from PyQt6.QtGui import QTextDocument
+    from browser.notes import load, to_markdown
+    for typed in ("Use <b>bold</b> here\nand this line", "<!-- a\nb -->\nc", "a &amp; b\n&nbsp;\n<http://x.y> & <a@b.c>",
+                  "one\n\n\ntwo", "def f():\n    return 1\nx", "~~x~~ *y* `z` _q_ snake_case __init__",
+                  "> q\n+ x\n1) y\n12. z\n- w\n# v\n>>> u\n+1", "a | b\n--|--\n1 | 2", "---\n===\n***", "C:\\dir\\_x_ \\~",
+                  "word " * 40 + "~~a~~ _b_ <i> end\nnext"):
+        assert _kept(typed) == typed, typed
+    first, again = QTextDocument("one\u2028two"), QTextDocument()
+    load(again, to_markdown(first))
+    assert again.toPlainText() == "one\ntwo"  # (⇧Return's line stays a line)
+    assert _kept("said\n\n\n") == "said"
+
+
+def test_a_notes_styles_lists_and_code_are_still_markdown(qapp):
+    from PyQt6.QtGui import QTextDocument
+    from browser.notes import load, to_markdown
+    text = "# H\n\n- a\n- [x] b\n\n```\ncode_x ~~ y\n   z\n```\n**b** ~~s~~ _u_ *i* `c_d_`\n\n[t_x](http://a_b/_c_)\n\n"
+    document = QTextDocument()
+    load(document, text)
+    assert to_markdown(document) == text
+
+
+def test_a_note_opened_and_closed_untouched_isnt_written(qapp, data_dir):
+    from browser.notes import NoteEditor, _path, new_note_url
+    url = new_note_url()
+    text = "a <b>c</b>\n\n\u00a0\n\nd_\n"
+    _path(url).write_text(text, encoding="utf-8")
+    editor = NoteEditor(url)
+    assert editor.toPlainText() == "a <b>c</b>\n\nd_" and editor.document().documentMargin() == 48
+    assert not editor.document().isUndoAvailable()
+    editor.save()
+    assert _path(url).read_text(encoding="utf-8") == text

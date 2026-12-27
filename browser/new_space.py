@@ -4,11 +4,9 @@
 #
 # Off macOS, or where the native pages aren't built: the name, then the Space editor (space_editor.py) on the new Space.
 
-import re
-
 from PyQt6.QtCore import QTimer
 
-from . import forms, prompts
+from . import forms, prompts, storage
 from .models import Space
 from .space_editor import (NEW_PROFILE, icon_choices, icon_pictures, picked_icon, profile_choices)
 from .theme import DEFAULT_SPACE_THEME, PALETTE
@@ -26,7 +24,7 @@ def next_color(store) -> str:
 
 
 def cleaned_profile(name) -> str:
-    return re.sub(r"[^a-z0-9_-]+", "-", str(name).strip().lower()).strip("-")
+    return storage.profile_name(name)
 
 
 def new_space(browser):

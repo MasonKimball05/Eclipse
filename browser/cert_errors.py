@@ -13,6 +13,7 @@ from PyQt6.QtWebEngineCore import QWebEngineCertificateError
 from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .devmode import is_dev_url
+from .shortcuts import for_here
 
 T = QWebEngineCertificateError.Type
 REASONS = {
@@ -33,7 +34,7 @@ def reason_text(error_type, description: str, url: QUrl) -> str:
     text = REASONS.get(error_type) or (description.rstrip(".") + ".")
     if error_type == T.CertificateAuthorityInvalid and is_dev_url(url):
         text += " That's normal for a development server on this Mac."
-    return text
+    return for_here(text)
 
 
 class CertificateWarning(QWidget):
@@ -47,7 +48,6 @@ class CertificateWarning(QWidget):
         host = url.host() or url.toString()
         card = QFrame(self)
         card.setObjectName("CrashedCard")
-        card.setFixedWidth(420)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(28, 24, 28, 22)
         layout.setSpacing(8)
@@ -132,7 +132,9 @@ class CertificateWarning(QWidget):
     def _place(self):
         host = self.parentWidget()
         self.setGeometry(0, 0, host.width(), host.height())
-        self.card.adjustSize()
+        self.card.setFixedWidth(max(min(420, self.width() - 24), 200))  # (Split View's pages can be narrower than it)
+        self.card.layout().invalidate()
+        self.card.setFixedHeight(self.card.layout().totalHeightForWidth(self.card.width()))
         self.card.move((self.width() - self.card.width()) // 2, max((self.height() - self.card.height()) // 3, 20))
 
     def paintEvent(self, event):

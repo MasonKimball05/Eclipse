@@ -177,7 +177,7 @@ def test_a_timer_in_another_space_still_rings(window, moons, two, monkeypatch): 
     from browser import moon_native
     here, other = two
     rung = []
-    monkeypatch.setattr(moon_native, "ring", lambda _window, what: rung.append(what))
+    monkeypatch.setattr(moon_native, "ring", lambda _window, what, more=None: rung.append(what))
     window.feature("moons").make_typed("timer", {"seconds": 2, "until": 0, "left": 2, "label": ""})
     timer = moons.kept[0]
     timer["what"]["until"] = time.time() + 3

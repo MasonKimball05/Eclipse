@@ -66,6 +66,7 @@ def test_listening_skips_by_paragraph_and_says_what_is_left():
     assert next_block(sentences, 0) == 2 and next_block(sentences, 2) is None
     assert minutes_left(sentences, 0) == "Under a minute left"
     assert minutes_left([{"text": "word " * 700, "block": 0}], 0) == "4 min left"
+    assert minutes_left([{"text": "这是一个很长的句子" * 100, "block": 0}], 0) == "3 min left"  # (one word, by its spaces)
     assert article_language({"lang": "es"}) == "es" and article_language({"lang": "??"}) == ""
 
 
@@ -74,3 +75,20 @@ def test_releases_carry_the_voices():
     assert "QtTextToSpeech" in release.QT_MODULES and "texttospeech" in release.QT_PLUGINS
     # (the Windows build names what it leaves out: the voices' library, or the one that loads, was among them)
     assert not any(dll.startswith(release_windows.LEAVE_OUT_QT) for dll in ("Qt6TextToSpeech.dll", "Qt6Multimedia.dll"))
+
+
+def test_whats_taken_off_or_saved_over_can_be_put_back(reading):
+    from browser.reader import MIN_TEXT
+    article = lambda words: {"title": "T", "site": "S", "html": f"<p>{words}</p>", "text": MIN_TEXT, "words": 9}  # noqa: E731
+    first = reading.add("https://a.example/1", "One", article("as it was"))
+    reading.add("https://a.example/2", "Two", article("two"))
+    reading.mark_read(first)
+    kept = reading.as_kept(first)
+    again = reading.add("https://a.example/1", "One", article("as it is now"))
+    assert reading.items[0] is again and "now" in reading.article(again)["html"]
+    reading.put_back(kept)  # (saving it again, undone)
+    assert [i["url"][-1] for i in reading.items] == ["2", "1"] and reading.items[1]["read"]
+    assert "as it was" in reading.article(reading.items[1])["html"]
+    reading.remove(reading.items[1])
+    reading.put_back(kept)
+    assert "as it was" in reading.article(reading.items[1])["html"]

@@ -103,11 +103,15 @@ func cleanLook(_ value: JSONValue?) -> JSONValue {
     if let intensity = theme["intensity"]?.number { look["intensity"] = .double(min(max(intensity, 0), 1)) }
     if let mode = theme["mode"]?.string, ["auto", "light", "dark"].contains(mode) { look["mode"] = .string(mode) }
     if let grain = theme["grain"]?.bool { look["grain"] = .bool(grain) }
+    if let texture = theme["texture"]?.string, ["", "static", "paper", "linen", "brushed", "dots", "grid", "stars"].contains(texture) {
+        look["texture"] = .string(texture)  // (textures.py's: kept, though a phone draws none)
+    }
+    if let amount = theme["texture_amount"]?.number { look["texture_amount"] = .double(min(max(amount, 0), 1)) }
     return .object(look)
 }
 
 func cleanNode(_ value: JSONValue, depth: Int = 0) -> JSONValue? {
-    guard let node = value.object, let id = node["id"]?.string, depth <= 8 else { return nil }
+    guard let node = value.object, let id = node["id"]?.string, depth <= 60 else { return nil }
     let shortId = JSONValue.string(String(String.UnicodeScalarView(id.unicodeScalars.prefix(64))))
     if node["type"]?.string == "folder" {
         var out: [String: JSONValue] = ["type": .string("folder"), "id": shortId,
@@ -127,8 +131,10 @@ func cleanNode(_ value: JSONValue, depth: Int = 0) -> JSONValue? {
     }
     guard let url = cleanURL(node["url"]) else { return nil }
     let custom: JSONValue = node["custom_title"]?.string != nil ? .string(cleanText(node["custom_title"], 300)) : .null
-    return .object(["id": shortId, "url": .string(url), "title": .string(cleanText(node["title"], 300)),
-                    "custom_title": custom])
+    var out: [String: JSONValue] = ["id": shortId, "url": .string(url), "title": .string(cleanText(node["title"], 300)),
+                                    "custom_title": custom]
+    if node["named"]?.bool == true { out["named"] = .bool(true) }  // (a name you typed)
+    return .object(out)
 }
 
 /// An item from another device's file, checked, or nil if it doesn't make sense.

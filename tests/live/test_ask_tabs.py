@@ -50,7 +50,7 @@ def test_an_added_tab_put_to_sleep_since_is_woken_and_read(window, asking):
     chat, ai, _tab, other = asking
     chat.add_tab(other)
     window.put_to_sleep(other)
-    assert other.view.page().lifecycleState() == QWebEnginePage.LifecycleState.Discarded
+    assert wait_until(lambda: other.view.page().lifecycleState() == QWebEnginePage.LifecycleState.Discarded, 4)
     other.last_active = 0
     chat.ask("What are these?")
     assert wait_until(lambda: ai.prompts, 15)
@@ -162,3 +162,48 @@ def test_a_page_that_never_answers_doesnt_keep_the_next_question_waiting(asking,
         patch.setattr(tab.view.page(), "toPlainText", lambda done: None)
         chat.ask("First")
         assert wait_until(lambda: ai.requests, 3) and "couldn't be read" in ai.prompts[0]
+
+
+def test_reading_up_the_conversation_isnt_pulled_back_down(asking):
+    chat, _ai, tab, _other = asking
+    row = ["One?", "\n\n".join(f"Part {n}" for n in range(80)), "One?"]
+    chat.chats[tab.id] = [row]
+    chat.refresh()
+    bar = chat.view.verticalScrollBar()
+    assert wait_until(lambda: bar.maximum() > 200, 3)
+    chat._showing = None
+    chat.refresh()
+    assert bar.value() == bar.maximum()
+    bar.setValue(40)
+    tab.changed.emit()  # (its title changed, say)
+    assert bar.value() == 40
+    row[1] += "\n\nMore of the answer"
+    chat.refresh()
+    assert bar.value() == 40 and "More of the answer" in chat.view.toPlainText()
+    bar.setValue(bar.maximum())
+    row[1] += "\n\nAnd the end"
+    chat.refresh()
+    assert bar.value() == bar.maximum()  # (at the end: it follows)
+    bar.setValue(0)
+    chat.chats[tab.id].append(["Two?", "", "Two?"])
+    chat.refresh()
+    assert bar.value() == bar.maximum()  # (a new question: there)
+
+
+def test_a_new_conversation_can_be_undone(window, asking):
+    """One press of its button, and every answer was gone."""
+    chat, ai, tab, other = asking
+    chat.add_tab(other)
+    chat.ask("First?")
+    assert wait_until(lambda: ai.requests, 10)
+    ai.requests[0].finished.emit("An answer")
+    assert wait_until(lambda: chat._asking_tab is None, 3)
+    chat.clear()
+    assert tab.id not in chat.chats and not chat._added()
+    undo = window.toast_action
+    chat.ask("Second?")
+    assert wait_until(lambda: len(ai.requests) == 2, 10) and "An answer" not in ai.prompts[1]
+    undo()
+    assert [t[0] for t in chat.chats[tab.id]] == ["First?", "Second?"] and chat._added()[0]["tab"] is other
+    ai.requests[1].finished.emit("Another")  # (still answered into its own row)
+    assert wait_until(lambda: chat.chats[tab.id][1][1] == "Another", 3)

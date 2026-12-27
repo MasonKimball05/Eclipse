@@ -221,12 +221,12 @@ def test_the_top_bars_address_opens_in_its_own_place(window, site):
     bar, pill = window.command_bar, window.sidebar.url_pill
     try:
         window.open_command_bar("current")
-        assert not bar.in_place and not bar.foot.isVisible()  # (no top bar: the middle, as ever)
+        assert not bar.in_place and bar.foot.isHidden()  # (no top bar: the middle, as ever)
         bar.close_bar()
         _set(window, "top_bar", True)
         assert wait_until(lambda: pill.isVisible() and pill.width() > 300, 2)
         pill.click()
-        assert bar.isVisible() and bar.in_place and bar.foot.isVisible()
+        assert bar.isVisible() and bar.in_place and not bar.foot.isHidden()
         at = pill.mapTo(window, QPoint(0, 0))
         panel = bar.panel.geometry()
         box = bar.input.mapTo(window, bar.input.rect().center())

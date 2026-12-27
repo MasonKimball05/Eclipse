@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
-from . import storage
+from . import storage, webengine
 
 FILE = "downloads.json"
 KEPT = 2000  # (the newest; older ones are forgotten, the files themselves stay)
@@ -167,6 +167,7 @@ class DownloadHistory(QObject):
         self._haystacks: dict[str, str] = {}
         self._writer = _Writer(self.path)  # (what the save thread holds: never this, a QObject, see _Writer)
         self._timer = QTimer(self, singleShot=True, interval=SAVE_DELAY_MS, timeout=self.save)
+        self._same_now: dict[str, bool] = {}  # (an entry's id: whether its file's still what was downloaded)
         self._hashes_done = []  # (finished on a thread: picked up on the main one)
         self._pickup = QTimer(self, interval=200, timeout=self._take_hashes)
 
@@ -237,7 +238,7 @@ class DownloadHistory(QObject):
         if not url:
             return None
         for entry in self.entries:
-            if entry.get("url") == url and Path(entry["path"]).is_file():
+            if entry.get("url") == url and _unchanged_size(entry):
                 return entry
         return None
 
@@ -249,7 +250,7 @@ class DownloadHistory(QObject):
             if other is entry or other.get("path") == entry.get("path"):
                 continue
             if other.get("size") == entry.get("size") and other.get("sha256") == entry["sha256"] \
-                    and Path(other["path"]).is_file():
+                    and _unchanged_size(other) and self._same_now.get(other["id"], True):
                 return other
         return None
 
@@ -257,15 +258,22 @@ class DownloadHistory(QObject):
 
     def _hash_later(self, entry: dict):
         path, done, entry_id = Path(entry["path"]), self._hashes_done, entry["id"]
+        # (the ones it may be a copy of are looked at again, as they are now: one you'd since filled in was "the same
+        # file", and the untouched one was offered to the Trash)
+        alike = [(e["id"], Path(e["path"]), e["sha256"]) for e in self.entries
+                 if e is not entry and e.get("sha256") and e.get("size") == entry.get("size")]
 
         def work():  # (holds the list, never self: see _Writer)
-            done.append((entry_id, str(path), sha256(path)))
+            digest = sha256(path)
+            now = {i: sha256(p) == digest for i, p, was in alike if was == digest and digest and p.is_file()}
+            done.append((entry_id, str(path), digest, now))
         threading.Thread(target=work, name="download-hash", daemon=True).start()
         self._pickup.start()
 
     def _take_hashes(self):
         while self._hashes_done:
-            entry_id, path, digest = self._hashes_done.pop(0)
+            entry_id, path, digest, now = self._hashes_done.pop(0)
+            self._same_now.update(now)
             entry = self.find(entry_id)
             if entry is not None and digest and entry.get("path") == path:
                 entry["sha256"] = digest
@@ -344,9 +352,8 @@ def watch(history: DownloadHistory, item):
 
 def _source_tab(browser, download):
     """The tab whose page started it (None from a Little or private window, or a page with no tab)."""
-    from PyQt6.QtWebEngineWidgets import QWebEngineView
     page = download.page()
-    view = QWebEngineView.forPage(page) if page is not None else None
+    view = webengine.view_of(page)
     if view is None:
         return None
     return next((t for t in browser.store.all_tabs() if t.view is view), None)
@@ -385,6 +392,15 @@ def _meant(browser, url: str):
     browser.__dict__.setdefault("_copies_meant", set()).add(url)
 
 
+def _unchanged_size(entry: dict) -> bool:
+    """A download's file is still where it was, and no other size than it was."""
+    try:
+        path = Path(entry["path"])
+        return path.is_file() and (not entry.get("size") or path.stat().st_size == entry["size"])
+    except OSError:
+        return False
+
+
 def place(browser, download, private: bool, page_url: str | None = None) -> str:
     """Point the download at its folder (by the rules); returns that folder's name if a rule picked it ("" for the
     Save-to folder). `page_url`: the page it came from, if not the one downloading it (Download Again: no Space)."""
@@ -397,7 +413,7 @@ def place(browser, download, private: bool, page_url: str | None = None) -> str:
         page = download.page()
         page_url = page.url().toString() if page is not None else ""
     folder, why = folder_for(store.settings, ytdlp_settings(store)["folder"], download.downloadFileName(),
-                             download.url().toString(), page_url, space.id if space is not None else None)
+                             download.url().toString(), page_url, store.home_of(space).id if space is not None else None)
     download.setDownloadDirectory(str(folder))
     return folder.name if why else ""
 

@@ -273,7 +273,7 @@ def test_on_github_its_in_the_menu_not_pushed(window, moons, match, answers, mon
 
 def test_a_timer_rings_while_moons_are_put_away(window, moons, monkeypatch):
     rung = []
-    monkeypatch.setattr(native, "ring", lambda browser, what: rung.append(what["seconds"]))
+    monkeypatch.setattr(native, "ring", lambda browser, what, more=None: rung.append(what["seconds"]))
     window.feature("moons").make_typed("timer", {"seconds": 1})
     moons.set_hidden(True)
     assert wait_until(lambda: rung == [1], 4) and not moons._alarm.isActive()
@@ -286,10 +286,11 @@ def test_in_the_command_bar_only_when_asked_for(window, moons):
     bar = window.command_bar
     bar.mode = "new"
     rows = lambda typed: [r.title for r in window.gather("command_results", bar, typed, set()) if r.badge == "Moon"]
-    assert rows("moon")[:7] == ["New Moon…", "New Timer Moon", "New Weather Moon", "New Clock Moon", "New Note Moon",
-                                "New Downloads Moon", "New Eclipse Moon"]  # (and the next event: test_moons_of_yours.py)
+    assert rows("moon")[:8] == ["New Moon…", "New Timer Moon", "New Weather Moon", "New Clock Moon", "New Note Moon",
+                                "New Countdown Moon", "New Downloads Moon", "New Eclipse Moon"]  # (and the next event: test_moons_of_yours.py)
     assert rows("weat") == ["New Weather Moon"] and rows("weather boston") == ["Weather in Boston"]
-    assert not any(map(rows, ("ne", "new", "on", "er", "clo")))
+    assert rows("countdown Trip Jan 15") == ["Countdown to Trip"] and rows("coun") == ["New Countdown Moon"]
+    assert not any(map(rows, ("ne", "new", "on", "er", "clo", "cou", "countdown to extinction")))
 
 
 def test_really_asked(window, site, moons):

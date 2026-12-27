@@ -224,6 +224,7 @@ class Homebase(QObject):
         super().__init__(browser)
         self.browser = browser
         self.net = QNetworkAccessManager(self)
+        self.net.setTransferTimeout(15_000)  # (where a request hasn't its own)
         self.status: dict | None = None
         self.error: str | None = None
         self.sites: list[dict] | None = None  # go-sentinel's view of your websites
@@ -336,7 +337,7 @@ class ParliamentBadge(QObject):
             return []
         from .models import walk_tabs
         store = self.browser.store
-        kept = list(store.favorites) + [t for s in store.spaces for t in walk_tabs(s.pinned)]
+        kept = list(store.favorites) + [t for s in store.everywhere for t in walk_tabs(s.pinned)]
         return [t for t in kept if QUrl(t.url or t.home_url or "").host().lower().removeprefix("www.") == host]
 
     def refresh(self):
@@ -459,6 +460,7 @@ class LocalAI(QObject):
         super().__init__(browser)
         self.browser = browser
         self.net = QNetworkAccessManager(self)
+        self.net.setTransferTimeout(15_000)  # (where a request hasn't its own)
 
     @property
     def cfg(self):

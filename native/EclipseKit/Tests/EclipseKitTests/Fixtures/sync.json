@@ -22,6 +22,8 @@
        "intensity": 1.5,
        "mode": "dark",
        "grain": true,
+       "texture": "paper",
+       "texture_amount": 2,
        "extra": 1
       },
       "pinned": [
@@ -50,7 +52,8 @@
           "id": "t4",
           "url": "https://docs.example.com/q3",
           "title": "Q3 plan – 💼",
-          "custom_title": "Q3"
+          "custom_title": "Q3",
+          "named": true
          }
         ]
        },
@@ -108,7 +111,9 @@
       "icon": "🏠",
       "theme": {
        "intensity": 0.25,
-       "mode": "auto"
+       "mode": "auto",
+       "texture": "velvet",
+       "texture_amount": true
       },
       "pinned": []
      }
@@ -138,7 +143,9 @@
       "icon": "🏠",
       "theme": {
        "intensity": 0.25,
-       "mode": "auto"
+       "mode": "auto",
+       "texture": "velvet",
+       "texture_amount": true
       },
       "pinned": []
      }
@@ -158,6 +165,8 @@
        "intensity": 1.5,
        "mode": "dark",
        "grain": true,
+       "texture": "paper",
+       "texture_amount": 2,
        "extra": 1
       },
       "pinned": [
@@ -186,7 +195,8 @@
           "id": "t4",
           "url": "https://docs.example.com/q3",
           "title": "Q3 plan – 💼",
-          "custom_title": "Q3"
+          "custom_title": "Q3",
+          "named": true
          }
         ]
        },
@@ -221,7 +231,9 @@
       "icon": "🏠",
       "theme": {
        "intensity": 0.25,
-       "mode": "auto"
+       "mode": "auto",
+       "texture": "velvet",
+       "texture_amount": true
       },
       "pinned": []
      }
@@ -250,7 +262,9 @@
        ],
        "intensity": 1.0,
        "mode": "dark",
-       "grain": true
+       "grain": true,
+       "texture": "paper",
+       "texture_amount": 1.0
       },
       "pinned": [
        {
@@ -268,7 +282,8 @@
           "id": "t4",
           "url": "https://docs.example.com/q3",
           "title": "Q3 plan – 💼",
-          "custom_title": "Q3"
+          "custom_title": "Q3",
+          "named": true
          }
         ]
        },
@@ -340,7 +355,9 @@
        ],
        "intensity": 1.0,
        "mode": "dark",
-       "grain": true
+       "grain": true,
+       "texture": "paper",
+       "texture_amount": 1.0
       },
       "pinned": [
        {
@@ -358,7 +375,8 @@
           "id": "t4",
           "url": "https://docs.example.com/q3",
           "title": "Q3 plan – 💼",
-          "custom_title": "Q3"
+          "custom_title": "Q3",
+          "named": true
          }
         ]
        },
@@ -410,7 +428,7 @@
   "": "?"
  },
  "digests": {
-  "space:work": "b2925a2fb5418052526f3216",
+  "space:work": "bec2a8cd0b58e04aa36059e2",
   "favorites": "ced051d5e517ad980cbbd1c6",
   "order": "b1376ab261d33a9942fe645c",
   "space:home": "e5ae12705c7afb6b8696a6c7",
@@ -424,7 +442,7 @@
     "modified": 130
    },
    "space:work": {
-    "hash": "9dbe6550a79588894bec1455",
+    "hash": "342263e29771bf3204801ddb",
     "modified": 100.0
    },
    "favorites": {
@@ -453,7 +471,9 @@
      ],
      "intensity": 1.0,
      "mode": "dark",
-     "grain": true
+     "grain": true,
+     "texture": "paper",
+     "texture_amount": 1.0
     },
     "pinned": [
      {
@@ -471,7 +491,8 @@
         "id": "t4",
         "url": "https://docs.example.com/q3",
         "title": "Q3 plan – 💼",
-        "custom_title": "Q3"
+        "custom_title": "Q3",
+        "named": true
        }
       ]
      },

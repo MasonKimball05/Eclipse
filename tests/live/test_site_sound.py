@@ -125,7 +125,7 @@ def test_a_tab_with_nothing_to_play_has_a_card_the_pointer_goes_through(window, 
     assert wait_until(lambda: preview.isVisible() and preview.play_btn.isVisible(), 3)
     preview.hover(rows[id(quiet)])  # (straight on to the next tab)
     assert wait_until(lambda: preview.play_btn.isHidden(), 2) and preview.isVisible()
-    assert preview.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    assert not preview.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)  # (its other buttons)
     preview.leave(rows[id(quiet)])
     assert wait_until(lambda: not preview.isVisible(), 0.3)
 

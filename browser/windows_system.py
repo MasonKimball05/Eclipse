@@ -58,6 +58,30 @@ def register_url_scheme(scheme: str, name: str, command: str | None = None, regi
         return False
 
 
+def register_file_type(suffix: str, called: str, command: str | None = None, registry=None) -> bool:
+    """Have Windows open files ending in `suffix` with Eclipse, and call them `called`. As register_url_scheme."""
+    if registry is None:
+        if sys.platform != "win32":
+            return False
+        import winreg as registry
+    command = command or launch_command()
+    kind = "Eclipse" + suffix.removeprefix(".eclipse-").capitalize()  # ("EclipseSpace")
+    root = "Software\\Classes\\"
+    try:
+        with registry.OpenKey(registry.HKEY_CURRENT_USER, rf"{root}{kind}\shell\open\command") as key:
+            if registry.QueryValueEx(key, "")[0] == command:
+                return True  # (already this copy)
+    except OSError:
+        pass
+    try:
+        for path, said in ((kind, called), (rf"{kind}\shell\open\command", command), (suffix, kind)):
+            with registry.CreateKey(registry.HKEY_CURRENT_USER, root + path) as key:
+                registry.SetValueEx(key, "", 0, registry.REG_SZ, said)
+        return True
+    except OSError:
+        return False
+
+
 def battery_saver_on() -> bool:
     """Whether Windows' Battery saver (Energy saver on Windows 11) is on."""
     if sys.platform != "win32":

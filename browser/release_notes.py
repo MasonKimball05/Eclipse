@@ -33,6 +33,7 @@ AREAS = [
     ("Tabs", "square.on.square", "tabs"),
     ("Start Page", "house", "tabs"),
     ("Search", "magnifyingglass", ""),
+    ("Constellations", "star", ""),
     ("Ask About This Page", "sparkles", ""),
     ("Passkeys", "person.badge.key", "passwords"),
     ("Ad Blocking", "shield", "privacy"),
@@ -45,6 +46,407 @@ AREAS = [
 KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed")}
 
 NOTES = """
+# 26.1.10.0
+
+## Sidebar
++ **Click the icon of the Space you're in,** at the bottom of the sidebar, for its start page. Click it again to go back to
+  your tab.
+~ **Your Space's name opens a list of your Spaces** to go between. Right-click it to edit the Space, or choose *Edit* at the
+  end of the list.
++ **A house at the top of the sidebar** opens the Space's start page, and a second click goes back to your tab.
++ **An Extensions button at the top of the sidebar:** the puzzle piece has the extensions you've added, and *Browse New
+  Extensions* opens the Chrome Web Store. On a narrow sidebar it's in the row's *⋯* menu or
+  the address bar instead.
++ Right-click either button to hide it, or use Settings → General.
++ **Give a Space's background a texture:** right-click the Space, choose *Edit Theme…*, then Static, Paper, Linen, Brushed,
+  Dots, Grid or Stars. A slider goes from barely there to plain to see.
++ **A Downloads button at the bottom of the sidebar.** A ring round it fills as a file comes in, and a dot stays until you've
+  looked. Right-click it to hide it.
++ With the sidebar hidden and the top bar on, that ring shows at the end of the top bar while a file comes in, and for a
+  few seconds after. Click it to open Downloads.
+! The search panel is as tall as what it finds. With only a little found, the box you type in moved to its middle.
+~ Open folders have a little room around them, so two in a row no longer touch.
+! A tab held over a closed folder until it opened, then dropped among the folder's tabs, could land under the
+  folder instead. It goes in where you let go.
+! Swiping between Spaces with the sidebar hidden and out over the page: the page you left no longer shows through the
+  sidebar for a moment.
+! Going from a Space's start page to one with a tab open, the page no longer goes dark for a moment.
+! With the sidebar hidden and out over the page, a link's address, its preview and messages like *Closed 3 tabs* show
+  beside it. They were partly under it.
+! So do the cards that ask you something: a site wanting your location, a link to another app, signing in.
+
+## Tabs
++ **The card beside a tab has buttons:** pin it, add it to Favorites or put it in a folder, open it in Split View, or ask
+  Claude about it. Point at a tab and move across to them. Favorites have a card now too.
+! Leaving a Split View for another Space could take you straight back, when the split had tabs from two Spaces.
++ **Double-click a tab to rename it,** right in the sidebar, in a Space or in a Constellation. Return keeps the name and Esc
+  doesn't. Leave it blank for the page's own title.
+~ Any tab can have a name of yours, not only pinned ones: *Rename…* is in every tab's right-click menu. Unpinning a tab
+  leaves a name you gave it as it is.
+! *Control-Tab* with many tabs: the cards go onto a second row rather than getting tiny, and their names stay on them.
+! Reader follows the window as you make it smaller. It stayed as wide as it was, with the ends of its lines cut off.
+! Reader's buttons can be seen after going from a dark Space to a light one. They were white on white.
+! A new note shows how to write in one: bold, headings, lists and checklists. Only *Untitled Note* ever showed.
+! An easel's toolbar goes onto two or three rows in a narrow page. Its colors and its save button ran off the edge.
+! Long names end in "…" in Peek, Reader, the mini player and the Focus card. They stopped partway through a letter.
+! **A page in a Peek keeps up with itself.** It could stay as it first appeared, so scrolling, videos and images that came
+  later didn't show.
+! Peek opens beside the sidebar. The sidebar's tabs could be seen through its card.
+! A tab you left before its page had drawn shows its icon in ⌃Tab and in its preview. It was a blank card.
+! On Windows, a tab with no picture yet has a tint of your Space's color in Ctrl+Tab. In most colors it was plain white.
+! Messages like *Copied link* show over a Peek. They were behind it.
+! A message stays up as you switch Spaces. The page you left covered it for a moment.
+~ *Control-Tab*'s cards are drawn by macOS's own SwiftUI on a Mac, over the page whatever's on it.
+! YouTube's *Watch Later* shows what's in it when you point at it in the sidebar again. YouTube had changed its page.
+! **A note open in two tabs could lose what you'd typed in one.** Undoing a Clear, or bringing a note back from the archive,
+  goes to the tab it's already open in.
+! A Favorite that's in a Split View in one Space can be split in another, and *Split With* offers only this Space's tabs. Both
+  could take you to the other Space.
+! Closing one side of a Split View leaves you on the other side, and Undo after *Clear* or *Close Tabs* brings Split Views back,
+  and names you'd given tabs.
+! ⇧⌘T brings a page back where you'd read to.
+! **A tab with something typed in it and not sent isn't archived by itself.** Its text went with it.
+! Reader shows articles that some sites put in a box named like a menu or an ad. They opened nearly empty.
+! An easel scrolls to everything on it. After about seven captures, the next ones couldn't be reached.
+! Redo on an easel no longer takes away something you've just drawn.
++ **Find in a Peek**: ⌘F looks in the card's page, and Esc closes the find bar first. It did nothing.
+
+## Constellations
++ **A Constellation keeps a paper together:** its sources, the quotations you take from them, and what the assignment asks
+  for, with how far along you are. *File → New Constellation…* starts one. They're in the Library, and ⌘T finds them.
++ **Each one is a place inside a Space:** click it under the Space's name and the sidebar becomes that project's, with its
+  own tabs, pinned pages and Split Views. *‹* and the Space's name take you back out, or press ⌃⌘K to go in and out.
++ **Each has a star sign,** one of the sky's real constellations. Point at it to see it drawn star by star, and its name.
+  Right-click to choose another, or to move the Constellation to another Space.
++ *New Constellation* in the sidebar starts one, as File → *New Constellation…* does. Right-click it to hide it, or use
+  Settings → General.
++ Drag a tab onto a Constellation in the sidebar to move it in. To take one out, drag it onto the way back to your Space.
+  *Move into Constellation* in its right-click menu does it too.
++ **Making one takes a name.** Say what it's for, and paste your assignment in if you like: Eclipse reads the citation style,
+  how many sources and when it's due from it, on your computer. The rest is under *More Options*.
++ **How It Works** is on a new one's page: find a page, add it, quote from it, put it in your paper. Each is ticked as you do
+  it. It goes once you've been through it, and *How It Works*, in its *•••*, brings it back.
++ **Add This Page** is in the sidebar beside whatever you're reading in a Constellation. It keeps the page's title, authors
+  and date as the page gives them, and its text. Select some words and it's *Quote Selected Words*. ⌥⌘K works from anywhere.
++ **One box to add with:** paste a link and Eclipse opens the page and reads it, paste a DOI and it's looked up at doi.org, or
+  type a topic to search for. *PDF or Book*, beside it, has the other ways.
++ **Write the paper in there.** *Draft* is a page to write on, with your sources and quotations beside it: click one and it's
+  cited where you're writing. The list at the end keeps itself, and a new citation style changes every citation in the paper.
+  *Copy Paper* is for pasting it into Word or Google Docs.
++ **Check a paper you wrote somewhere else.** Under *Draft*, paste it in to see which sources you never cited, and which
+  citations have no source. It's done on your computer.
++ **What's left to find,** from your assignment, like *3 more sources to find, 2 from journals*, with Google Scholar a click away.
+  When there's a due date, you're reminded 3 days before, the day before, and on the day.
++ **Find a Book…,** under *PDF or Book*, fills one in from its title, or type the ISBN by its barcode in the box. Open
+  Library, a free catalog, is sent only what you type.
++ **A highlight is a quotation too,** when you highlight on a page inside a Constellation.
++ **Constellations for studying:** keep the pages and PDFs for a class, and learn them with *Flashcards*. Write your own, or have
+  Claude make some from what you've kept, each with the words it's from. The better you know a card, the longer till
+  you see it again. Press the wrong button and *Last Card Again* takes it back. A paper can have them too, from its *•••*.
++ *Show It*, under a quotation, opens where it's from: the page with the words marked, or the PDF at its page.
++ **Finished with one?** *Finished*, in its *•••*, takes it out of the sidebar. It's all still in the Library and ⌘T.
++ **Star Map** shows a Constellation's sources as stars: the nearer two are, the more alike they are, by the words they
+  share. Point at one to see its lines light up, and click it to see what it's near and why. *Search for More Like It* looks
+  for others on the web. The button is beside *Sources*, and ⌘T finds it.
++ On the map, a star grows with each quotation you take, and a dashed arrow goes from a page to one you opened from it.
++ **Ask Claude about your sources:** *Ask Claude*, beside *Star Map*. It works from that Constellation only: what your sources say,
+  where they disagree, what's missing, an outline, or a check of a paragraph you paste in. Each point says its source, and
+  the conversation stays with the project.
++ Quotations in its answers are checked against the text Eclipse kept. *Keep* adds the source's own words to your
+  list, and one that isn't in the source says so.
++ **Citations in MLA, APA, ACS, AMA or CSE:** copy one, a quotation with its page, or the whole Works Cited or References, for
+  Word or Docs. ACS is chemistry's, AMA medicine's and CSE biology's.
++ ACS and AMA number their sources. They start in the order you added them, and *Change Its Number…*, in a source's *•••*, moves
+  one to where your paper first cites it.
++ **Notes on a source:** *Add a Note…*, in any source's *•••*, for what you think of it. It's never in your citations.
++ **Say when it's due,** and its page and the sidebar show it, with how many days are left. *Count Down in a Moon*, in its
+  page's *•••*, keeps that over your other apps.
++ **Pages you've opened in a Constellation but haven't added** are offered on its page: add one, or all of them.
++ **Find something in a Constellation:** ⌘F on its page, or the box above its list, looks through its sources, quotations,
+  notes, molecules and code.
++ What a page doesn't say, such as who wrote it, is marked for you to fill in. Nothing's guessed. A DOI can fill in the rest
+  when you press *Look It Up*, which asks doi.org.
++ **A Constellation can be for code:** choose *Code* when you make one. *Find Code* looks on GitHub, in folders you choose on
+  this Mac, or on the web. Keep a whole file, or only the lines you need.
++ On any page, select some code, right-click and choose *Keep Code in*. On a file's page on GitHub it keeps the exact lines and
+  version, with the license.
++ *Add to Repo* puts it in a Git repo of your own, as a commit that says where it came from. *Files* shows what's in
+  there, folder by folder, and its commits. Eclipse never pushes it anywhere or deletes it.
++ Its *Overview* has your project's folder, what isn't committed, and the code you've kept. Have a project by that name already?
+  Eclipse finds it in your projects folder and uses it.
++ **Commit your own changes** from there too: *Commit…* lists what's changed, for you to choose from and look over. Files that
+  look like they hold keys or passwords start switched off.
++ **Ask Claude about your code:** what a piece does, which of two to use, what could go wrong. It sees what you've kept and
+  what's in the repo, and *Keep This Code* keeps what it writes.
++ Code is in color.
++ **A Constellation can be for biochemistry:** choose *Biochemistry* when you make one. It's a paper with *Molecules* too: look
+  one up by name in PubChem, draw it, or open a .mol or .sdf file. Each has its formula and weight, and says which links it has:
+  peptide, disulfide, glycosidic, phosphodiester and more. Click one to see where.
++ **Molecules in 3D:** press *3D* on one and drag to turn it. Click a bond or an atom to see what it is, how long, and at what
+  angles. The shape's an approximate one that Eclipse works out.
++ **Draw a molecule** with every type of bond, from single and double to hydrogen bonds and van der Waals contacts, with its 3D
+  model beside it as you go. There are rings to place, and what a click would add shows before you click.
++ Keys for the pen: C, N, O, H, P, S and F, 1 to 3 for bonds, 5 and 6 for rings. Delete takes away what's under the
+  pointer. Two fingers move the page and a pinch zooms. Close it by accident and *Reopen* brings your drawing back.
++ *Save Picture…* saves a molecule on white for a paper, flat or in 3D as you've turned it.
++ **Build a chain from its sequence:** *Build a Chain…* makes a peptide, DNA or RNA from its letters, with its bonds, formula
+  and weight. DNA and RNA can have both strands, with the hydrogen bonds between them.
++ *Add a Piece…* puts an amino acid, a sugar, a base or a nucleotide in your drawing.
++ Two more contacts to draw: pi stacking and cation–pi, from the middle of a ring.
++ **Write a reaction** as you would on paper: *glucose + ATP -> glucose 6-phosphate + ADP*. Its molecules are looked up and drawn on
+  each side of the arrow, with the enzyme over it, and Eclipse says whether the two sides balance and which links change.
++ *Balance It* works out how many of each a reaction takes, and *Save Picture…* saves it for a paper.
++ *Insert…* puts your molecules, small ones like H₂O, or an arrow in a reaction. Close it by accident and *Reopen* brings it back.
++ **A molecule at a pH:** press *At a pH* on one and drag the slider. It's drawn with the charges it mostly has there, with its
+  average charge, its pI if it has one, and which groups have lost an H⁺. *Add This Form* keeps it. Reactions can be at a pH too.
++ **R and S, E and Z:** a button on each molecule says how many it has, and shows them on the drawing. One that Eclipse can't
+  settle is left without a letter.
++ **Curved arrows:** draw where the electrons go, from a lone pair or a bond, and *Follow the Arrows* draws what comes of it.
+  *Next Step…* on its card makes that the next molecule. *Lone Pairs* shows them on any drawing.
++ *Add a Piece…* has the molecules on your page too.
++ *Ask Claude* knows your molecules and reactions too, with the formulas and weights Eclipse worked out.
++ **PDFs can be sources:** *Add a PDF…*, under *PDF or Book*, or right-click one in your downloads. Its text is kept page by page, a quotation knows its
+  page, and *Look It Up* fills in the citation. A scan is kept without its text.
++ **Your Constellations on your other computers:** Settings → General → Sync, on each one. Their sources, quotations, texts and
+  code go through iCloud Drive. What you've asked Claude stays where you asked it.
++ **Send a Constellation to someone:** *Share…* on its page makes one file of it, with its sources, quotations, texts, molecules,
+  reactions and code. Opening the file in Eclipse adds the whole thing as a Constellation of theirs, after asking. Which folder
+  your repo is in and what you've asked Claude stay with you, and it asks before sending code from your own files or a repo that
+  may be private, or anything from your Excluded Sites.
++ *Open Constellation File…*, in the File menu, opens one you were sent. So does double-clicking it, dropping it on the Dock
+  icon, or *Open Constellation* in your downloads.
++ **Save as PDF:** a star map with what each source is near and why, your molecules and reactions, your sources and quotations,
+  your code, or all of it. It's under *Share…*, drawn dark on white to print. *Save Picture…* on a molecule or reaction can be a PDF too.
++ Nothing's kept from private windows or your Excluded Sites, clearing your history leaves Constellations alone, and Back Up
+  Everything has them.
+
+## Ask About This Page
+! Opening it no longer leaves a second set of close, minimize and full screen buttons beside the first, and its title
+  isn't cut across by the top bar's shade.
+! A file or tab you've added with a long name keeps its ✕, to take it out. The name pushed it off the panel's edge.
+! An answer that mentions a tag, such as *section* in angle brackets, is shown whole. It used to stop there, in Ask on Page too.
+! You can scroll up to read while an answer is still coming.
+! Your question is shown as you typed it, symbols and all, and a file too long to read whole says so.
++ **New conversation** can be undone.
+
+## Start Page
++ Right-click a site in *Most Visited* and choose *Don't Show This Site* to take it off. ⌘-click one, or click it with the
+  middle button, to open it in the background.
+! In a small window its parts no longer sit on top of each other or run off the side. There's less of it instead.
+! A long title ends in "…" rather than partway through a letter, and one with an "&" in it keeps it.
+! Sites are named better: *The New York Times*, not *Nytimes*.
+
+## Search
+! **Clear History and *Keep Out* leave none of a page's words on your disk.** Some stayed in the search index's file.
+! A site kept out from the start, let back in and kept out again went on being searchable.
+! *16:9* and *14:30* are searches, and addresses like *президент.рф* open.
+! Typing an open tab's words in any order finds the tab, and so does a renamed tab's own title. Only its page in your history
+  was offered, which opened a second copy.
+~ **⌘T answers more at once:** `20% off $50`, `12 x 12`, `6'2" in cm`, `1 1/2 cups in ml`, areas, pressure and energy, and a time
+  somewhere else (`3pm est in london`).
++ Type or paste a paper's DOI (`10.1038/…`) to open the paper. A link pasted inside quotation marks or `<…>` opens too.
+! `node.js` and `index.html` are searches in Little windows and private windows too.
+
+## Downloads
++ **PDFs open in a tab,** with their pages, zoom, search and printing, rather than being downloaded. Ask Claude about one, add it
+  to a Constellation, or right-click its tab for *Mark Up PDF*. Settings → Downloads has *Open PDFs in a tab* to turn it off.
+! Closing a tab before its download had finished could make Eclipse quit, with Claude naming your files.
++ How long a download has left. Once it's done, its size.
++ *Try Again* beside a download that failed or that you canceled, and a button that opens your Downloads folder.
+! On a Mac, a download that had just finished was listed twice, the second time under *Earlier*.
+! On Windows, a failed download is in red, and a search that finds nothing says so.
+! Eclipse's Dock icon bounces once when a download finishes while you're in another app. It went on till you came back.
+! A private window's download asks and says things in that window. They were in the main one.
+! An older copy you've since changed is no longer called the same file as a new download, with the new one offered to the
+  Trash.
+! Canceling a video download takes its picture and half-finished file with it.
+! Download Video notices *yt-dlp* once you've installed it. It took a restart.
++ **Undo a new name** *Tidy Downloads* gives a file. Names like “Report v1.25” keep their number.
+! **Downloading a video** as MP4 at 1440p or 4K gave you 1080p.
+
+## Windows
++ **Countdown Moon:** the days till a trip, an exam or anything else. Choose it in *New Moon…*, or type *countdown Trip Jan 15* in ⌘T.
+  *Tell Me the Day Before, and on the Day* is in its menu.
++ **Pick It Again:** when a site changes and a Moon loses its piece, click where the piece is now. The Moon keeps its name,
+  place, size, group and what it tells you. The button is on the Moon, and *Pick It Again…* is in every page Moon's menu.
++ **Remember Its Number,** in a Moon's menu: its price or score is drawn as a line along the foot, with its lowest and
+  highest. Point at the line to see when. *Tell Me When* then has *Its Number Is the Lowest Yet*, and the highest. Only the
+  Moons you ask remember, and the numbers stay on this computer.
++ **Keep Moons to yourself:** Settings → Moons → *Leave Moons out* keeps them out of a shared screen, recordings and
+  screenshots, your own too. On a Mac.
++ **Moons on your other computers:** turn on *Sync your Moons too* under Sync in Settings → General, on each one. A Moon from
+  another computer waits on the start page till you bring it out.
++ **Moons from scripts and Shortcuts:** `tell application "Eclipse" to update moon "Render" to "40%"` makes a Moon, and says
+  something else in it each time after. A percentage is a bar too.
++ **The button you'd want is on the Moon:** pause a timer, reload a page, check a number now, write in a note. It's beside *•••*.
++ **Keys for the Moon you clicked:** Space for that button, arrows to move it, + and − for its size, Return to open it, and
+  Delete to remove it, which can be undone.
++ *Change How Long…* sets a timer again, and *5 More Minutes* is on the message when one's up. A note can be copied whole, or
+  opened as a full note.
+! A Moon of a page whose address has a # in it reloads properly. It stayed as it was.
+! Hidden Moons don't overlap on the start page in a narrow window: the ones there's no room for are under *More*.
+~ When a timer Moon is up and you're in another app, Eclipse's Dock icon bounces once. A see-through one turns solid till
+  you've pointed at it.
+! A Moon told to watch for a price below yours notices a sale when *Shipping* or *Delivery* is on the next line, and reads
+  1.199 as 1,199 for a price in €.
+! A Moon sees scores like 98:95 change. It took them for a time of day.
+! Moons are up to date when you open the lid. They didn't count the time your computer was asleep.
+! A hidden Moon's card no longer says to double-click it: a click brings it out.
+! A Clock Moon says *5 hr 45 min ahead*, not *5.75 hours*.
+! *New Moon…* stays on the screen when it asks you something, and its pictures look like the Moons you get.
+! A message too long for a small Moon is written smaller, and pointing at it shows all of it.
+! The buttons along the top of a Moon with no page in it don't cut through its title. They were drawn over it.
++ **A new private window says what private means:** what's forgotten, what's kept, and who can still see what you do. It
+  was blank.
+! Resizing a Moon is steady. Its size and picture jumped about while its page caught up with you.
+! After moving to a much bigger or smaller screen, the window keeps its size, as far as there's room, instead of opening as small as it goes.
+! **Videos in a private window go full screen.** The button did nothing.
+! Closing the window while a video fills the screen no longer leaves the page stuck in full screen.
+! A Moon a script writes stays gone once you remove it, after you reopen Eclipse too.
+
+## General
+! **Sync is safer when something goes wrong.** If your tabs file is damaged, your disk is full, or Eclipse closes unexpectedly,
+  your other computers' newer Spaces are no longer deleted or replaced by older ones.
+! When a Space is deleted on another computer, tabs only this one had go to the Archive. They used to close for good.
+~ Sync no longer sends the names and locations of pinned files, notes and other pages that only open on this computer.
+! Notes keep what you typed: `<b>` or anything else like HTML in one took everything after it along when you opened it again.
+  Empty lines, indented lines, and `~~` or `_` typed as they are come back too.
+! Highlighting across a page's own hidden styles or scripts no longer changes how the page looks, and is found again.
+! Zap remembers what you hid on sites built with names like `w-1/2`, and works where that site's Boost is off.
+! Changing a password on a site offers to update the login it's for. It used to save a second one with no name.
+! Importing passwords again never puts an older one back over one you've changed since.
+! A Bitwarden login with several websites is imported for each of them, and Eclipse says how many were left out.
+! Filling in an address leaves a card's fields alone. Your phone number could go in the card number.
+! Your password goes in a page's sign-in form, not the sign-up above it.
+! Eclipse offers to save a new card after the page moves on from a payment.
+! Watch This Page tells you about new version numbers, and no longer takes a sign-in page or an empty one for a change.
+! A site's question about your location, camera or notifications goes away when you leave that site.
+! Calendar folders show an event's own name, not its reminder's, leave out events that were called off, and carry on past a
+  date they can't read.
+! Importing from Arc brings the tabs of split views, and every profile's Favorites.
+! Userscripts with names in other alphabets no longer replace each other, and ones with a `GM` or `unsafeWindow` of their own
+  run.
+! An extension or userscript you remove while it's updating stays removed, and one updated while it's off starts when you turn
+  it on.
+! Extensions can take as long as they need to answer, such as while you unlock a password manager. Alarms set weeks ahead no
+  longer go off at once.
+! A backup restored on one computer stays restored, even if another's clock is ahead. A restore that's interrupted finishes
+  the next time Eclipse opens.
+! *Back Up* tells you if your latest tabs couldn't be saved. It used to say it had worked.
+! Restoring a backup counts every extension and userscript in it before asking you, however its files are named.
+! A site's question, such as for your location, goes away with its page when you open the start page or a Space with no tab
+  open. It's back when you return to the page.
+! In a light Space, Settings no longer has a dark square behind the shield at its top, or a white strip under its sidebar.
++ **A page that won't load says why,** in your Space's colors, with *Try Again*. A mistyped address offers a web search.
+  When you're offline, the page loads by itself once you're back.
+! On Windows, *Share…* copies a page's link or starts an email with it. It only said sharing isn't available.
+! Find on Page no longer covers a site's *Allow* and *Don't Allow* buttons, or its notifications. They move below it.
+~ Panels fade away as gently as they appear: ⌘T, a site's questions, notifications, Reader, and the Focus and Now Playing
+  cards. When one notification goes, the rest glide into place.
++ **Low Memory Mode,** in Settings → Tabs: tabs sleep after 5 minutes, and only a few stay awake behind the one you're on.
+  Tabs playing sound, on a call, or with something half typed in them stay awake as always.
++ *Limit animations to 60 frames a second*, in Settings → General, for screens that show more.
+! On a Mac, closing a tab, putting it to sleep or going to another site gives back all its memory. A picture of the page
+  you left used to stay behind.
+! A tab left open all day no longer holds on to a little memory for every page it went to
+~ In ⌘T, the command you've named comes before others with that word in them: *settings* lists Settings, then Site Settings.
+~ *Settings → Extensions → Add Extension* opens the Chrome Web Store, where each extension's page has an *Add to Eclipse*
+  button. You used to have to paste a link. *From a Store Link…* still takes one.
+~ *Add to Eclipse* is where the store's own *Add to Chrome* button was, and the store no longer says an extension is
+  unavailable when Eclipse can add it. It says *Downloading…* while it works, then *Downloaded*: click that to check for
+  updates or uninstall.
+~ The window that asks before adding an extension has its icon, and says what it can do in plain words. The technical names
+  are under *Details*.
++ **VPN extensions work, like Proton VPN's.** Press Connect and Eclipse asks to restart, then comes back
+  with it on: pages, private windows and video downloads all go through it, and if it drops, pages stop loading instead of
+  going around it. Video calls may be worse, or not connect, while it's on. Turn it off and restart to have them back as
+  they were.
+! An extension's window no longer sits on its loading screen for good when it looks for a file it doesn't have.
+! Extensions reach every site they're allowed to. Some couldn't, and signing in to Proton VPN's ended in *Failed to
+  fetch*.
+! On Windows, an empty section of the Library keeps its title and search box at the top. They were halfway down.
+~ On a Mac, ⌘T is drawn by SwiftUI, and its box is macOS's own. It looks and works as it did.
+~ Welcome to Eclipse is drawn by SwiftUI on a Mac too, with a small picture of the window for each thing it shows you.
++ **Eclipse keeps a copy of your Spaces, tabs and settings before it moves to a new version.** *Show Copies from Before
+  Updates* in ⌘T opens the folder they're in.
+~ **A newer web engine,** with security fixes up to Chromium 158. On a Mac it needs macOS 14.4 or later.
+! *Block Ads & Trackers* has its "&" back in the View menu. On Windows, *Look Up in Dictionary*, which did nothing there, is
+  gone from the menu for selected text.
+! Script Editor, Shortcuts and other apps can use Eclipse's AppleScript words. macOS wasn't reading them.
+! On your card in Settings, the link beside *Started with Eclipse* says which year's eclipse it opens. It showed the day you
+  started.
+! The cards that ask you something (a site that wants your camera, or to open another app) fit any page, with the site's
+  whole name shown. Before, a long name or a button could be cut off.
+! A notice with *Undo* fits a small window. *Undo* was off its edge, and couldn't be pressed.
+! In a narrow page, like one in Split View, the cards for a page that stopped or isn't secure fit it.
+~ Find says *No matches* when a word isn't on the page. It said 0/0.
+! On Windows, the *New Live Folder*, *Space Rules* and *Boost* forms fit the screen and can be read in light mode. New Live
+  Folder has a menu for what to follow, and shows only what that needs.
+~ Adding an extension or a userscript, the *Privacy Report* and *Send Feedback* are Mac windows now, in light and
+  dark, as Settings and Downloads are.
+! On Windows, the chosen row in the Library can be read: its icon was the same color as the row. The search box no longer
+  moves up and down as you go between sections.
+! A slider's knob has an edge you can see in a light Space. It was white on white.
+~ *Import from Arc* is only offered on a Mac, where Eclipse can find Arc's data.
++ **Using the keyboard, you can see where you are.** Going from one button, switch or menu to the next with Tab puts a ring
+  round it, in Eclipse's forms and pages, and scrolls to it if it's out of view.
+! *Privacy Report* and *Send Feedback* don't open a second window if one is open. What you were typing is still there.
+! On Windows, Settings no longer says that showing passwords and filling cards asks for Touch ID. Nothing was asked.
+! On Windows, Settings and Eclipse's other windows can't be made so small that parts of them are cut off, and *Ctrl+W*
+  closes them. So does *Esc*, except where it could lose what you've written.
+! *Try Again* on a page that still can't be reached doesn't flash another error page on a busy computer.
+! VoiceOver finds the sidebar's tabs, pinned tabs, folders and Constellations. Before, none of them were there for it.
+! VoiceOver says what each button and field in Settings and Downloads is for, not what its picture shows.
++ Screen readers say what each switch and menu in Settings is for on Windows, not only that it's one.
++ **Sites that ask for a name and password before they show anything,** like a router's page, can be signed in to. They only
+  said you weren't allowed in. A password you've saved can be used.
++ Websites that work on your own files can save to them, once you say so. It was always refused.
++ **More on hover.** Back and Forward name the page they go to, a closed folder names the tabs in it, History and Downloads
+  give the exact day and time, and a button that's gray says why. A name that's cut short is whole.
++ **Undo** for a highlight, a saved prompt or a site in the web panel you've removed. A page you watch asks before it stops.
+! A site in the web panel is kept if you quit while it's still loading.
+! Something damaged in your saved session can't stop Eclipse opening. Only that piece is left out, and the file as it was is
+  kept beside it.
++ The address says so when a page isn't encrypted, or its certificate has a problem and you chose to visit it anyway.
+! Tooltips have the shortcuts you've set in Settings. They always had Eclipse's own.
+! Tooltips have your Space's colors, and long ones aren't squeezed into a narrow column.
+! A page that isn't there, or that you're not allowed to see, says so in plain words when the site itself says nothing.
+~ *Increase Contrast*, in your computer's settings, is followed: clearer edges, and no faint text. *Reduce Motion* takes effect
+  at once, without opening Eclipse again.
+! If a save fails, on a full disk say, Eclipse tries again as you quit. Changes from the last few seconds could be lost.
+! **With a VPN extension on, uploads over 1 MB to *http* sites go through.** They waited a minute, then failed.
+! **An extension's pop-up grows to fit** when its content comes late, as after signing in. It was left the size of its loading
+  screen. Clicking its icon again puts it away.
+! A pinned extension's icon takes your click even while the number on it is changing.
+! Extensions added from a file, with names in another alphabet, no longer replace each other. An update that can't be copied
+  leaves the one you have.
+! A profile's name can be in any alphabet, and Settings → Profiles lists ones no Space uses, so you can clear their sign-ins.
+! A Live Folder takes an address without its *https://*, and *feed:* and *webcal:* links.
+! **Calendar Live Folders show events that repeat monthly or yearly.** They were left out once their first date had passed.
+  Weekday-only events keep off weekends.
+! Live Folder titles no longer show codes such as *&#8217;*, and one bad link in a feed doesn't stop the rest.
+! *Mark Up PDF* names its copy after the PDF, even if the tab has gone on to another page.
+~ Links you open or copy lose more tracking tags: Amazon's outside the US, and Facebook's, TikTok's, YouTube's and the New York
+  Times' share tags.
++ **Links in a Note open:** ⌘-click one, or right-click it. What you paste from a page takes the Note's own look, where it was
+  black on white in the page's font.
++ **Undo a Zap** from the message that says it's hidden. Clicking an empty part of the page no longer hides the whole page.
+! Your highlights show on pages whose words come after they load, and on sites that change page without loading one. Picking
+  one in ⌘T scrolls to it.
++ Taking a page off **Read Later** has an Undo, its saved text included. Undo after saving one again no longer takes it off.
+~ A page **Space Rules** blocks has *Open Anyway* on it, not only in a message that fades, and it lets in the whole site.
+! A Space's schedule from one time to the same time is the whole day. It never came on.
++ **Backups** include the numbers your Moons have remembered.
++ The **Library** finds every word you type, in any order, and looks in what notes and *Browse for Me* answers say.
+~ *Stop Watching for Changes* says so, with an Undo. *Open Anyway* in a focus session lets in the whole site.
+~ **Reader** keeps your place, and a translation, when you change the text size or theme. Arabic and Hebrew read from the right, and Chinese and Japanese articles say how long they really take.
+~ **Filling in an address** chooses your state and country in menus however they're written: “TX” finds “Texas”, and “USA” finds “United States of America”.
+~ **Several pictures dropped on an Easel** land side by side, not all on one spot.
+! **A calendar's Live Folder** dropped an event of several days after its first. It stays till it's over, and says its dates.
+! **History** missed every page a site shows without loading a new one: a video opened from YouTube’s front page, a file on GitHub. They’re kept now, in *Pages you’ve read* too. So is what you read in a Little window or a Peek.
+! **Find** (⌘F) looks again once a page has finished loading, instead of staying on “No matches”, and drops its count when you go to another page.
+! **Translate** works on the next page of a site that shows it without loading one. It said “Showing the original”, and could put the last page’s words there.
+
 # 26.1.9.4
 
 ## Ad Blocking
@@ -398,10 +800,13 @@ class ReleaseNotes(FadesIn, QWidget):
         self.setStyleSheet(stylesheet(browser.theme))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(800, 600)
+        self.setMinimumSize(600, 400)
         layout, row = QVBoxLayout(self), QHBoxLayout()
         layout.setContentsMargins(18, 18, 18, 14)
         self.list, self.text = QListWidget(), QTextBrowser()
-        self.list.setFixedWidth(210)
+        self.list.setObjectName("SettingsNav")  # (as Settings' and the Library's)
+        self.list.setFixedWidth(250)  # ("Ask About This Page", with a version, whole)
+        quiet_scrollbars(self.list)
         self.text.setObjectName("Answer")
         self.text.setOpenLinks(False)
         quiet_scrollbars(self.text)

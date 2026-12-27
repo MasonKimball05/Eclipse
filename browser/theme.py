@@ -5,6 +5,8 @@
 
 import html
 import random
+import sys
+import textwrap
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -14,6 +16,8 @@ from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, QT
 from PyQt6.QtGui import (QBrush, QColor, QCursor, QFont, QGuiApplication, QIcon, QImage, QLinearGradient, QPainter,
                          QPainterPath, QPixmap, QTransform)
 from PyQt6.QtWidgets import QComboBox, QLabel, QMenu, QStyledItemDelegate, QWidget
+
+from . import linux_frame, textures
 
 LOADING_HEIGHT = 3  # a loading page's bar
 
@@ -69,8 +73,31 @@ def faded_title(text: str, font, color: QColor, width: int, height: int, ratio: 
     return picture
 
 
+INKS = {QColor(name).rgb() for name in ("#f2f2f4", "#1d1d22", "#ffffff", "#000000")}  # (what words are written in)
+_contrast = None  # (a test's own answer, rather than the computer's)
+
+
+def more_contrast() -> bool:
+    """You've asked your computer for more contrast (macOS: Accessibility → Display → Increase Contrast; Windows'
+    contrast themes; GNOME's High Contrast)."""
+    if _contrast is not None:
+        return _contrast
+    return QGuiApplication.styleHints().accessibility().contrastPreference() == Qt.ContrastPreference.HighContrast
+
+
+def ink(c: QColor, alpha: float) -> float:
+    """How strongly to write in `c`: faint words nearly as strong as the rest, for who's asked for more contrast. (A
+    fill or a line, fainter than any words are, stays as it is: a line's own is line().)"""
+    return max(alpha, 0.88) if 0.4 <= alpha < 1 and c.rgb() in INKS and more_contrast() else alpha
+
+
+def line(alpha: float) -> float:
+    """How strong an edge or a line between things is."""
+    return max(alpha, 0.38) if more_contrast() else alpha  # (3:1, and under what ink() takes for words)
+
+
 def rgba(c: QColor, alpha: float | None = None) -> str:
-    a = c.alphaF() if alpha is None else alpha
+    a = c.alphaF() if alpha is None else ink(c, alpha)
     return f"rgba({c.red()}, {c.green()}, {c.blue()}, {round(a * 255)})"
 
 
@@ -78,7 +105,7 @@ def system_is_dark() -> bool:
     return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
 
 
-DEFAULT_SPACE_THEME = {"colors": [], "intensity": 0.5, "mode": "auto", "grain": False}
+DEFAULT_SPACE_THEME = {"colors": [], "intensity": 0.5, "mode": "auto", "grain": False, "texture": "", "texture_amount": textures.USUAL}
 
 
 @dataclass(frozen=True)
@@ -87,7 +114,8 @@ class Theme:
     stops: tuple  # gradient colors, top-left to bottom-right
     text: QColor
     dark: bool
-    grain: bool = False
+    texture: str = ""  # what's over them (textures.py), and how much
+    amount: float = 0.0
     colors: tuple = ()  # the Space's own colors, as they were picked
 
     @property
@@ -110,6 +138,8 @@ class Theme:
 
     @property
     def panel_text(self) -> QColor:
+        if more_contrast():
+            return QColor("#ffffff") if self.dark else QColor("#000000")
         return QColor("#f2f2f4") if self.dark else QColor("#1d1d22")
 
     @property
@@ -166,7 +196,7 @@ class Theme:
         """That gradient, painted into `target` (a rect, or a path) without the lines between its shades: see
         _smooth_gradient."""
         ratio = p.device().devicePixelRatioF()
-        image = _smooth_gradient(self, max(1, round(width * ratio)), max(1, round(height * ratio)))
+        image = _smooth_gradient(self, max(1, round(width * ratio)), max(1, round(height * ratio)), ratio)
         if isinstance(target, QPainterPath):
             brush = QBrush(image)
             brush.setTransform(QTransform().translate(-offset_x, -offset_y).scale(1 / ratio, 1 / ratio))
@@ -178,8 +208,9 @@ class Theme:
 
 
 def make_theme(color: str, dark: bool | None = None, colors=None, intensity=0.5, mode="auto",
-               grain=False) -> Theme:
+               texture="", amount=0.0) -> Theme:
     """Arc-style Space theme: 1-3 colors, how strongly they tint the window, and light/dark."""
+    how_much = amount
     if dark is None:
         dark = system_is_dark() if mode == "auto" else mode == "dark"
     colors = [QColor(c) for c in (colors or [color])]
@@ -196,38 +227,27 @@ def make_theme(color: str, dark: bool | None = None, colors=None, intensity=0.5,
             return (mix(colors[0], bases[0], min(amount + lift, 1)), mix(colors[0], bases[1], max(amount - lift, 0)))
         return tuple(mix(c, bases[0], amount) for c in colors)
     text = QColor("#f2f2f4") if dark else QColor("#1d1d22")
+    enough = 4.5
+    if more_contrast():
+        text, enough = QColor("#ffffff") if dark else QColor("#000000"), 7
+        texture = ""  # (nothing behind the words)
+    if texture:
+        enough += 1.5 * how_much  # (it's a little harder to read over)
     stops = stops_for(amount)
     # Readable, whatever the color: a black or navy Space in light mode (or a white or butter one in dark), at full
     # intensity, put the sidebar's text on its own color (1:1). The base shows through a little more till it reads
-    while min(contrast(text, s) for s in stops) < 4.5 and amount < 1:
+    while min(contrast(text, s) for s in stops) < enough and amount < 1:
         amount = min(1.0, amount + 0.05)
         stops = stops_for(amount)
-    return Theme(colors[0], stops, text, dark, grain, tuple(colors))
+    return Theme(colors[0], stops, text, dark, texture, how_much if texture else 0.0, tuple(colors))
 
 
 def theme_for_space(space) -> Theme:
     t = {**DEFAULT_SPACE_THEME, **space.theme}
-    return make_theme(space.color, colors=t["colors"] or [space.color], intensity=t["intensity"],
-                      mode=t["mode"], grain=t["grain"])
-
-
-_noise = None
-
-
-def noise_pixmap() -> QPixmap:
-    # A small tile of random speckles, tiled over the window for Arc's "grain" look
-    global _noise
-    if _noise is None:
-        size = 128
-        image = QImage(size, size, QImage.Format.Format_ARGB32)
-        image.fill(Qt.GlobalColor.transparent)
-        rng = random.Random(7)
-        for y in range(size):
-            for x in range(size):
-                v = rng.randint(0, 255)
-                image.setPixelColor(x, y, QColor(v, v, v, rng.randint(6, 22)))
-        _noise = QPixmap.fromImage(image)
-    return _noise
+    texture, amount = textures.of(t)
+    strong = t["intensity"] if isinstance(t["intensity"], (int, float)) and 0 <= t["intensity"] <= 1 else DEFAULT_SPACE_THEME["intensity"]
+    return make_theme(space.color, colors=t["colors"] or [space.color], intensity=strong,
+                      mode=t["mode"], texture=texture, amount=amount)
 
 
 _dither = None
@@ -247,12 +267,12 @@ def _dither_tile() -> QImage:
     return _dither
 
 
-def _smooth_gradient(theme, width: int, height: int) -> QImage:
+def _smooth_gradient(theme, width: int, height: int, ratio=1.0) -> QImage:
     """The gradient at this size (in the screen's own pixels), without bands. A dark one goes through a dozen shades
     across a whole window, and where one ends and the next begins showed as diagonal lines. Worked out finer than the
     screen's steps, with noise smaller than a step added before it's rounded to them, one shade melts into the next.
     (A few ms for a big window, then kept.)"""
-    key = (tuple(c.rgba() for c in theme.stops), width, height)
+    key = (tuple(c.rgba() for c in theme.stops), width, height, theme.texture, theme.amount, theme.dark, ratio)
     image = _smooth.get(key)
     if image is not None:
         _smooth.move_to_end(key)
@@ -264,6 +284,8 @@ def _smooth_gradient(theme, width: int, height: int) -> QImage:
     p.fillRect(fine.rect(), QBrush(_dither_tile()))
     p.end()
     image = _smooth[key] = fine.convertToFormat(QImage.Format.Format_RGB32)
+    if theme.texture:
+        textures.lay(image, theme.texture, theme.amount, ratio, theme.dark)
     while len(_smooth) > 2 and sum(i.sizeInBytes() for i in _smooth.values()) > SMOOTH_BYTES:
         _smooth.popitem(last=False)
     return image
@@ -281,7 +303,16 @@ class PlainMenu(QMenu):
         return super().addAction(*self._plain(args), **kwargs)
 
     def addMenu(self, *args, **kwargs):
-        return super().addMenu(*self._plain(args), **kwargs)
+        if any(isinstance(a, QMenu) for a in args):
+            return super().addMenu(*args, **kwargs)
+        # (one like this: in a plain one, what's inside still lost its "&")
+        *icon, title = args
+        menu = PlainMenu(self)
+        menu.setTitle(title)
+        if icon:
+            menu.setIcon(*icon)
+        super().addMenu(menu)
+        return menu
 
     def addSection(self, *args, **kwargs):
         return super().addSection(*self._plain(args), **kwargs)
@@ -294,7 +325,13 @@ class DropdownLists(QObject):
     """Every dropdown in the app (installed on the QApplication): its list styled like the menus. Qt draws a
     dropdown's list as macOS's own (over the box, narrower, square), whatever the stylesheet says, unless the box
     has a styled item delegate; and the list's window needs to see through for its rounded corners. Both have
-    to happen before the list is first shown, which Polish is."""
+    to happen before the list is first shown, which Polish is. (The ring round what Tab reached is told of it from here
+    too: a second watcher of every event would cost as much again.)"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from .focus_ring import FocusRing
+        self.ring = FocusRing(self)
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Polish and isinstance(obj, QComboBox) and not obj.property("dropdown"):
@@ -307,6 +344,8 @@ class DropdownLists(QObject):
             container.installEventFilter(self)
         elif event.type() == QEvent.Type.Show and isinstance(box := obj.property("dropdown_of"), QComboBox):
             self.place(box, obj)
+        elif event.type() == QEvent.Type.FocusIn:
+            self.ring.focused(obj, event.reason())
         return False
 
     @staticmethod
@@ -333,7 +372,7 @@ def on_control(theme) -> QColor:
 
 
 class ThemedBackground(QWidget):
-    """The window's root widget: paints the Space gradient (and grain) behind everything."""
+    """The window's root widget: paints the Space gradient (and its texture) behind everything."""
 
     def __init__(self, browser):
         super().__init__()
@@ -342,15 +381,15 @@ class ThemedBackground(QWidget):
     def paintEvent(self, event):
         theme = self.browser.theme
         p = QPainter(self)
+        linux_frame.clip(p, self)
         theme.paint(p, self.rect(), self.width(), self.height())
         if self.window() is self.browser and (top_bar := self.browser.feature("top_bar")) is not None:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             top_bar.paint_panel(p, theme)  # (the page's part of the top bar)
-        if theme.grain:
-            p.drawTiledPixmap(self.rect(), noise_pixmap())
         if self.window() is self.browser and (out := getattr(self.browser, "floating_sidebar", None)) is not None:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             out.paint_behind_bar(p)  # (the hidden sidebar's card, out over the page)
+        linux_frame.outline(p, self)
 
 
 class FittedLabel(QLabel):
@@ -374,11 +413,25 @@ class FittedLabel(QLabel):
             self.updateGeometry()  # (the height that fits changes with the width)
 
 
-def plain_tip(text: str) -> str:
+TIP_WIDE = 72  # (letters in a tooltip's line)
+
+
+def plain_tip(text: str, tip=True) -> str:
     """Text from a page (a title, a site's name) for a tooltip or a message box, shown as it is. Qt takes
     anything that starts like HTML as HTML, so "<b>accounts.google.com</b><!--" would draw a fake site name and
     hide the rest; escaped and wrapped like this, it's only ever text."""
-    return '<p style="white-space:pre-wrap">' + html.escape(str(text)) + "</p>"
+    if not tip:
+        return '<p style="white-space:pre-wrap">' + html.escape(str(text)) + "</p>"
+    # (broken into lines here: left to Qt, a tooltip this short was made narrow and tall)
+    lines = [part for line_ in str(text).split("\n") for part in textwrap.wrap(line_, TIP_WIDE, replace_whitespace=False) or [""]]
+    return '<p style="white-space:pre">' + html.escape("\n".join(lines)) + "</p>"
+
+
+def set_plain_tip(widget, text: str):
+    """plain_tip() as `widget`'s tooltip. A screen reader's given the words alone: with no description of its own, it
+    was read the tooltip as it's written, "<p style=…" and all."""
+    widget.setToolTip(plain_tip(text))
+    widget.setAccessibleDescription(str(text))
 
 
 def quiet_scrollbars(area):
@@ -707,26 +760,28 @@ def _ui_image(name: str, w: int, h: int, draw) -> str:
     return (folder / f"{name}.png").as_posix()
 
 
-def chevron_image(color: QColor) -> str:
-    """A combo box's ▾, as macOS draws it: a thin chevron."""
+def chevron_image(color: QColor, up=False) -> str:
+    """A combo box's ▾, as macOS draws it: a thin chevron. `up`: ▴, for a number's box."""
     def draw(p, scale):
         from PyQt6.QtGui import QPen
         p.setPen(QPen(color, 1.5 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.drawPolyline([QPointF(1.5 * scale, 2 * scale), QPointF(5 * scale, 5.5 * scale), QPointF(8.5 * scale, 2 * scale)])
-    return _ui_image(f"chevron-v1-{color.name(QColor.NameFormat.HexArgb)[1:]}", 10, 7, draw)
+        ends, tip = (5.5, 2) if up else (2, 5.5)
+        p.drawPolyline([QPointF(1.5 * scale, ends * scale), QPointF(5 * scale, tip * scale), QPointF(8.5 * scale, ends * scale)])
+    return _ui_image(f"chevron-{'up-' if up else ''}v1-{color.name(QColor.NameFormat.HexArgb)[1:]}", 10, 7, draw)
 
 
 def knob_image() -> str:
-    """A slider's knob: white, with a soft edge drawn in one piece (a 1px border showed seams)."""
+    """A slider's knob: white, with a soft edge drawn in one piece (a 1px border showed seams), dark
+    enough to see on a light Space's white."""
     def draw(p, scale):
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 34))
+        p.setBrush(QColor(0, 0, 0, 52))
         p.drawEllipse(QRectF(0.5 * scale, 1 * scale, 17 * scale, 17 * scale))
-        p.setBrush(QColor(0, 0, 0, 46))
+        p.setBrush(QColor(0, 0, 0, 120))
         p.drawEllipse(QRectF(0.5 * scale, 0.5 * scale, 17 * scale, 17 * scale))
         p.setBrush(QColor("white"))
         p.drawEllipse(QRectF(1 * scale, 1 * scale, 16 * scale, 16 * scale))
-    return _ui_image("slider-knob-v2", 18, 19, draw)  # (a new name when the drawing changes: they're cached)
+    return _ui_image("slider-knob-v4", 18, 19, draw)  # (a new name when the drawing changes: they're cached)
 
 
 def hover_color(t: Theme) -> QColor:
@@ -737,6 +792,12 @@ def hover_color(t: Theme) -> QColor:
     return color
 
 
+def opaque(color) -> QColor:
+    solid = QColor(color)
+    solid.setAlpha(255)
+    return solid
+
+
 def stylesheet(t: Theme) -> str:
     # A gray Space would make "on" look like "off": those switches (and sliders) use the system blue
     control = control_color(t)
@@ -745,6 +806,8 @@ def stylesheet(t: Theme) -> str:
     text = rgba(t.text)
     dim = rgba(t.text, 0.55)
     faint = rgba(t.text, 0.10)
+    # (the one you're on has an edge too, for who's asked for more contrast: only a shade lighter, it's hard to tell)
+    chosen = f"border: 1.5px solid {rgba(t.text, 0.7)};" if more_contrast() else ""
     white = QColor("white")
     hover = rgba(hover_color(t))
     selected = rgba(white, 0.14) if t.dark else rgba(white, 0.82)
@@ -753,14 +816,17 @@ def stylesheet(t: Theme) -> str:
     panel = rgba(t.panel)
     panel_text = rgba(t.panel_text)
     panel_dim = rgba(t.panel_text, 0.5)
-    panel_line = rgba(t.panel_text, 0.10)
+    panel_line = rgba(t.panel_text, line(0.10))
+    menu_edge = rgba(t.panel_text, line(0.22)) if sys.platform == "linux" else panel_line  # (no shadow around it there)
     # Everything that floats over a page (the command bar, find, toasts, previews, questions) is made of the same
     # thing: a breath of the Space's color at the top, and an edge that leans toward it
     floating = (f"background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
                 f"stop:0 {rgba(mix(t.panel, t.accent, 0.10 if t.dark else 0.06))}, stop:1 {panel}); "
-                f"border: 1px solid {rgba(mix(t.panel_text, t.accent, 0.5), 0.20)};")
+                f"border: 1px solid {rgba(mix(t.panel_text, t.accent, 0.5), line(0.20))};")
     return f"""
     QCheckBox {{ spacing: 8px; }}
+    /* (the system's own mark of the keyboard's place, a patch behind the words: focus_ring.py draws a ring instead) */
+    QPushButton, QToolButton, QCheckBox, QComboBox, QSlider {{ outline: 0; }}
     QCheckBox::indicator {{ width: 30px; height: 18px; image: url({switch_off}); }}
     QCheckBox::indicator:checked {{ image: url({switch_on}); }}
     QSlider::groove:horizontal {{ height: 4px; background: {rgba(t.panel_text, 0.15)}; border-radius: 2px; }}
@@ -796,7 +862,7 @@ def stylesheet(t: Theme) -> str:
     QPushButton#UrlPill:hover, QPushButton#UrlPill[plain="true"]:hover {{ background: {hover}; }}
 
     QFrame#TabRow {{ background: transparent; border-radius: 9px; }}
-    QFrame#TabRow[selected="true"] {{ background: {selected}; }}
+    QFrame#TabRow[selected="true"] {{ background: {selected}; {chosen} }}
     /* Arc's sidebar is SF Pro Medium, not the Regular weight Qt starts with */
     QFrame#TabRow QLabel {{ font-size: 13px; font-weight: 500; }}
     QFrame#TabRow QLabel[unloaded="true"] {{ color: {rgba(t.text, 0.72)}; }}
@@ -804,7 +870,7 @@ def stylesheet(t: Theme) -> str:
 
     QToolButton#JumpPill {{
         background: {rgba(t.text, 0.10) if t.dark else rgba(white, 0.85)};
-        border: 1px solid {rgba(t.text, 0.14)}; border-radius: 13px; padding: 0;
+        border: 1px solid {rgba(t.text, line(0.14))}; border-radius: 13px; padding: 0;
     }}
     QToolButton#JumpPill:hover {{ background: {rgba(t.text, 0.16) if t.dark else rgba(white, 1.0)}; }}
 
@@ -816,7 +882,7 @@ def stylesheet(t: Theme) -> str:
         background: transparent; border: none; border-radius: 6px; padding: 3px; font-size: 14px;
     }}
     QToolButton#SpaceDot:hover {{ background: {hover}; }}
-    QToolButton#SpaceDot[selected="true"] {{ background: {selected}; }}
+    QToolButton#SpaceDot[selected="true"] {{ background: {selected}; {chosen} }}
     QToolButton#SpaceDot[drop="true"] {{ background: {selected}; border: 1.5px solid {rgba(t.accent_text)}; }}
 
     QToolButton#IconChoice {{
@@ -827,7 +893,7 @@ def stylesheet(t: Theme) -> str:
 
     QFrame#DropLine {{ background: {text}; border-radius: 1px; }}
     QFrame#DropBox {{ background: transparent; border: 2px solid {text}; border-radius: 9px; }}
-    QFrame#Divider {{ background: {faint}; }}
+    QFrame#Divider {{ background: {rgba(t.text, line(0.10))}; }}
     QPushButton#ClearButton {{
         background: transparent; border: none; color: {dim}; font-size: 11px;
         padding: 2px 6px; border-radius: 5px;
@@ -889,6 +955,11 @@ def stylesheet(t: Theme) -> str:
     #PermissionPrompt {{ {floating} border-radius: 16px; }}
     #PermissionPrompt QLabel {{ color: {panel_text}; font-size: 13px; }}
     #PermissionPrompt QLabel#PromptDetail {{ color: {panel_dim}; font-size: 11px; }}
+    #PermissionPrompt QLineEdit {{
+        background: {rgba(t.panel_text, 0.07)}; color: {panel_text}; border: 1px solid {panel_line}; border-radius: 9px;
+        padding: 6px 9px; font-size: 13px; selection-background-color: {rgba(t.accent, 0.45)};
+    }}
+    #PermissionPrompt QLineEdit:focus {{ border: 1px solid {rgba(t.accent)}; }}
     #PermissionPrompt QPushButton {{
         padding: 5px 12px; border-radius: 9px; border: 1px solid {panel_line}; background: transparent;
         color: {panel_text};
@@ -952,7 +1023,7 @@ def stylesheet(t: Theme) -> str:
     #WebPanel {{ background: transparent; }}
     QToolButton#WebPanelSite {{ background: transparent; border: none; border-radius: 6px; padding: 3px; }}
     QToolButton#WebPanelSite:hover {{ background: {hover}; }}
-    QToolButton#WebPanelSite[selected="true"] {{ background: {selected}; }}  /* (as the Space buttons) */
+    QToolButton#WebPanelSite[selected="true"] {{ background: {selected}; {chosen} }}  /* (as the Space buttons) */
     #PageChat QLabel#PageChatTitle {{ color: {text}; font-size: 13px; font-weight: 600; }}
     #PageChat QLabel#PageChatSite {{ color: {dim}; font-size: 11px; }}
     #PageChat QTextBrowser#Answer {{
@@ -967,7 +1038,7 @@ def stylesheet(t: Theme) -> str:
     }}
     QPushButton#PageChatStarter:hover {{ background: {hover}; }}
     QPushButton#PageChatAdd {{
-        background: transparent; color: {dim}; border: 1px solid {rgba(t.text, 0.14)}; border-radius: 13px;
+        background: transparent; color: {dim}; border: 1px solid {rgba(t.text, line(0.14))}; border-radius: 13px;
         padding: 4px 10px; font-size: 12px; font-weight: 500;
     }}
     QPushButton#PageChatAdd:hover {{ background: {hover}; color: {text}; }}
@@ -991,6 +1062,8 @@ def stylesheet(t: Theme) -> str:
     #TabPreviewHost {{ color: {rgba(t.panel_text, 0.6)}; font-size: 11px; }}
     QToolButton#TabPreviewPlay {{ background: {rgba(t.panel_text, 0.08)}; border: none; border-radius: 15px; }}
     QToolButton#TabPreviewPlay:hover {{ background: {rgba(t.panel_text, 0.16)}; }}
+    QToolButton#TabPreviewAction {{ background: {rgba(t.panel_text, 0.07)}; border: none; border-radius: 8px; }}
+    QToolButton#TabPreviewAction:hover {{ background: {rgba(t.panel_text, 0.15)}; }}
     #TabPreviewLive {{ color: {panel_text}; font-size: 12px; background: {rgba(t.panel_text, 0.05)}; border-radius: 7px; }}
     #PreviewHost {{ color: {rgba(t.accent_text)}; font-size: 11px; font-weight: 600; }}
     #PreviewTitle {{ color: {panel_text}; font-size: 14px; font-weight: 600; }}
@@ -1054,6 +1127,12 @@ def stylesheet(t: Theme) -> str:
         background: {rgba(t.accent)}; color: {rgba(t.on_accent)}; border: none; border-radius: 8px;
         padding: 6px 22px; font-size: 13px; font-weight: 600; margin-top: 6px;
     }}
+    QPushButton#CardChoice {{
+        background: transparent; color: {panel_text}; border: 1px solid {panel_line}; border-radius: 8px;
+        padding: 5px 16px; font-size: 13px; margin-top: 6px;
+    }}
+    QPushButton#CardChoice:hover {{ background: {rgba(t.panel_text, 0.08)}; }}
+    #CrashedCode {{ color: {panel_dim}; font-size: 11px; }}
     #Reader {{ background: {panel}; }}
     #ReaderBar {{ background: {panel}; border-bottom: 1px solid {panel_line}; }}
     #ReaderLabel {{ color: {panel_text}; font-size: 12px; font-weight: 600; }}
@@ -1098,8 +1177,9 @@ def stylesheet(t: Theme) -> str:
     *[panel="true"] QLabel#PanelTitle {{ font-size: 15px; font-weight: 600; }}
     *[panel="true"] QLabel#InfoTitle {{ font-size: 14px; font-weight: 600; }}
     QLabel#Hint, QLabel#DownloadStatus {{ color: {panel_dim}; font-size: 12px; }}
+    QLabel#DownloadStatus[failed="true"] {{ color: {"#ff6961" if t.dark else "#c4302b"}; }}
     QLabel#DownloadTitle {{ font-weight: 500; }}
-    *[panel="true"] QLineEdit, *[panel="true"] QComboBox, *[panel="true"] QSpinBox {{
+    *[panel="true"] QLineEdit, *[panel="true"] QComboBox, *[panel="true"] QSpinBox, *[panel="true"] QDoubleSpinBox {{
         background: {rgba(t.panel_text, 0.06)}; color: {panel_text}; border: 1px solid {panel_line};
         border-radius: 7px; padding: 6px 9px; font-size: 13px; selection-background-color: {rgba(t.accent, 0.45)}; selection-color: {panel_text};
     }}
@@ -1119,6 +1199,36 @@ def stylesheet(t: Theme) -> str:
         image: url({chevron_image(QColor(t.panel_text.red(), t.panel_text.green(), t.panel_text.blue(), 150))});
         width: 10px; height: 7px; margin-right: 8px;
     }}
+    /* A time (Space Rules): the same box, and not the system's black one */
+    *[panel="true"] QTimeEdit {{
+        background: {rgba(t.panel_text, 0.06)}; color: {panel_text}; border: 1px solid {panel_line};
+        border-radius: 7px; padding: 6px 2px 6px 9px; font-size: 13px;
+        selection-background-color: {rgba(t.accent, 0.45)}; selection-color: {panel_text};
+    }}
+    *[panel="true"] QTimeEdit:focus {{ border: 1px solid {rgba(t.accent)}; }}
+    *[panel="true"] QTimeEdit:disabled {{ color: {panel_dim}; }}
+    *[panel="true"] QToolButton#DayButton {{
+        background: {rgba(t.panel_text, 0.08)}; color: {panel_text}; border: none; border-radius: 15px;
+        font-size: 12px; font-weight: 600;
+    }}
+    *[panel="true"] QToolButton#DayButton:hover {{ background: {rgba(t.panel_text, 0.15)}; }}
+    *[panel="true"] QToolButton#DayButton:checked {{ background: {rgba(t.accent)}; color: {rgba(t.on_accent)}; }}
+    *[panel="true"] QToolButton#DayButton:disabled {{ background: {rgba(t.panel_text, 0.05)}; color: {panel_dim}; }}
+    *[panel="true"] QToolButton#DayButton:checked:disabled {{ background: {rgba(t.accent, 0.3)}; }}
+    /* A number's box: its two arrows, big enough to see and press */
+    *[panel="true"] QSpinBox {{ padding-right: 28px; }}  /* (a pH has none) */
+    *[panel="true"] QAbstractSpinBox::up-button, *[panel="true"] QAbstractSpinBox::down-button {{
+        subcontrol-origin: border; width: 26px; height: 14px; border: none; background: transparent; border-radius: 5px;
+    }}
+    *[panel="true"] QAbstractSpinBox::up-button {{ subcontrol-position: top right; margin: 1px 1px 0 0; }}
+    *[panel="true"] QAbstractSpinBox::down-button {{ subcontrol-position: bottom right; margin: 0 1px 1px 0; }}
+    *[panel="true"] QAbstractSpinBox::up-button:hover, *[panel="true"] QAbstractSpinBox::down-button:hover {{ background: {rgba(t.panel_text, 0.12)}; }}
+    *[panel="true"] QAbstractSpinBox::up-arrow {{
+        image: url({chevron_image(QColor(t.panel_text.red(), t.panel_text.green(), t.panel_text.blue(), 170), up=True)}); width: 10px; height: 7px;
+    }}
+    *[panel="true"] QAbstractSpinBox::down-arrow {{
+        image: url({chevron_image(QColor(t.panel_text.red(), t.panel_text.green(), t.panel_text.blue(), 170))}); width: 10px; height: 7px;
+    }}
     *[panel="true"] QPushButton {{
         background: {rgba(t.panel_text, 0.15 if t.dark else 0.08)}; color: {panel_text}; border: none; border-radius: 7px;
         padding: 7px 14px; font-size: 13px;
@@ -1131,11 +1241,20 @@ def stylesheet(t: Theme) -> str:
         background: {rgba(t.accent)}; color: {rgba(t.on_accent)}; font-weight: 600; padding: 8px 20px;
     }}
     *[panel="true"] QPushButton#Primary:hover {{ background: {rgba(t.accent, 0.85)}; }}
-    *[panel="true"] QPushButton#Primary:disabled {{ background: {rgba(t.accent, 0.35)}; color: {rgba(t.on_accent, 0.6)}; }}
+    *[panel="true"] QPushButton#Primary:disabled {{ background: {rgba(t.accent, 0.35)};
+        color: {rgba(t.on_accent, 0.6) if t.dark else rgba(t.panel_text, 0.55)}; }}
     *[panel="true"] QPushButton#Segment:checked {{
         background: {rgba(t.accent)}; color: {rgba(t.on_accent)};
     }}
+    /* (places to go, one of them lit: not in the accent, which is for what to press next) */
+    *[panel="true"] QFrame#Segments {{ background: {rgba(t.panel_text, 0.06)}; border-radius: 9px; }}
+    *[panel="true"] QFrame#Segments QPushButton {{ background: transparent; color: {panel_dim}; }}
+    *[panel="true"] QFrame#Segments QPushButton:hover {{ color: {panel_text}; }}
+    *[panel="true"] QFrame#Segments QPushButton:checked {{ background: {rgba(t.panel_text, 0.16 if t.dark else 0.1)}; color: {panel_text}; }}
     *[panel="true"] QPushButton#Link {{ background: transparent; color: {panel_dim}; padding: 2px 6px; }}
+    *[panel="true"] QPushButton#Choice {{ background: {rgba(t.panel_text, 0.05)}; border: 1px solid {panel_line}; border-radius: 12px; }}
+    *[panel="true"] QPushButton#Choice:hover {{ background: {rgba(t.panel_text, 0.1)}; }}
+    *[panel="true"] QPushButton#Choice:checked {{ background: {rgba(t.accent, 0.18)}; border: 2px solid {rgba(t.accent)}; }}
     *[panel="true"] QPushButton#FolderButton {{ text-align: left; }}
     *[panel="true"] QFrame#OptionsCard {{ background: {rgba(t.panel_text, 0.04)}; border: 1px solid {panel_line}; border-radius: 12px; }}
     *[panel="true"] QFrame#DownloadRow {{ background: {rgba(t.panel_text, 0.04)}; border-radius: 10px; }}
@@ -1194,6 +1313,13 @@ def stylesheet(t: Theme) -> str:
     QToolButton#EaselTool:checked {{ background: #1f2937; }}  /* (white icon: reads whatever the Space color) */
     QToolButton#EaselSwatch {{ border-radius: 9px; border: 2px solid white; }}
     QToolButton#EaselSwatch:checked {{ border: 2px solid {rgba(t.accent)}; }}
+    QTextEdit#DraftEditor {{
+        background: {rgba(t.panel_text, 0.05)}; color: {panel_text}; border: 1px solid {panel_line}; border-radius: 10px;
+        selection-background-color: {rgba(t.accent, 0.4)}; selection-color: {panel_text};
+    }}
+    *[panel="true"] QPushButton#DraftSource, *[panel="true"] QPushButton#DraftQuote {{ text-align: left; padding: 6px 10px; }}
+    *[panel="true"] QPushButton#DraftQuote {{ background: transparent; color: {panel_dim}; padding: 3px 10px 3px 20px; }}
+    *[panel="true"] QPushButton#DraftQuote:hover {{ background: {rgba(t.panel_text, 0.08)}; color: {panel_text}; }}
     QTextEdit#NoteEditor {{
         background: {content_bg}; color: {rgba(QColor("#f2f2f4") if t.dark else QColor("#1d1d22"))}; border: none;
         font-size: 15px; selection-background-color: {rgba(t.accent, 0.35)}; selection-color: {panel_text};
@@ -1203,8 +1329,11 @@ def stylesheet(t: Theme) -> str:
         background: transparent; border: 1px solid transparent; border-radius: 12px;  /* (Sidebar.paintEvent's) */
     }}
 
+    QToolTip {{
+        background: {rgba(opaque(t.menu))}; color: {panel_text}; border: 1px solid {menu_edge}; padding: 1px 3px; font-size: 12px;  /* (Qt counts it more than once) */
+    }}
     QMenu {{
-        background: {rgba(t.menu)}; border: 1px solid {panel_line}; border-radius: 12px; padding: 6px;
+        background: {rgba(t.menu)}; border: 1px solid {menu_edge}; border-radius: 12px; padding: 6px;
     }}
     QMenu::item {{ color: {panel_text}; padding: 6px 22px 6px 8px; border-radius: 7px; font-size: 13px; }}
     QMenu::item:selected {{ background: {rgba(t.accent)}; color: {rgba(t.on_accent)}; }}

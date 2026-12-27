@@ -12,8 +12,9 @@ import time
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject
 from PyQt6.QtGui import QKeySequence
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QApplication
+
+from . import webengine
 
 # The window's, whatever the page wants (by the menu item, so it holds when you change the item's shortcut)
 BROWSER_KEEPS = {"New Tab", "New Little Window", "New Private Window", "Open Location…", "Reopen Closed Tab",
@@ -30,7 +31,7 @@ MAX_PASSED = 16
 def page_view(widget):
     """The web view `widget` draws the page of (its focus proxy), or None."""
     parent = widget.parent() if widget is not None else None
-    return parent if isinstance(parent, QWebEngineView) and parent.focusProxy() is widget else None
+    return parent if webengine.is_page(parent) and parent.focusProxy() is widget else None
 
 
 class PageKeys(QObject):

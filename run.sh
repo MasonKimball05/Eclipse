@@ -10,7 +10,7 @@
 #   ./run.sh --release     the release app in dist/: everything inside it, signed with the Developer ID;
 #                          add --notarize PROFILE to send it to Apple, --install to put it in /Applications.
 #                          Built with python.org's Python once tools/release_python.py has set it up (so it
-#                          runs on macOS 13 and up), else with this venv's.
+#                          runs on macOS 14.4 and up), else with this venv's.
 #                          --rehearse: put it together and check it opens, without signing or publishing it
 #                          --publish: only once GitHub's checks (macOS and Windows) have passed on the commit,
 #                          waiting for them if they're still running; --ignore-ci publishes anyway
@@ -19,6 +19,8 @@
 #   ./run.sh --core        run without the features (browser/features.py): the plain browser
 #   ./run.sh --ios         build Eclipse for iPhone (native/EclipseApp) and open it in the Simulator, reading
 #                          this Mac's Eclipse Sync folder (or ECLIPSE_SYNC_DIR; ECLIPSE_SIMULATOR picks the device)
+#   ./run.sh --send-to <computer>   your Spaces, tabs, settings and the rest to Eclipse on another computer you can
+#                          ssh to (tools/send_to.py)
 #   ./run.sh <url>     open a link (in the already-running browser, if there is one)
 
 set -e
@@ -37,6 +39,7 @@ PYTHON="${PYTHON:-python3}"
 BUILD_APP=0
 RELEASE=0
 IOS=0
+SEND=0
 TESTS=""
 PASS=()
 
@@ -60,6 +63,9 @@ for arg in "$@"; do
       ;;
     --live-tests)
       TESTS="live"
+      ;;
+    --send-to)
+      SEND=1
       ;;
     --core)
       export ECLIPSE_CORE_ONLY=1
@@ -105,6 +111,9 @@ if [[ "$(cat "$VENV/.requirements-hash" 2>/dev/null)" != "$REQ_HASH" ]]; then
 fi
 
 cd "$SCRIPT_DIR"
+if (( SEND )); then
+  exec "$VENV/bin/python" tools/send_to.py "${PASS[@]}"
+fi
 # The native pages (Swift), when a source changed: quiet otherwise, and Qt's pages if they can't be built
 "$VENV/bin/python" tools/build_native.py >&2 || true
 if [[ -n "$TESTS" ]]; then

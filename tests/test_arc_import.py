@@ -294,3 +294,24 @@ def test_importing_arc_again_never_makes_two_folders_with_one_id(fake_arc, store
     arc_import.apply(store, arc_import.read_arc())
     ids = [f.id for s in store.spaces for f in walk_folders(s.pinned + s.today)]
     assert len(ids) == len(set(ids)) and projects.id == kept and store.find_node(kept) is projects
+
+
+def test_split_views_and_every_profiles_favorites_come_too(fake_arc):
+    path = arc_import.ARC_DIR / "StorableSidebar.json"
+    sidebar = json.loads(path.read_text())
+    container = sidebar["sidebar"]["containers"][1]
+    items = container["items"]
+
+    def tab(i, url):
+        return [i, {"id": i, "title": None, "childrenIds": [], "data": {"tab": {"savedURL": url, "savedTitle": i}}}]
+    items += [*tab("s-a", "https://left.example/"), *tab("s-b", "https://right.example/"),
+              "split", {"id": "split", "title": None, "childrenIds": ["s-a", "s-b"], "data": {"splitView": {}}},
+              *tab("f2", "https://work.example/"), *tab("f3", "https://mail.example.com/"),
+              "fav2", {"id": "fav2", "title": None, "childrenIds": ["f2", "f3"], "data": {"itemContainer": {}}}]
+    items[items.index("p1") + 1]["childrenIds"].append("split")
+    container["topAppsContainerIDs"] += [{"custom": {"_0": {}}}, "fav2"]
+    path.write_text(json.dumps(sidebar))
+    result = arc_import.ArcImport()
+    arc_import._read_sidebar(result)
+    assert [t.url for t in walk_tabs(result.spaces[0].pinned)][-2:] == ["https://left.example/", "https://right.example/"]
+    assert [t.url for t in result.favorites] == ["https://mail.example.com/", "https://work.example/"]

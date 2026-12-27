@@ -8,6 +8,7 @@
 # sent anywhere. The engine's only made the first time it's used.
 
 import json
+import re
 
 from PyQt6 import sip
 from PyQt6.QtCore import QLocale, QObject, QTimer
@@ -21,6 +22,7 @@ ENGINE = None  # (the system's own; the tests' is Qt's silent "mock")
 RATE_SETTING, VOICE_SETTING = "listen_rate", "listen_voices"
 RATES = [("Slower", -0.3), ("Normal", 0.0), ("Faster", 0.25), ("Fastest", 0.5)]
 WORDS_A_MINUTE = 175
+HAN = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
 SETTLE_MS = 150  # (what the engine gets to stop in, before it's asked for the next)
 KEYS = "Ctrl+Alt+Shift+L"
 
@@ -91,8 +93,13 @@ def next_block(sentences: list[dict], at: int) -> int | None:
     return next((i for i in range(at + 1, len(sentences)) if sentences[i]["block"] != sentences[at]["block"]), None)
 
 
+def word_count(text: str) -> float:
+    """Its words; Chinese and Japanese, with no spaces between them, by the character (two to a word, as in Reader)."""
+    return len(HAN.sub(" ", text).split()) + len(HAN.findall(text)) / 2
+
+
 def minutes_left(sentences: list[dict], at: int) -> str:
-    words = sum(len(s["text"].split()) for s in sentences[at:])
+    words = sum(word_count(s["text"]) for s in sentences[at:])
     minutes = round(words / WORDS_A_MINUTE)
     return f"{minutes} min left" if minutes else "Under a minute left"
 

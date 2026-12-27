@@ -46,7 +46,7 @@ class SpotlightFeature(Feature):
         for space in store.spaces:
             found.append((f"space:{space.id}", space.name, "Space in Eclipse", ["Eclipse", "Space"]))
         tabs = [(t, "Favorite in Eclipse") for t in store.favorites] + \
-            [(t, f"Pinned in {space.name}") for space in store.spaces for t in walk_tabs(space.pinned)]
+            [(t, f"Pinned in {space.name}") for space in store.everywhere for t in walk_tabs(space.pinned)]
         for tab, where in tabs:
             host = QUrl(tab.url).host().removeprefix("www.")
             if not host:

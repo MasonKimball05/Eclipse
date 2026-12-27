@@ -16,17 +16,16 @@ import secrets
 import time
 
 from PyQt6.QtCore import QObject, QTimer
-from PyQt6.QtWebEngineCore import QWebEngineScript
 from PyQt6.QtWidgets import QPushButton
 
-from . import prompts, storage
+from . import prompts, storage, webengine
 from .features import Feature
 from .passkeys import PickCard, _escape, _gone
 from .webview import ADDRESS_CALL
 
 SCRIPT_NAME = "eclipse-addresses"
 SETTING = "fill_addresses"
-WORLD = 1  # (QWebEngineScript.ScriptWorldId.ApplicationWorld)
+WORLD = 1  # (webengine.OURS)
 FIELDS = [  # (what's kept, its label in Settings)
     ("label", "Label"), ("name", "Full name"), ("org", "Company"), ("email", "Email"), ("tel", "Phone"),
     ("street", "Street address"), ("city", "City"), ("region", "State or region"), ("postal", "ZIP or postcode"),
@@ -70,16 +69,21 @@ SOURCE = r"""
     ['org', /company|organi[sz]ation/i], ['line2', /address.?(line)?.?2|apartment|suite|addr2|unit/i],
     ['line1', /address.?(line)?.?1|street|addr1|^address$/i], ['city', /city|town|locality/i],
     ['region', /state|province|region|county/i], ['postal', /zip|postal|postcode/i], ['country', /country/i]];
+  const CARDS = /card.?(number|num|no)\b|cc.?(number|num)|cardnumber|ccnumber|^(cc|card)$|cvc|cvv|csc|security.?code|card.?code|exp(iry|iration)?.?(date|month|year)|expir|mm\s*\/?\s*yy|valid.?thru|name.?on.?card|card.?holder|card.?name|cc.?(exp|name)/i;
   const kindOf = el => {
     if (el.disabled || el.readOnly || !shown(el)) return null;
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (['password', 'hidden', 'search', 'checkbox', 'radio', 'submit', 'button', 'file'].includes(type)) return null;
     const auto = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).filter(Boolean);
     for (const word of auto) if (BY_AUTOCOMPLETE[word]) return BY_AUTOCOMPLETE[word];
+    // (a card's fields, a texted code's: often type=tel, for its number pad, and your phone number went in all of them)
+    if (auto.some(word => /^(cc-|one-time-code$|tel-country-code$|tel-extension$)/.test(word))) return null;
+    const names = [el.name, el.id, el.getAttribute('aria-label'), el.placeholder].filter(Boolean);
+    if (names.some(name => CARDS.test(name))) return null;
     if (type === 'email') return 'email';
     if (type === 'tel') return 'tel';
-    const called = [el.name, el.id, el.getAttribute('aria-label'), el.placeholder].filter(Boolean).join(' ');
-    for (const [kind, pattern] of BY_NAME) if (pattern.test(called)) return kind;
+    // (each on its own: "name" twice over, its name and its id, wasn't a "^name$")
+    for (const [kind, pattern] of BY_NAME) if (names.some(name => pattern.test(name)) || pattern.test(names.join(' '))) return kind;
     return null;
   };
   const fieldsOf = scope => [...scope.querySelectorAll('input, select, textarea')]
@@ -107,25 +111,38 @@ SOURCE = r"""
   };
   document.addEventListener('focusin', pressed, true);
   document.addEventListener('pointerdown', pressed, true);  // (focus doesn't come while the window's in the back)
-  const set = (el, value) => {
+  // `others`: what else it goes by ("TX", "Texas"), for a menu, or a field too short for it
+  const set = (el, value, others) => {
+    const names = [value, ...others];
     if (el.tagName === 'SELECT') {
-      const wanted = String(value).toLowerCase();
-      const option = [...el.options].find(o => o.value.toLowerCase() === wanted || o.text.trim().toLowerCase() === wanted);
-      if (!option) return;
-      el.value = option.value;
+      const plain = t => t.trim().toLowerCase().replace(/^the /, ''), wanted = names.map(plain);
+      const options = [...el.options].filter(o => !o.disabled);
+      let option = options.find(o => wanted.includes(plain(o.value)) || wanted.includes(plain(o.text)));
+      if (!option) {  // ("TX - Texas", "Texas (TX)", "US-TX": if just one of them could be it)
+        const parts = o => [...o.text.split(/\s[-–|:]\s|[()]/), (o.value.match(/^[A-Z]{2}[-_]([A-Z]{2,3})$/) || [])[1] || ''];
+        const could = options.filter(o => parts(o).some(p => p.trim() && wanted.includes(plain(p))));
+        if (could.length === 1) option = could[0];
+      }
+      if (!option) return false;
+      el.selectedIndex = option.index;
     } else {
+      if (el.maxLength > 0 && value.length > el.maxLength) value = names.find(n => n.length <= el.maxLength) || value;
       const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
     }
     el.dispatchEvent(new Event('input', {bubbles: true}));
     el.dispatchEvent(new Event('change', {bubbles: true}));
+    return true;
   };
+  // Nothing chosen yet: also a menu still on its first line, "Select a state" (its value's those words, often)
+  const empty = el => !el.value || (el.tagName === 'SELECT' && el.selectedIndex === 0 &&
+    (el.options[0].disabled || /^\W*(select|choose|please|pick|state|country|province|region)?\W*$|^\W*(select|choose|please|pick)\b/i.test(el.options[0].text)));
   Object.defineProperty(window, '__eclipseAddress', {value: (token, address) => {
     if (token !== TOKEN || !scope) return 0;
     let filled = 0;
     for (const [el, kind] of fieldsOf(scope)) {
       const value = address[kind];
-      if (value && !el.value) { set(el, value); filled++; }  // (never over something already typed)
+      if (value && empty(el) && set(el, value, (address.others || {})[kind] || [])) filled++;  // (never over something already typed)
     }
     return filled;
   }});
@@ -164,6 +181,63 @@ def delete(address_id: str):
     _save([a for a in all_addresses() if a["id"] != address_id])
 
 
+# States and provinces by their letters: a menu has one or the other
+REGIONS = {
+    "US": "AL Alabama,AK Alaska,AZ Arizona,AR Arkansas,CA California,CO Colorado,CT Connecticut,DE Delaware,"
+          "DC District of Columbia,FL Florida,GA Georgia,HI Hawaii,ID Idaho,IL Illinois,IN Indiana,IA Iowa,KS Kansas,"
+          "KY Kentucky,LA Louisiana,ME Maine,MD Maryland,MA Massachusetts,MI Michigan,MN Minnesota,MS Mississippi,"
+          "MO Missouri,MT Montana,NE Nebraska,NV Nevada,NH New Hampshire,NJ New Jersey,NM New Mexico,NY New York,"
+          "NC North Carolina,ND North Dakota,OH Ohio,OK Oklahoma,OR Oregon,PA Pennsylvania,RI Rhode Island,"
+          "SC South Carolina,SD South Dakota,TN Tennessee,TX Texas,UT Utah,VT Vermont,VA Virginia,WA Washington,"
+          "WV West Virginia,WI Wisconsin,WY Wyoming,PR Puerto Rico",
+    "CA": "AB Alberta,BC British Columbia,MB Manitoba,NB New Brunswick,NL Newfoundland and Labrador,NS Nova Scotia,"
+          "NT Northwest Territories,NU Nunavut,ON Ontario,PE Prince Edward Island,QC Quebec,SK Saskatchewan,YT Yukon",
+    "AU": "ACT Australian Capital Territory,NSW New South Wales,NT Northern Territory,QLD Queensland,"
+          "SA South Australia,TAS Tasmania,VIC Victoria,WA Western Australia",
+}
+COUNTRIES = {"US": ["United States", "United States of America", "USA", "U.S.", "U.S.A.", "America"],
+             "GB": ["United Kingdom", "UK", "GBR", "U.K.", "Great Britain",
+                    "United Kingdom of Great Britain and Northern Ireland"],
+             "CA": ["Canada", "CAN"], "AU": ["Australia", "AUS"]}
+
+
+def country_code(text: str) -> str:
+    """"US" for "USA", "united states" or "us"; "" for no country."""
+    from PyQt6.QtCore import QLocale
+    text = text.strip().casefold()
+    if not text:
+        return ""
+    for code, names in COUNTRIES.items():
+        if text in (code.casefold(), *(n.casefold() for n in names)):
+            return code
+    for land in QLocale.Country:
+        code = QLocale.territoryToCode(land)
+        if len(code) == 2 and code.isalpha() and text in (code.casefold(), QLocale.territoryToString(land).casefold()):
+            return code
+    return ""
+
+
+def other_names(address: dict) -> dict:
+    """What else its country, state and phone number go by, for a menu or a short field."""
+    from PyQt6.QtCore import QLocale
+    found = {}
+    code = country_code(address.get("country", ""))
+    if code:
+        found["country"] = [code, *COUNTRIES.get(code, [QLocale.territoryToString(QLocale.codeToTerritory(code))])]
+    region = address.get("region", "").strip().casefold()
+    # (no country given: letters mean a state's, the United States first)
+    for land in [code] if code else REGIONS:
+        for line in REGIONS.get(land, "").split(","):
+            letters, _, name = line.partition(" ")
+            if region and region in (letters.casefold(), name.casefold()):
+                found.setdefault("region", [letters, name])
+    digits = "".join(c for c in address.get("tel", "") if c in "0123456789")
+    if digits:
+        ten = len(digits) == 11 and digits[0] == "1"  # (a US or Canadian number, its 1 left off)
+        found["tel"] = [digits, *([digits[1:]] if ten else [])]
+    return found
+
+
 def for_page(address: dict) -> dict:
     """An address as the page script fills it: the name split for first and last name fields, and the street
     for one field or two lines."""
@@ -173,7 +247,8 @@ def for_page(address: dict) -> dict:
             "family": " ".join(name[1:]), "email": address.get("email", ""), "tel": address.get("tel", ""),
             "org": address.get("org", ""), "street": ", ".join(street), "line1": street[0] if street else "",
             "line2": ", ".join(street[1:]), "city": address.get("city", ""), "region": address.get("region", ""),
-            "postal": address.get("postal", ""), "country": address.get("country", "")}
+            "postal": address.get("postal", ""), "country": address.get("country", ""),
+            "others": other_names(address)}
 
 
 def summary(address: dict) -> str:
@@ -187,13 +262,9 @@ def summary(address: dict) -> str:
 
 # --- On pages -----------------------------------------------------------------------------------------------
 
-def script(token: str) -> QWebEngineScript:
-    s = QWebEngineScript()
-    s.setName(SCRIPT_NAME)
-    s.setSourceCode(SOURCE % {"token": json.dumps(token), "mark": json.dumps(ADDRESS_CALL)})
-    s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
-    s.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
-    s.setRunsOnSubFrames(False)
+def script(token: str) -> webengine.Script:
+    s = webengine.script(SCRIPT_NAME, SOURCE % {"token": json.dumps(token), "mark": json.dumps(ADDRESS_CALL)},
+                         when=webengine.WHEN_READY)
     return s
 
 

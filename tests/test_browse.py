@@ -59,3 +59,9 @@ def test_a_cancelled_or_failed_search_starts_nothing_after(qapp):
     fresh.failed.connect(told.append)
     fresh._search_loaded(None, False)
     assert told == ["Couldn't reach the search: check your connection."] and fresh._stopped
+
+
+def test_a_numbered_list_goes_on_from_its_own_number():
+    out = markdown_to_html("1. one\n\n2. two\n- aside\n3. three\n4. four", SOURCES)
+    assert '<ol>\n<li>one</li>\n</ol>' in out and '<ol start="2">\n<li>two</li>' in out
+    assert '<ol start="3">\n<li>three</li>\n<li>four</li>\n</ol>' in out

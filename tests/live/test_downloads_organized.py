@@ -9,7 +9,7 @@ import threading
 import pytest
 from PyQt6.QtCore import Qt, QUrl
 
-from live_helpers import open_page, wait_until
+from live_helpers import open_page, pause, wait_until
 
 FILES = {"/report.pdf": b"%PDF-1.4 the report", "/mirror/report.pdf": b"%PDF-1.4 the report",
          "/photo.png": b"\x89PNG not really"}
@@ -200,3 +200,65 @@ def test_the_organize_rules_in_settings(window, tmp_path, monkeypatch):
         assert [r["value"] for r in store.settings[RULES_SETTING]] == ["deleted-space", "pdf"]
     finally:
         settings.deleteLater()
+
+
+def _listed(window, title, **what):
+    from browser import downloads
+    item = downloads.DownloadItem(title, "ph.download-simple")
+    for name, value in what.items():
+        setattr(item, name, value)
+    window.downloads_window.add(item)
+    return item
+
+
+def test_one_just_done_isnt_under_earlier_too(window, tmp_path, monkeypatch):
+    from browser import native
+    monkeypatch.setenv("ECLIPSE_NATIVE", "1")
+    if not native.available():
+        pytest.skip("the native pages aren't built (python tools/build_native.py)")
+    window.show_downloads()
+    view = window._native_downloads
+    file = tmp_path / "just done.pdf"
+    file.write_bytes(b"x" * 2000)
+    item = _listed(window, file.name, url="https://a.example/just%20done.pdf")
+    try:
+        item.path, item.state, item.status = str(file), "done", "Done"
+        item.changed.emit()
+        pause(0.5)
+        state = view.page.state()
+        assert [i["title"] for i in state["items"]] == [file.name] and file.name not in [p["title"] for p in state["past"]]
+    finally:
+        window.download_history.forget(item.entry["id"])
+        window.downloads_window.clear_finished()
+        view.close()
+
+
+def test_a_failed_one_is_tried_again_in_its_place(window, monkeypatch):
+    from browser.downloads import DownloadRow
+    listed, again = window.downloads_window, []
+    monkeypatch.setattr(window, "download_again", lambda url, page="", video=False: again.append((url, video)))
+    listed.show_past()
+    one = _listed(window, "broken.zip", url="https://a.example/broken.zip", state="failed", status="Interrupted")
+    coming = _listed(window, "coming.zip", url="https://a.example/coming.zip")
+    video = _listed(window, "talk.mp4", url="https://a.example/talk", state="cancelled", records_each_file=True)
+    listed.show()
+    pause(0.1)
+    row = lambda item: next(r for r in listed.findChildren(DownloadRow) if r.item is item)  # noqa: E731
+    try:
+        assert row(one).status.property("failed") and not row(video).status.property("failed")
+        assert row(one).action.toolTip() == "Try Again" and row(coming).action.toolTip() == "Cancel"
+        assert listed.message.isHidden() or listed.message.text()  # (no gap for nothing)
+        row(one).action.click()
+        assert again == [("https://a.example/broken.zip", False)] and one not in listed.items
+        row(video).action.click()  # (its choices are asked about first: it's left there)
+        assert again[-1] == ("https://a.example/talk", True) and video in listed.items
+        assert listed.clear_btn.isEnabled()
+        listed.search.setText("nothing's called this")
+        assert wait_until(lambda: listed.no_match.isVisible() and listed.empty.isHidden(), 3)
+        listed.search.setText("")
+        assert wait_until(lambda: listed.no_match.isHidden(), 3)
+        coming.state = "done"
+        listed.clear_finished()
+        assert not listed.items and not listed.clear_btn.isEnabled()
+    finally:
+        listed.hide()

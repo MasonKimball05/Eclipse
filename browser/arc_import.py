@@ -17,9 +17,9 @@
 import json
 import logging
 import plistlib
-import re
 import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 from contextlib import closing
@@ -34,6 +34,7 @@ from .models import ARCHIVE_LIMIT, DEFAULT_FAVORITES, Folder, Space, Tab, new_id
 from .webview import DEFAULT_PROFILE
 from .theme import PALETTE
 
+HAS_ARC = sys.platform == "darwin"  # (where its data is known; elsewhere it could only say it isn't there)
 ARC_DIR = Path.home() / "Library" / "Application Support" / "Arc"
 ARC_PREFERENCES = Path.home() / "Library" / "Preferences" / "company.thebrowser.Browser.plist"
 APPLE_EPOCH_OFFSET = 978_307_200  # seconds between 1970-01-01 and 2001-01-01 (Arc's times count from 2001)
@@ -157,6 +158,8 @@ def _read_sidebar(result: ArcImport):
                                         live=live_from(kind["list"])))
                 else:
                     nodes.extend(walk_tabs(children))  # Today has no folders
+            elif item.get("childrenIds") and "itemContainer" not in kind:
+                nodes.extend(build(child_id, pinned))  # (a split view: its tabs, one after the other)
         return nodes
 
     names = _profile_names()
@@ -172,8 +175,9 @@ def _read_sidebar(result: ArcImport):
 
     for entry in container.get("topAppsContainerIDs", []):
         if isinstance(entry, str):
-            result.favorites = [n for n in build(entry, pinned=True) if isinstance(n, Tab)]
-            break
+            # (each profile has its own here, one list after another: only the first one's came)
+            had = {tab.url for tab in result.favorites}
+            result.favorites += [n for n in build(entry, pinned=True) if isinstance(n, Tab) and n.url not in had]
 
 
 def live_from(arc_list: dict) -> dict | None:
@@ -219,8 +223,8 @@ def _profile(space: dict, names: dict) -> str:
     folder = custom.get("directoryBasename") if isinstance(custom, dict) else None
     if not folder or folder == "Default":
         return DEFAULT_PROFILE
-    name = re.sub(r"[^a-z0-9_-]+", "-", str(names.get(folder, folder)).lower()).strip("-")
-    return name or DEFAULT_PROFILE
+    # (never Default for one that has its own: its Space would have shared Default's sign-ins)
+    return storage.profile_name(names.get(folder, folder)) or storage.profile_name(folder) or DEFAULT_PROFILE
 
 
 def _read_settings() -> dict:
@@ -472,10 +476,11 @@ class ArcImportFeature(Feature):
         self.window.toast(f"Made {len(plain)} folder{'s' if len(plain) != 1 else ''} live: they'll update from GitHub")
 
     def commands(self):
-        return [("Import from Arc", "ph.arrow-square-in", self.import_from_arc)]
+        return [("Import from Arc", "ph.arrow-square-in", self.import_from_arc)] if HAS_ARC else []
 
     def menus(self, add, menus, bar):
-        add(menus["File"], "Import from Arc…", "", self.import_from_arc)
+        if HAS_ARC:
+            add(menus["File"], "Import from Arc…", "", self.import_from_arc)
 
     def import_from_arc(self):
         window = self.window

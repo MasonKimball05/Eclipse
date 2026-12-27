@@ -8,7 +8,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer
 
 from . import native
-from .library import SHOW_AT_MOST, LibraryWindow, day_label, when
+from .library import SHOW_AT_MOST, LibraryWindow, about, day_label, when
 
 POLL_MS = 2000  # (while it's open: a page you visit meanwhile shows up)
 SYMBOLS = {"history": "clock.arrow.circlepath", "archive": "archivebox", "notes": "note.text", "answers": "safari"}
@@ -87,7 +87,7 @@ class NativeLibrary(QObject):
                 self._icons[key] = native.png(qt._icon(entry["url"]).pixmap(32, 32))
             icons[key] = self._icons[key]
             entries.append({"id": i, "title": entry["title"], "subtitle": entry.get("subtitle", ""),
-                            "url": entry["url"], "icon": key, "when": when(entry["ts"]) if entry["ts"] else "",
+                            "url": entry["url"], "tip": about(entry), "icon": key, "when": when(entry["ts"]) if entry["ts"] else "",
                             "day": entry.get("group") or (day_label(entry["ts"]) if entry["ts"] else "Earlier"),
                             "web": entry["url"].startswith("http"), "note": entry["url"].startswith("note:"),
                             "file": "path" in entry, "fixed": not qt.removable()})
@@ -107,6 +107,8 @@ class NativeLibrary(QObject):
         theme = self.browser.theme
         if url.startswith("note:"):
             return f"note:{theme.accent_text.name()}"
+        if url.startswith("constellation:"):
+            return f"constellation:{theme.accent_text.name()}"
         if url.startswith("file:"):
             return f"answer:{theme.accent_text.name()}"
         section = storage._section_key(url)

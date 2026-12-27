@@ -125,7 +125,7 @@ def test_swipes_between_spaces_with_pages_open(window, site, monkeypatch):
         window.activate_tab(tab)
         loaded(tab.view, 10)
     if os.environ.get("ECLIPSE_SETTLE_MS"):  # (how long a swipe's landing waits for another: to compare)
-        from browser import window as window_module
+        from browser import window_switching as window_module
         monkeypatch.setattr(window_module, "SWIPE_SETTLE_MS", int(os.environ["ECLIPSE_SETTLE_MS"]))
     if os.environ.get("ECLIPSE_SWIPE_BLANK"):  # (no page open in any Space: swiped through, as many are)
         for space in spaces:

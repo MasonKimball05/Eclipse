@@ -22,7 +22,8 @@ FORMAT = "eclipse-backup"
 OLD_FORMATS = ("pythonbrowser-backup",)  # (made before the rename: restored the same)
 INCLUDED = ["session.json", "notes", "easels", "browse", "userscripts", "extension_storage", "extensions",
             "NativeMessagingHosts", "passkeys", "passwords", "recovery.json", "addresses.json", "history.json",
-            "highlights.json", "cards.json", "downloads.json", "read_later.json", "read later"]  # (AutoFill: left out, a restore had none)
+            "highlights.json", "cards.json", "downloads.json", "read_later.json", "read later", "constellations",
+            "constellation_tabs.json", "moons"]  # (AutoFill: left out, a restore had none)
 PENDING = "restore-pending"
 # What runs code: in your pages (extensions, userscripts) or on your Mac (the apps extensions may talk to). A backup
 # from someone else could carry any of it, so restoring says what's there, and can leave it out.
@@ -30,12 +31,15 @@ CODE = ["extensions", "extension_storage", "userscripts", "NativeMessagingHosts"
 KEEP_CODE = "keep-current-extensions"  # (in a staged restore: leave the extensions you have now)
 # Kept when a backup hasn't any (made before they were backed up): else restoring an older backup left you with no
 # saved passwords or passkeys at all, kept only in the before-restore folder
-KEEP_IF_MISSING = ["passkeys", "passwords", "recovery.json", "addresses.json", "cards.json"]
-DONE = "restored.json"  # (in a restore under way: what's swapped in already, so a second try finishes, never undoes)
+KEEP_IF_MISSING = ["passkeys", "passwords", "recovery.json", "addresses.json", "cards.json", "moons"]
+# Of the Moons' folder, only the numbers they've remembered (moon_numbers.py): the rest is pictures of pages, made again
+ONLY = {"moons": ".json"}
+DONE = "restored.json"  # (in a restore under way: what it had to swap in, so a second try finishes, never undoes)
 
 
-def create(dest: Path) -> int:
-    """Write a backup to dest; returns how many files it holds."""
+def create(dest: Path, code=True) -> int:
+    """Write a backup to dest; returns how many files it holds. Without code: not the extensions and the like, and
+    restoring it leaves the ones you have (saved_data.py)."""
     import zipfile  # (here, not at launch: only backing up and restoring need it)
     root = storage.data_dir()
     dest = Path(dest)
@@ -46,14 +50,15 @@ def create(dest: Path) -> int:
     try:
         # (strict_timestamps off: a file dated before 1980 raised ValueError, and the backup failed saying nothing)
         with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as archive:
-            for name in INCLUDED:
+            for name in (n for n in INCLUDED if code or n not in CODE):
                 path = root / name
-                files = [path] if path.is_file() else sorted(p for p in path.rglob("*") if p.is_file()) if path.exists() else []
+                files = [path] if path.is_file() else sorted(
+                    p for p in path.rglob("*") if p.is_file() and p.name.endswith(ONLY.get(name, ""))) if path.exists() else []
                 for file in files:
                     archive.write(file, file.relative_to(root).as_posix())
                     count += 1
             archive.writestr("backup.json", json.dumps({"format": FORMAT, "version": 1, "created": time.time(),
-                                                        "files": count}))
+                                                        "files": count, **({} if code else {"without_code": True})}))
         partial.replace(dest)
     except BaseException:
         partial.unlink(missing_ok=True)
@@ -77,11 +82,15 @@ def describe(path: Path) -> dict:
         raise ValueError(f"That isn't a {brand.NAME} backup.")
     if info.get("format") not in (FORMAT, *OLD_FORMATS):
         raise ValueError(f"That isn't a {brand.NAME} backup.")
-    spaces = session.get("spaces", [])
+    spaces = [s for s in _list(session.get("spaces")) if isinstance(s, dict)]
     return {"created": info.get("created", 0), "files": info.get("files", 0),
-            "spaces": [s.get("name", "") for s in spaces],
-            "tabs": sum(len(s.get("pinned", [])) + len(s.get("today", [])) for s in spaces),
+            "without_code": info.get("without_code") is True, "spaces": [str(s.get("name") or "") for s in spaces],
+            "tabs": sum(len(_list(s.get("pinned"))) + len(_list(s.get("today"))) for s in spaces),
             **code_in(names)}
+
+
+def _list(value) -> list:
+    return value if isinstance(value, list) else []
 
 
 def code_in(names: list[str]) -> dict:
@@ -94,11 +103,16 @@ def code_in(names: list[str]) -> dict:
             "native": len([n for n in under("NativeMessagingHosts", 2) if n.endswith(".json")])}
 
 
+def _plain(name: str) -> bool:
+    return "\\" not in name and not any(part in ("", ".", "..") for part in name.rstrip("/").split("/"))
+
+
 def stage(path: Path, with_code=True):
     """Unpack a backup so the next launch restores it. Without code: not its extensions, userscripts or apps
     for extensions, and the ones you have now stay."""
     import zipfile
-    describe(path)  # refuses anything that isn't a backup
+    if describe(path)["without_code"]:  # (refuses anything that isn't a backup)
+        with_code = False
     final = storage.data_dir() / PENDING
     # Made beside it, and only named as the restore once every file's out: stopped part way (a full disk, a damaged
     # file in the zip), the half that was there was swapped in at the next launch, the rest coming back empty
@@ -112,10 +126,11 @@ def stage(path: Path, with_code=True):
             for name in archive.namelist():
                 top = name.split("/", 1)[0]
                 target = (pending / name).resolve()
-                # Only what a backup can contain, and nothing that climbs out of the folder
-                if top not in INCLUDED or not target.is_relative_to(pending.resolve()) or name.endswith("/"):
+                # Only what a backup can contain, and nothing that climbs out of the folder, or into another part of it
+                # (notes/../userscripts/x.js: put with your userscripts, and counted as a note where you're asked)
+                if top not in INCLUDED or not _plain(name) or not target.is_relative_to(pending.resolve()) or name.endswith("/"):
                     continue
-                if top in CODE and not with_code:
+                if top in CODE and not with_code or not name.endswith(ONLY.get(top, "")):
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(archive.read(name))
@@ -133,6 +148,8 @@ def apply_pending() -> Path | None:
     """At startup, before anything is loaded: swap in a staged backup. Returns where the replaced data went."""
     root = storage.data_dir()
     pending = root / PENDING
+    finished = pending.with_name(PENDING + ".finished")
+    shutil.rmtree(finished, ignore_errors=True)
     if not pending.is_dir():
         return None
     stamp, n = time.strftime("before-restore-%Y-%m-%d-%H%M%S"), 1
@@ -140,29 +157,35 @@ def apply_pending() -> Path | None:
     while kept.exists():  # (two restores in a second, or a try that stopped part way)
         n += 1
         kept = root / f"{stamp}-{n}"
-    kept.mkdir()
     keep_code = (pending / KEEP_CODE).exists()
-    done_path = pending / DONE
-    done = storage.read_json(done_path) or []
+    # Written before anything's moved: what there is to swap in. One of those that's no longer waiting was swapped in, by
+    # a try that stopped part way: moving it out now would leave nothing there. (Noted after each instead, one whose note
+    # couldn't be written was taken out again by the next try, and the restore came back empty)
+    under_way = storage.read_json(pending / DONE)
+    if not isinstance(under_way, dict):  # (or an older Eclipse's list of what it had done)
+        under_way = {"had": sorted({name for name in INCLUDED if (pending / name).exists()} | set(under_way or [])), "kept": []}
+    had, before = under_way["had"], [root / name for name in under_way["kept"]]
+    storage.write_json(pending / DONE, {"had": had, "kept": [*under_way["kept"], kept.name]})
+    kept.mkdir()
+
+    def swapped(name):
+        return name in had and not (pending / name).exists()
     # Passkeys made since the backup: their keys are in this Mac's Keychain, and only the list was the backup's, so
     # they went from it (unusable, though nothing had changed for them). The backup's list, and them after it
-    passkeys_now = (storage.read_json(root / "passkeys" / "passkeys.json") or {}).get("passkeys", []) \
-        if "passkeys" not in done else []
+    passkeys_now = [p for folder in [*([] if swapped("passkeys") else [root]), *before]
+                    for p in (storage.read_json(folder / "passkeys" / "passkeys.json") or {}).get("passkeys", [])]
     for name in INCLUDED:
-        if name in done or (keep_code and name in CODE):
-            continue  # (swapped in by a try that stopped part way: moving it out now would leave nothing there)
-        if name in KEEP_IF_MISSING and not (pending / name).exists():
+        if swapped(name) or (keep_code and name in CODE) or (name in KEEP_IF_MISSING and name not in had):
             continue
         if (root / name).exists():
             shutil.move(str(root / name), str(kept / name))
         if (pending / name).exists():
             shutil.move(str(pending / name), str(root / name))
-        if name == "passkeys" and passkeys_now:
-            _merge_passkeys(root, passkeys_now)
-        done.append(name)
-        storage.write_json(done_path, done)
-    shutil.rmtree(pending, ignore_errors=True)
+    if "passkeys" in had and passkeys_now:
+        _merge_passkeys(root, passkeys_now)
     _forget_what_sync_knew(root)
+    pending.rename(finished)  # (in one step: half cleared away, it'd look like a restore with nothing in it)
+    shutil.rmtree(finished, ignore_errors=True)
     return kept
 
 
@@ -182,8 +205,9 @@ def _forget_what_sync_knew(root):
     sends what's here as it is now (sync.note_local)."""
     path = root / "sync-state.json"
     state = storage.read_json(path)
-    if state:
+    if isinstance(state, dict) and state:
         state["known"], state["deleted"] = {}, {}
+        state.pop("aside", None)
         # What the backup had is what you went back to: claimed as this Mac's change, made now. Taken as an old copy,
         # the other Macs' current ones replaced it at once, and a restore couldn't undo a bad sync ("before-sync"
         # backups are for just that)
@@ -192,4 +216,5 @@ def _forget_what_sync_knew(root):
         spaces = session.get("spaces") if isinstance(session, dict) else None
         state["claim"] = [f"space:{s['id']}" for s in spaces or [] if isinstance(s, dict) and isinstance(s.get("id"), str)]
         state["claim"] += [FAVORITES, "order"]  # (sync.ORDER)
+        state["claim"] += ["star:", "moon:"]  # (every Constellation and Moon in it, with all that's in them)
         storage.write_json(path, state)

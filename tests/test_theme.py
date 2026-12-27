@@ -221,3 +221,35 @@ def test_a_loading_pages_bar_is_the_spaces_colors_and_can_be_seen():
     both = make_theme("#f43f5e", dark=True, colors=["#f43f5e", "#3b82f6"])
     assert both.loading.startswith("qlineargradient") and both.loading.count("stop:") == 2
     assert both.loading in stylesheet(both)
+
+
+def test_a_sliders_knob_and_a_button_thats_off_can_be_seen_on_a_light_space(qapp):
+    from PyQt6.QtGui import QColor, QImage
+    from browser import theme
+    knob = QImage(theme.knob_image())
+    assert not knob.isNull()
+    seen = max(knob.pixelColor(x, knob.height() // 2).alpha() * (1 - knob.pixelColor(x, knob.height() // 2).lightnessF())
+               for x in range(knob.width()))
+    assert seen > 70  # (white on white: only its edge shows)
+    light = theme.make_theme("#8b7cf6", mode="light")
+    rule = next(l for l in theme.stylesheet(light).split("}") if "QPushButton#Primary:disabled" in l)
+    assert theme.rgba(light.panel_text, 0.55) in rule
+
+
+def test_more_contrast_makes_faint_words_and_lines_strong(qapp, monkeypatch):
+    from PyQt6.QtGui import QColor
+    from browser import theme
+    for color in ("#8b7cf6", "#f4d4c4", "#1e1b4b", "#eab308"):
+        for mode in ("light", "dark"):
+            monkeypatch.setattr(theme, "_contrast", False)
+            plain = theme.make_theme(color, mode=mode, intensity=1)
+            assert theme.ink(plain.text, 0.55) == 0.55 and theme.line(0.1) == 0.1
+            monkeypatch.setattr(theme, "_contrast", True)
+            strong = theme.make_theme(color, mode=mode, intensity=1)
+            assert min(theme.contrast(strong.text, s) for s in strong.stops) >= 7
+            # A faint word, as it comes out on the window and on a panel: still 4.5:1 at least
+            for ink, under in ((strong.text, strong.stops[0]), (strong.text, strong.stops[-1]), (strong.panel_text, strong.panel)):
+                seen = theme.mix(under, ink, theme.ink(ink, 0.45))
+                assert theme.contrast(seen, under) >= 4.5, (color, mode)
+            assert theme.ink(strong.text, 0.1) == 0.1  # (a fill stays one)
+            assert theme.ink(QColor("#8b7cf6"), 0.45) == 0.45  # (and what's chosen, in the Space's color)

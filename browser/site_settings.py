@@ -9,9 +9,10 @@ from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QRect, QTimer, QUrl
 from PyQt6.QtWebEngineCore import QWebEnginePermission
 
-from . import dark_pages, external_links, little_sites, page_index
+from . import dark_pages, external_links, little_sites, page_index, webengine
 from .models import Tab, display_host
 from .permissions import KINDS, origin_key
+from .shortcuts import for_here
 from .zoom import ZOOM_STEPS, remember_zoom, zoom_for, zoom_key
 
 T = QWebEnginePermission.PermissionType
@@ -20,7 +21,7 @@ SHOWN = [(T.MediaVideoCapture, "Camera"), (T.MediaAudioCapture, "Microphone"), (
          (T.Notifications, "Notifications")]
 SHORT = {T.MediaAudioVideoCapture: "Camera and microphone", T.DesktopVideoCapture: "Screen sharing",
          T.DesktopAudioVideoCapture: "Screen and audio sharing", T.ClipboardReadWrite: "Clipboard",
-         T.LocalFontsAccess: "Fonts on this Mac", **dict(SHOWN)}
+         T.LocalFontsAccess: for_here("Fonts on this Mac"), **dict(SHOWN)}
 ANSWERS = [{"value": "ask", "label": "Ask"}, {"value": "allow", "label": "Allow"}, {"value": "block", "label": "Block"}]
 APP_PREFIX = "app:"  # (an app link's toggle: "app:zoommtg")
 COOKIE_SWEEP_MS = 300  # (a cookie the page has only just set: told to the ledger a moment after)
@@ -245,7 +246,6 @@ CLEAR_STORAGE = """(async () => {
 def clear_site_data(browser, tab, host, profile, done=None):
     """This site's cookies (from the cookie store: every one for it or a domain it's under), then what its pages
     keep in their own storage, from the page you're on, which reloads signed out."""
-    from PyQt6.QtWebEngineCore import QWebEngineScript
     from .webview import cookie_ledger
     store = profile.cookieStore()
     ledger = cookie_ledger(profile)
@@ -256,7 +256,7 @@ def clear_site_data(browser, tab, host, profile, done=None):
             store.deleteCookie(cookie)
         view = tab.view
         if view is not None and not sip.isdeleted(view) and QUrl(view.url().toString()).host() == host:
-            view.page().runJavaScript(CLEAR_STORAGE, QWebEngineScript.ScriptWorldId.ApplicationWorld)
+            view.page().runJavaScript(CLEAR_STORAGE, webengine.OURS)
             QTimer.singleShot(400, view.reload)
         browser.toast(f"Cleared {display_host(tab.url)}'s cookies and data")
         if done is not None:

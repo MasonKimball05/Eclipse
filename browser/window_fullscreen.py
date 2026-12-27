@@ -4,8 +4,8 @@
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
-from PyQt6.QtWebEngineCore import QWebEnginePage
 
+from . import webengine
 from .models import display_host
 
 
@@ -21,6 +21,8 @@ class FullScreen:
             request.reject()
             return
         request.accept()
+        if not request.toggleOn() and not self._fullscreen:
+            return  # (out of it already: again, and the window went back to how it was before the video)
         self._fullscreen_view = view if request.toggleOn() else None
         self._set_fullscreen(request.toggleOn())
         if request.toggleOn():
@@ -31,7 +33,7 @@ class FullScreen:
     def _leave_page_fullscreen(self):
         view = getattr(self, "_fullscreen_view", None)
         if view is not None and not sip.isdeleted(view):
-            view.page().triggerAction(QWebEnginePage.WebAction.ExitFullScreen)
+            webengine.leave_full_screen(view.page())
         else:
             self._set_fullscreen(False)
 
@@ -99,6 +101,8 @@ class FullScreen:
             # (a video that went full screen: out of it, and out of macOS full screen too if it was in that before)
             self._state_before_fullscreen = self._state_before_fullscreen & ~Qt.WindowState.WindowFullScreen
             self._leave_page_fullscreen()
+        elif getattr(window, "filling", None) is not None:  # (a private window's video, likewise)
+            window.leave_fullscreen(all_the_way=True)
         elif window.isFullScreen():
             window.showNormal()
         else:

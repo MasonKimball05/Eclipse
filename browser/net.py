@@ -6,7 +6,9 @@
 # ("certificate verify failed"). Rather than ship a list of certificates that would need keeping up to date,
 # the ones macOS trusts are read from its own keychains (the same list Safari uses), once, when first needed.
 
+import errno
 import os
+import socket
 import ssl
 import subprocess
 import threading
@@ -48,6 +50,9 @@ def context() -> ssl.SSLContext:
         return _context
 
 
+_AWAY = {8, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, 11001, 11004, 10050, 10051, 10065}  # (8 and 11001: no such name)
+
+
 def describe(error) -> str:
     """A failed connection in a few plain words (not OpenSSL's)."""
     reason = getattr(error, "reason", error)
@@ -55,7 +60,9 @@ def describe(error) -> str:
         return "the secure connection couldn't be checked"
     if isinstance(reason, TimeoutError) or "timed out" in str(reason):
         return "it took too long to answer"
-    if isinstance(reason, OSError) and getattr(reason, "errno", None) in (8, 51, 61, 65):
+    if isinstance(reason, ConnectionRefusedError):
+        return "the site isn't answering"
+    if isinstance(reason, socket.gaierror) or isinstance(reason, OSError) and reason.errno in _AWAY:
         return "you seem to be offline"
     if isinstance(reason, ConnectionError):
         return "the connection was cut off"

@@ -15,6 +15,8 @@ from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRectF,
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPixmap, QRegion
 from PyQt6.QtWidgets import QApplication, QWidget
 
+from . import memory
+
 CONTENT_RADIUS = 10  # (content.RADIUS: the page's rounded corners)
 
 
@@ -352,6 +354,11 @@ class SpacePictures(QObject):
         self.stale.discard(space.id)
         self.soon()
 
+    def drop(self):
+        """Low Memory Mode came on: none kept."""
+        self.kept.clear()
+        self.stale.clear()
+
     def forget(self):
         """Tabs moved, added or closed: the pictures may show the wrong ones, so they're made again soon. Until then
         they're still used: a Live Folder refreshing (or sync) did this every so often, and with them thrown away
@@ -379,6 +386,8 @@ class SpacePictures(QObject):
         happening)."""
         if not self.window.store.settings.get(PREPARE, True):
             return  # (off: the tests, which want a window that only does what they ask)
+        if memory.light:
+            return  # (Low Memory Mode: made as you swipe, if they're needed at all)
         if self.window.sidebar.native is not None and not self.used:
             return  # (the native sidebar's Spaces need no pictures: made anyway, they held a launch up 160 ms)
         if not self._quiet():

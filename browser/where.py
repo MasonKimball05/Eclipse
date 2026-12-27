@@ -18,7 +18,7 @@ from .features import Feature
 from .models import display_host
 from .page_index import indexable, skipped_sites
 from .since import since_when
-from .start_view import hidden_parts
+from .start_view import ElidedButton, hidden_parts
 from .theme import letter_icon
 
 FILE = "where.json"
@@ -69,7 +69,7 @@ class WhereFeature(Feature):
 
     def save(self):
         self._save.stop()
-        ids = {s.id for s in self.window.store.spaces}
+        ids = {s.id for s in self.window.store.everywhere}
         self.spaces = {key: s for key, s in self.spaces.items() if key in ids}  # (a deleted Space's go)
         storage.write_json(self.path, {"version": 1, "spaces": self.spaces}, private=True)
 
@@ -97,8 +97,11 @@ class WhereFeature(Feature):
         if tab is None:
             self._on.stop()
             return
-        self._on.start()
         space = self.window.store.active_space
+        if space is not self.window.store.outer_space:  # (inside a Constellation there's no start page to show it on)
+            self._on.stop()
+            return
+        self._on.start()
         kept = self.spaces.get(space.id)
         if kept and kept["pages"] and time.time() - kept["pages"][0]["ts"] > AWAY:
             self._of(space)
@@ -106,7 +109,7 @@ class WhereFeature(Feature):
                 self.window.toast(f"Back in {space.name}", self.show, "Where Was I?")
 
     def url_changed(self, tab, url):
-        if tab is self.window.current_tab:
+        if tab is self.window.current_tab and self.window.store.active_space is self.window.store.outer_space:
             self._on.start()
 
     def note(self):
@@ -172,7 +175,7 @@ class WhereFeature(Feature):
         column.addWidget(said)
         for page in pages:
             host = display_host(page["url"])
-            row = QPushButton("  " + (" ".join(page["title"].split()) or host).replace("&", "&&"))
+            row = ElidedButton(page["title"] if page["title"].strip() else host, "  ")
             row.setObjectName("StartClosed")
             row.setIcon(storage.favicon(page["url"]) or letter_icon(host or "?", self.window.theme.accent, 32))
             row.setIconSize(QSize(16, 16))
@@ -199,6 +202,8 @@ class WhereFeature(Feature):
     def show(self):
         """The start page, with where you were on it."""
         window = self.window
+        if window.store.active_space is not window.store.outer_space:
+            window.switch_space(window.store.outer_space)
         space = window.store.active_space
         self.asked = space.id
         if not self._pages(space):

@@ -24,6 +24,7 @@ from . import brand, browser_import, motion, password_store, shortcuts
 from .browser_import import SAFARI
 from .models import Folder
 from .theme import rgba
+from .theme import ink as as_ink
 
 HEIGHT = 392  # (the same whichever part's showing, so the window stands still)
 COLUMNS = 3
@@ -235,7 +236,9 @@ class Importer(QObject):
             if rows is None:
                 self.results.append((False, "Passwords: not brought over (macOS wasn't allowed to share its key)"))
             else:
-                added, changed, same = password_store.import_rows(rows, self.source["name"])
+                brought = password_store.import_rows(rows, self.source["name"])
+                added, changed, same = brought
+                same += getattr(brought, "kept", 0)  # (here, and newer)
                 self.results.append((True, _count(added + changed, "password") +
                                      (f" ({same:,} already here)" if same else "")))
         except Exception as problem:  # (locked, a damaged database: say so)
@@ -249,6 +252,46 @@ class Importer(QObject):
     @property
     def summary(self) -> str:
         return f"{self.source['name']}: " + ", ".join(text for _ok, text in self.results)
+
+
+# --- What it says (this screen, and the native one: welcome_native.py) ---------------------------------------------
+
+def from_file(source) -> bool:
+    return source["kind"] in ("file", "safari-file")
+
+
+def grid_words() -> tuple[str, str]:
+    return ("Bring your things over", f"Which browser are you coming from? {brand.NAME} only copies: it stays as it is, and "
+            "you can import again any time.")
+
+
+def choose_words(source) -> tuple[str, str, str]:
+    """(title, about, note) once a browser's picked."""
+    notes = [source.get("note", "")]
+    if source["passwords"]:
+        notes.insert(0, f"For passwords, macOS asks about {source['name']}'s key: choose Allow.")
+    return ("Bookmarks from a file" if source["kind"] == "file" else f"From {source['name']}",
+            "They come as pinned tabs, in a Space of their own." if from_file(source) else "What should come with you?",
+            shortcuts.for_here("\n".join(filter(None, notes))))
+
+
+def landed_words(results) -> tuple[str, str]:
+    """(title, about) once it's over."""
+    worked = any(ok for ok, _text in results)
+    return ("All here" if worked and all(ok for ok, _ in results) else "Most of it's here" if worked else
+            "Nothing came over",
+            "" if not worked else "Your bookmarks are pinned tabs, in a Space of their own."
+            if any("bookmark" in text for _ok, text in results) else f"It's in {brand.NAME} now.")
+
+
+def said_elsewhere(importer) -> str:
+    """For the browser's window to say, when the screen isn't there to."""
+    return f"Brought over from {importer.summary}" if any(ok for ok, _ in importer.results) else importer.summary
+
+
+def choose_file(parent) -> str:
+    return QFileDialog.getOpenFileName(parent, "Exported Bookmarks", os.path.expanduser("~/Downloads"),
+                                       "Exported bookmarks (*.html *.htm)")[0]
 
 
 # --- What it's drawn with -----------------------------------------------------------------------------------------
@@ -266,6 +309,7 @@ class Tile(QAbstractButton):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setProperty("own_focus", True)
         self.setAccessibleName(f"{source['name']}: {source['what']}")
 
     def arrive(self, after):
@@ -331,7 +375,7 @@ class Tile(QAbstractButton):
         about = QFont(self.font())
         about.setPixelSize(11)
         p.setFont(about)
-        ink.setAlphaF(0.65)
+        ink.setAlphaF(as_ink(ink, 0.65))
         p.setPen(ink)
         p.drawText(across.translated(0, 19), Qt.AlignmentFlag.AlignCenter,
                    p.fontMetrics().elidedText(self.source["what"], Qt.TextElideMode.ElideRight, int(across.width())))
@@ -491,12 +535,12 @@ class ImportScreen(QWidget):
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
-        title = QLabel("Bring your things over")
+        heading, about = grid_words()
+        title = QLabel(heading)
         title.setObjectName("WelcomeTitle")
         title.setStyleSheet("font-size: 22px; font-weight: 600;")
         v.addWidget(title)
-        v.addWidget(self._hint(f"Which browser are you coming from? {brand.NAME} only copies: it stays as it is, and you "
-                               "can import again any time."))
+        v.addWidget(self._hint(about))
         v.addSpacing(4)
         inside = QWidget()
         inside.setObjectName("BrowserTiles")
@@ -515,6 +559,7 @@ class ImportScreen(QWidget):
         grid.setRowStretch(grid.rowCount(), 1)
         # (with more browsers than fit, the grid scrolls: the window squeezed them to fit the screen)
         self.scroll = QScrollArea()
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # (Tab goes to the browsers in it)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setStyleSheet("QScrollArea { background: transparent; }")
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -590,9 +635,9 @@ class ImportScreen(QWidget):
 
         def change():
             self.pages.setCurrentIndex(1)
-            self.title.setText("Bookmarks from a file" if source["kind"] == "file" else f"From {source['name']}")
-            self.about.setText("What should come with you?" if not self._from_file else
-                               "They come as pinned tabs, in a Space of their own.")
+            title, about, note = choose_words(source)
+            self.title.setText(title)
+            self.about.setText(about)
             row = QHBoxLayout(self._new_rows())
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(8)
@@ -612,22 +657,17 @@ class ImportScreen(QWidget):
                 if chip is not None:
                     chip.setChecked(not self._from_file)
                     chip.toggled.connect(lambda _: self.changed.emit())
-            notes = [source.get("note", "")]
-            if source["passwords"]:
-                notes.insert(0, f"For passwords, macOS asks about {source['name']}'s key: choose Allow.")
-            self.note.setText(shortcuts.for_here("\n".join(filter(None, notes))))
+            self.note.setText(note)
             self.another.hide()
         self._go("choose", change)
         self.journey.show_browser(browser_icon(source["name"], theme))
 
     @property
     def _from_file(self):
-        return self.source["kind"] in ("file", "safari-file")
+        return from_file(self.source)
 
     def _choose_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Exported Bookmarks", os.path.expanduser("~/Downloads"),
-                                              "Exported bookmarks (*.html *.htm)")
-        if path:
+        if path := choose_file(self):
             self.source["file"] = path
             self.things.setText(Path(path).name)
         self.things.setChecked(bool(self.source.get("file")))
@@ -649,8 +689,7 @@ class ImportScreen(QWidget):
 
         def finished():  # (said by the screen if it's there to see, else by the browser's window)
             if sip.isdeleted(self) or not self.isVisible():
-                window.toast(f"Brought over from {importer.summary}" if any(ok for ok, _ in importer.results)
-                             else importer.summary)
+                window.toast(said_elsewhere(importer))
             if not sip.isdeleted(self):
                 self._landed(importer.results)
         began = time.monotonic()
@@ -674,11 +713,9 @@ class ImportScreen(QWidget):
         worked = any(ok for ok, _text in results)
         self.importer, self.stage = None, "done"
         self.journey.set_state("done" if worked else "failed")
-        self.title.setText("All here" if worked and all(ok for ok, _ in results) else
-                           "Most of it's here" if worked else "Nothing came over")
-        self.about.setText("" if not worked else "Your bookmarks are pinned tabs, in a Space of their own."
-                           if any("bookmark" in text for _ok, text in results) else
-                           f"It's in {brand.NAME} now.")
+        title, about = landed_words(results)
+        self.title.setText(title)
+        self.about.setText(about)
         self.about.setVisible(bool(self.about.text()))
         column = QVBoxLayout(self._new_rows())
         column.setContentsMargins(0, 0, 0, 0)

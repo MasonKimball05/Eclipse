@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QPushButton, QSta
                              QWidget)
 import qtawesome as qta
 
-from . import brand, mac_permissions, macos, shortcuts, storage
+from . import brand, mac_permissions, macos, native, shortcuts, storage
 from .features import Feature
 from .import_screen import ImportScreen, sources
 from .motion import FadesIn
@@ -27,8 +27,63 @@ def keys_of(window, menu, name) -> str:
                  in shortcuts.menu_items(window.menuBar()) if (group, text) == (menu, name)), "")
 
 
+def tour_steps(found_one) -> list[str]:
+    """(no browser here to come from: straight on)"""
+    return ["hello", *(["import"] if found_one else []), "yours",
+            *(["permissions"] if mac_permissions.available() else []), "sidebar", "spaces", "command", "more"]
+
+
+def tour_words(window, found_one) -> dict:
+    """What the tour's own pages say: {step: {picture (said aloud), title, about, rows: [(icon, text, keys)]}}."""
+    from .settings import ARCHIVE_CHOICES
+    keys = lambda menu, name: keys_of(window, menu, name)  # noqa: E731
+    hours = window.store.settings.get("archive_after_hours", 12)
+    away = (f"After {dict(ARCHIVE_CHOICES).get(hours, f'{hours} hours')} unused, today's tabs move to History → Archived Tabs"
+            if hours else "Today's tabs stay until you close them")
+    pages = {
+        "hello": (f"{brand.NAME}'s icon", f"Welcome to {brand.NAME}",
+                  "A calmer browser: your tabs down the side, the page with the window to itself.",
+                  [("ph.arrow-square-in", "Bring over what you had", "") if found_one else
+                   ("ph.palette", "Make it yours", ""),
+                   ("ph.compass", "See how it's laid out", ""),
+                   ("ph.lock-simple", f"No account to make, and {brand.NAME} doesn't track you", "")]),
+        "sidebar": ("A window with its sidebar: Favorites at the top, then pinned tabs, then today's",
+                    "Your tabs, down the side", "What you always use stays at the top. The rest clears itself.",
+                    [("ph.star", "Favorites are there in every Space", ""),
+                     ("ph.push-pin", "Pin a tab to keep it, with its own name", keys("Tabs", "Pin / Unpin Tab")),
+                     ("ph.archive", away, "")]),
+        "spaces": ("A window whose sidebar slides from one Space to the next, changing color",
+                   "A Space for each part of life", "Work, home, a trip: each has its own tabs, name and color.",
+                   [("ph.arrows-left-right", "Swipe the sidebar sideways with two fingers to change Space",
+                     keys("Spaces", "Next Space")),
+                    ("ph.plus", "Make one with + at the foot of the sidebar", ""),
+                    ("ph.user-circle", "Give one its own profile to stay signed in to a second account", "")]),
+        "command": ("The command bar over a window, with “weather” typed and what it found",
+                    "One place to type", "Sites, searches, open tabs, your history, and everything Eclipse can do.",
+                    [("ph.magnifying-glass", "Open it for a new tab", keys("File", "New Tab")),
+                     ("ph.pencil-simple", "Change the address of the page you're on", keys("File", "Open Location…")),
+                     ("ph.lightning", "Try typing “reader view”, “settings” or a sum", "")]),
+        "more": ("", "Good to know", "A few things to find when you want them. This tour is in the Help menu.",
+                 [("ph.columns", "Two pages side by side: Split View", keys("Tabs", "Split View…")),
+                  ("ph.app-window", "Links from other apps open in a Little Window: glance, then close it or keep it", ""),
+                  ("ph.book-open", "Reader View: only the words of an article", keys("View", "Reader View")),
+                  ("ph.ghost", "A private window remembers nothing", keys("File", "New Private Window")),
+                  ("ph.shield-check", "Ads and trackers are blocked from the start. Turn it off under View", ""),
+                  ("ph.arrow-counter-clockwise", "Closed a tab too soon? Bring it back", keys("File", "Reopen Closed Tab")),
+                  ("ph.keyboard", "Every shortcut, and changing them", keys("View", "Keyboard Shortcuts"))])}
+    return {step: {"picture": picture, "title": title, "about": about, "rows": rows}
+            for step, (picture, title, about, rows) in pages.items()}
+
+
+def permissions_words() -> tuple[str, str]:
+    return ("Ready for calls and maps",
+            f"macOS asks once before {brand.NAME} can use each of these. Answer now, or leave them until a website needs "
+            "one. Every website still has to ask you first.")
+
+
 class Welcome(FadesIn, QWidget):
     """tour=True: all of it (a first launch, Help → Welcome Tour). Else only the importing."""
+    esc_closes = False  # (partway through an import, or on a first launch, by accident)
 
     def __init__(self, window, tour=False):
         super().__init__(None, Qt.WindowType.Window)
@@ -42,18 +97,14 @@ class Welcome(FadesIn, QWidget):
         self.found = sources(window)
         self.importing = None  # (the import step: import_screen.py)
         self.permission_rows = {}  # kind: (its status, its button)
-        steps = ["import"]
-        if tour:
-            # (no browser here to come from: straight on)
-            self.found_one = any(source["kind"] != "file" for source in self.found)
-            steps = ["hello", *(steps if self.found_one else []), "yours",
-                     *(["permissions"] if mac_permissions.available() else []), "sidebar", "spaces", "command", "more"]
-        self.steps = steps
+        self.found_one = any(source["kind"] != "file" for source in self.found)
+        self.steps = steps = tour_steps(self.found_one) if tour else ["import"]
         self.pages = QStackedWidget()
         self.scenes = []
         self.space_label = None
+        self.words = tour_words(window, self.found_one) if tour else {}
         for step in steps:
-            self.pages.addWidget(getattr(self, f"_{step}_page")())
+            self.pages.addWidget(self._tour_page(step) if step in self.words else getattr(self, f"_{step}_page")())
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 20)
         layout.setSpacing(14)
@@ -241,9 +292,7 @@ class Welcome(FadesIn, QWidget):
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
-        for widget in self._heading("Ready for calls and maps",
-                                    f"macOS asks once before {brand.NAME} can use each of these. Answer now, or leave "
-                                    "them until a website needs one. Every website still has to ask you first."):
+        for widget in self._heading(*permissions_words()):
             v.addWidget(widget)
         v.addSpacing(10)
         grid = QGridLayout()
@@ -337,57 +386,9 @@ class Welcome(FadesIn, QWidget):
         v.addStretch(1)
         return page
 
-    def _hello_page(self):
-        return self._scene_page(
-            "hello", f"{brand.NAME}'s icon", f"Welcome to {brand.NAME}",
-            "A calmer browser: your tabs down the side, the page with the window to itself.",
-            [("ph.arrow-square-in", "Bring over what you had", "") if self.found_one else
-             ("ph.palette", "Make it yours", ""),
-             ("ph.compass", "See how it's laid out", ""),
-             ("ph.lock-simple", f"No account to make, and {brand.NAME} doesn't track you", "")])
-
-    def _sidebar_page(self):
-        from .settings import ARCHIVE_CHOICES
-        hours = self.window_.store.settings.get("archive_after_hours", 12)
-        away = (f"After {dict(ARCHIVE_CHOICES).get(hours, f'{hours} hours')} unused, today's tabs move to History → Archived Tabs" if hours else
-                "Today's tabs stay until you close them")
-        return self._scene_page(
-            "sidebar", "A window with its sidebar: Favorites at the top, then pinned tabs, then today's",
-            "Your tabs, down the side", "What you always use stays at the top. The rest clears itself.",
-            [("ph.star", "Favorites are there in every Space", ""),
-             ("ph.push-pin", "Pin a tab to keep it, with its own name", keys_of(self.window_, "Tabs", "Pin / Unpin Tab")),
-             ("ph.archive", away, "")])
-
-    def _spaces_page(self):
-        return self._scene_page(
-            "spaces", "A window whose sidebar slides from one Space to the next, changing color",
-            "A Space for each part of life", "Work, home, a trip: each has its own tabs, name and color.",
-            [("ph.arrows-left-right", "Swipe the sidebar sideways with two fingers to change Space",
-              keys_of(self.window_, "Spaces", "Next Space")),
-             ("ph.plus", "Make one with + at the foot of the sidebar", ""),
-             ("ph.user-circle", "Give one its own profile to stay signed in to a second account", "")])
-
-    def _command_page(self):
-        return self._scene_page(
-            "command", "The command bar over a window, with “weather” typed and what it found",
-            "One place to type", "Sites, searches, open tabs, your history, and everything Eclipse can do.",
-            [("ph.magnifying-glass", "Open it for a new tab", keys_of(self.window_, "File", "New Tab")),
-             ("ph.pencil-simple", "Change the address of the page you're on",
-              keys_of(self.window_, "File", "Open Location…")),
-             ("ph.lightning", "Try typing “reader view”, “settings” or a sum", "")])
-
-    def _more_page(self):
-        window = self.window_
-        return self._scene_page(
-            "more", "", "Good to know", "A few things to find when you want them. This tour is in the Help menu.",
-            [("ph.columns", "Two pages side by side: Split View", keys_of(window, "Tabs", "Split View…")),
-             ("ph.app-window", "Links from other apps open in a Little Window: glance, then close it or keep it", ""),
-             ("ph.book-open", "Reader View: only the words of an article", keys_of(window, "View", "Reader View")),
-             ("ph.ghost", "A private window remembers nothing", keys_of(window, "File", "New Private Window")),
-             ("ph.shield-check", "Ads and trackers are blocked from the start. Turn it off under View", ""),
-             ("ph.arrow-counter-clockwise", "Closed a tab too soon? Bring it back",
-              keys_of(window, "File", "Reopen Closed Tab")),
-             ("ph.keyboard", "Every shortcut, and changing them", keys_of(window, "View", "Keyboard Shortcuts"))])
+    def _tour_page(self, step):
+        words = self.words[step]
+        return self._scene_page(step, words["picture"], words["title"], words["about"], words["rows"])
 
     def _color(self, color):
         window = self.window_
@@ -429,6 +430,11 @@ class WelcomeFeature(Feature):
                 return
             except RuntimeError:  # (closed: deleted)
                 pass
+        if native.available():
+            from .welcome_native import NativeWelcome
+            self.welcome = NativeWelcome(self.window, tour)
+            self.welcome.closed.connect(lambda: setattr(self, "welcome", None))
+            return
         self.welcome = Welcome(self.window, tour)
         self.welcome.destroyed.connect(lambda: setattr(self, "welcome", None))
         self.welcome.show()

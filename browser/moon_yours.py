@@ -29,6 +29,10 @@ SETTLE_MS = 150  # (a download says how far it is many times a second)
 BEFORE = 10      # minutes before an event, you're told
 
 
+def put_on_clipboard(text):
+    QApplication.clipboard().setText(text)
+
+
 # --- A note ----------------------------------------------------------------------------------------------------------
 
 class Pad(QTextEdit):
@@ -82,7 +86,7 @@ class Note(Native):
         text = self.what["text"]
         writing = self.pad is not None
         return {"icon": "ph.note-pencil", "title": "Note", "tone": "plain" if text.strip() or writing else "quiet",
-                "text": text if text.strip() or writing else "Double-click to write"}
+                "text": text if text.strip() or writing else "Nothing in it yet" if self.on_card else "Double-click to write"}
 
     def lets_clicks_in(self):
         return self.pad is not None
@@ -150,11 +154,22 @@ class Note(Native):
     def stop(self):
         self.finish()
 
+    def main(self):
+        return ("ph.pencil-line-bold", "Write in It", self.open) if self.pad is None else ("ph.check-bold", "Done Writing", self.finish)
+
     def fill_menu(self, menu, act):
         if self.pad is None:
             act(menu, "ph.pencil-line", "Write in It", self.open)
         else:
             act(menu, "ph.check", "Done Writing", self.finish)
+        if self.what["text"].strip():
+            act(menu, "ph.copy", "Copy All of It", lambda: put_on_clipboard(self.what["text"]))
+            act(menu, "ph.note-pencil", "Open as a Note", self.in_a_tab)
+
+    def in_a_tab(self):
+        """A note of its own in a tab, with these words, to go on with. (The Moon stays as it is.)"""
+        self.browser.feature("notes").new_note(self.what["text"])
+        self.browser.bring_to_front()
 
 
 # --- Downloads -------------------------------------------------------------------------------------------------------
@@ -197,7 +212,7 @@ class Downloads(Native):
         if item.state == "done":
             where = "Finder" if sys.platform == "darwin" else "its folder"
             return {"icon": icon, "title": "Downloaded", "big": item.title, "tone": "good",
-                    "small": f"Double-click to show it in {where}"}
+                    "small": "" if self.on_card else f"Double-click to show it in {where}"}
         if item.state == "failed":
             return {"icon": icon, "title": "Didn't Download", "big": item.title, "tone": "bad", "small": item.status}
         rows = [("quiet" if other.paused else "busy", other.title,
@@ -316,7 +331,7 @@ class NextEvent(Native):
         face = {**face, "title": "On Now" if event["live"] else "Up Next", "big": event["title"],
                 "tone": "busy" if near else "plain", "small": upnext.when_text(event, now),
                 "rows": [("quiet", e["title"], e["start"].strftime(portable("%-I:%M %p"))) for e in rest[:SHOWN]]}
-        place = "Double-click to join" if near and event["link"] else "" if event["link"] else event["place"]
+        place = "Double-click to join" if near and event["link"] and not self.on_card else "" if event["link"] else event["place"]
         return {**face, "where": " ".join(place.split())} if place else face
 
     @staticmethod

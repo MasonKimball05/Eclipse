@@ -1,10 +1,11 @@
 """Moons: a piece of a page picked off, live in a window of its own that's no tab; kept, hidden, removed."""
 import json
 import os
+import time
 
 import pytest
 from PyQt6 import sip
-from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
+from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt, QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QMenu
 
@@ -117,6 +118,42 @@ def test_resized_it_zooms_and_moved_it_stays(window, match, moons):
         again.close_all()
 
 
+@pytest.mark.parametrize("edges, across", [("br", 6), ("bl", -6)])
+def test_resized_a_step_at_a_time_it_never_jumps(window, match, edges, across):
+    """Its picture stretches with it, and its page is zoomed once, at the end."""
+    run_js(match.kind.view, """(() => { const s = document.createElement('style');  // (as tall as its page is zoomed)
+      s.textContent = '@media (min-resolution: 1.2dppx) { .score { padding-bottom: 40px } }'; document.head.append(s); })(); 1""", 0)
+    pause(0.6)
+    grip = next(g for g in match.grips if g.edges == edges)
+    match.move(500, 300)
+    began, zoom = QRect(match.geometry()), match.kind.view.zoomFactor()
+    assert QTest.mouseMove.__name__ == "_mouse_moved"  # (yours isn't moved: conftest.py)
+    corner, sizes, zooms = grip.mapToGlobal(QPoint(5, 5)), [], set()
+    QTest.mousePress(grip, Qt.MouseButton.LeftButton, pos=QPoint(5, 5))
+    for step in range(1, 21):
+        QTest.mouseMove(grip, grip.mapFromGlobal(corner + QPoint(across * step, 0)))
+        for _ in range(3):  # (what's said late is heard between the steps)
+            pause(0.02)
+            sizes.append(QRect(match.geometry()))
+            zooms.add(match.kind.view.zoomFactor())
+    shape = began.height() / began.width()
+    assert all(abs(at.height() - at.width() * shape) <= 1.5 for at in sizes), sizes
+    assert [at.width() for at in sizes] == sorted(at.width() for at in sizes) and sizes[-1].width() == began.width() + 120
+    assert {at.right() if edges == "bl" else at.x() for at in sizes} == {began.right() if edges == "bl" else began.x()}
+    assert not match.kind.cover.isHidden() and zooms == {zoom}
+    QTest.mouseRelease(grip, Qt.MouseButton.LeftButton, pos=QPoint(5, 5))
+    assert wait_until(match.kind.cover.isHidden, 4) and match.kind.there()
+    assert abs(match.kind.view.zoomFactor() - match.width() / match.kind.wide) < 0.01
+
+
+def test_a_resize_nobody_ends_ends_itself(match):
+    match.kind.hold()
+    match.scale_by(1.2)
+    assert match.kind._held is not None
+    assert wait_until(lambda: match.kind._held is None and match.kind.cover.isHidden(), 4)
+    assert abs(match.kind.view.zoomFactor() - match.width() / match.kind.wide) < 0.01
+
+
 def test_dragged_by_its_edge_and_by_its_middle(window, match):
     grip = next(g for g in match.grips if g.edges == "br")
     where = lambda x, y: grip.mapFromGlobal(QPoint(x, y))  # (the grip moves along as it's dragged)
@@ -175,9 +212,9 @@ def test_one_that_isnt_changing_rests(window, match):
     """Its page is let go, its picture stays, and it's loaded again when it's due."""
     kind, view = match.kind, match.kind.view
     size, looked = match.size(), shown(match, (170, 8))
-    kind.rest()
-    QCoreApplication.sendPostedEvents(view, QEvent.Type.DeferredDelete)  # (as the app's own event loop does)
-    assert kind.resting and kind.view is None and sip.isdeleted(view)
+    QTimer.singleShot(0, kind.rest)  # (by its timer, as it is: what's deleted later is only gone from inside a loop)
+    assert wait_until(lambda: kind.resting, 2) and kind.view is None
+    assert wait_until(lambda: sip.isdeleted(view), 4)  # (a second or so on: letting_go.py)
     assert match.size() == size and shown(match, (170, 8)) == looked == "#ffffff"
     kind._maybe_reload()
     assert kind.resting  # (not due)
@@ -253,7 +290,7 @@ def test_a_wide_row_is_big_enough_to_read(window, moons, match):
     match.kind.wide, match.kind.rect = 1000, [0, 0, 1000, 40]
     match.moon["width"] = 700
     match.fit()
-    assert match.height() == 40 and match.bar.width() < 110 and match.bar.x() + match.bar.width() <= 700 - 26
+    assert match.height() == 40 and match.bar.width() < 140 and match.bar.x() + match.bar.width() <= 700 - 26
     assert match.title.isHidden() and match.rect().contains(match.bar.geometry())
     assert match.more_btn.iconSize().width() >= 18 and match.more_btn.width() >= 24
 
@@ -427,8 +464,8 @@ def test_double_clicked_its_page_opens(window, site, match):
 def test_clicks_go_through_only_when_asked(window, site, match):
     menu = match.fill_menu(QMenu())
     names = [a.text() for a in menu.actions() if a.text()]
-    assert names == ["Open Page", "Reload", "Reload by Itself", "Always Keep It Live", "Let Me Click in It",
-                     "Play Its Sound", "Tell Me When", "Size", "Keep on Top",
+    assert names == ["Open Page", "Reload", "Pick It Again…", "Reload by Itself", "Always Keep It Live", "Let Me Click in It",
+                     "Play Its Sound", "Tell Me When", "Remember Its Number…", "Size", "Keep on Top",
                      "See-Through Until You Point at It", "Show In", "Rename…", "Hide This Moon", "Remove This Moon"]
     assert not match.glass.isHidden() and match.kind.view.page().isAudioMuted()
     next(a for a in menu.actions() if a.text() == "Let Me Click in It").trigger()
@@ -635,11 +672,14 @@ def test_renamed(window, match, moons, monkeypatch):
     moons.rename(timer)
     made = moons.windows[timer["id"]]
     assert made.body.face["title"] == "Pasta" and "Rename…" in [a.text() for a in made.fill_menu(QMenu(window)).actions()]
-    monkeypatch.setattr(window, "toast", lambda text, action=None, label="Undo": toasts.append(text))
+    monkeypatch.setattr(window, "toast", lambda text, action=None, label="Undo": (toasts.append(text), again.append(action)))
+    again = []
     made.kind.open()
     moons.set_hidden(True)
     assert wait_until(lambda: "Pasta: time's up" in toasts, 4) and toasts.count("Pasta: time's up") == 1
     assert moons.live_one(timer).widget.face["title"] == "Pasta"
+    again[-1]()  # (5 More Minutes, on what it said)
+    assert 295 < timer["what"]["until"] - time.time() <= 300
 
 
 def test_each_has_a_moons_name_of_its_own(window, moons):

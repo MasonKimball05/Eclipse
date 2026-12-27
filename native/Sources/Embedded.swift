@@ -14,6 +14,9 @@ final class EmbeddedView: NSObject, NSPopoverDelegate {
     let model: PageModel
     let host: NSView
     private(set) var popover: NSPopover?
+    private(set) var overlay: Overlay?
+    /// In Qt's own window, which says nothing of it (Reachable.swift). Not a popover, or a panel over it: macOS's own.
+    var reachable: Bool { popover == nil && overlay == nil }
 
     static func open(_ spec: [String: Any], id: Int32) -> Bool {
         let model = PageModel(id: id, state: spec)
@@ -22,10 +25,20 @@ final class EmbeddedView: NSObject, NSPopoverDelegate {
         case "sidebar_body":
             guard #available(macOS 14, *) else { return false }
             body = AnyView(SidebarBodyView(model: model))
+        case "command_bar":
+            EditKeys.install()
+            body = AnyView(CommandBarView(model: model))
+        case "tab_switcher":  // (over the Qt window rather than in it: Overlay.swift)
+            body = AnyView(TabSwitcherView(model: model))
         default:
             return false
         }
-        views[id] = EmbeddedView(model: model, view: AnyView(Tinted(model: model, content: body)))
+        let page = EmbeddedView(model: model, view: AnyView(Tinted(model: model, content: body)))
+        if model.state["over_view"] != nil {
+            guard let overlay = Overlay(model: model, host: page.host, takesKeys: model.bool("takes_keys")) else { return false }
+            page.overlay = overlay
+        }
+        views[id] = page
         return true
     }
 
@@ -108,6 +121,7 @@ final class EmbeddedView: NSObject, NSPopoverDelegate {
             popover.close()  // (popoverDidClose says so)
             return
         }
+        overlay?.hide()
         host.removeFromSuperview()
         SidebarDrops.forget(model.id)
         EmbeddedView.views[model.id] = nil
@@ -120,6 +134,10 @@ final class EmbeddedView: NSObject, NSPopoverDelegate {
 final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
     override var isOpaque: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window { Reachable.teach(window) }
+    }
     var drops: SidebarDrops?  // (the sidebar's: where a dragged tab can go)
 
     // A dragged tab, over the sidebar (only it asks for them): handed to the drop spot it's over (SidebarDrops),

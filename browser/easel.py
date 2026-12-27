@@ -29,12 +29,16 @@ from .shortcuts import for_here
 
 EASEL_SCHEME = "easel:"
 COLORS = ["#1f2937", "#ef4444", "#f59e0b", "#22c55e", "#3b82f6", "#a855f7"]
+COLOR_NAMES = {"#1f2937": "Black", "#ef4444": "Red", "#f59e0b": "Orange", "#22c55e": "Green", "#3b82f6": "Blue",
+               "#a855f7": "Purple"}
 STICKY_COLORS = {"#1f2937": "#fde68a", "#ef4444": "#fecaca", "#f59e0b": "#fde68a", "#22c55e": "#bbf7d0",
                  "#3b82f6": "#bfdbfe", "#a855f7": "#e9d5ff"}
 TOOLS = [("select", "ph.cursor", "Select & move (V)", "V"), ("text", "ph.text-t", "Text (T)", "T"),
          ("sticky", "ph.note", "Sticky note (S)", "S"), ("pen", "ph.pencil-simple", "Draw (P)", "P"),
          ("rect", "ph.square", "Rectangle (R)", "R"), ("ellipse", "ph.circle", "Ellipse (O)", "O"),
          ("arrow", "ph.arrow-up-right", "Arrow (A)", "A")]
+BAR_PLANS = ([["title", "tools", "colors", "actions"]], [["title", "actions"], ["tools", "colors"]],
+             [["title", "actions"], ["tools"], ["colors"]])  # (its toolbar's rows: the first that fits)
 UNDO_LIMIT = 60
 PAPER = "#fafaf9"                # an exported easel's background (the canvas's, without the dots)
 EXPORT_MARGIN = 40
@@ -475,7 +479,10 @@ class EaselScene(QGraphicsScene):
             return
         if self._drawing is None:
             return super().mouseReleaseEvent(event)
-        self._drawing, self._start = None, None
+        drawn, self._drawing, self._start = self._drawing, None, None
+        shape = drawn.path().boundingRect() if isinstance(drawn, QGraphicsPathItem) else drawn.rect()
+        if shape.width() < 1 and shape.height() < 1:  # (a click: it left a shape nobody could see, for good)
+            self.removeItem(drawn)
 
     def contextMenuEvent(self, event):
         item = self.itemAt(event.scenePos(), self.views()[0].transform()) if self.views() else None
@@ -505,6 +512,14 @@ def _bearing(vector: QPointF) -> float:
     return math.degrees(math.atan2(vector.y(), vector.x()))
 
 
+def _blank(item) -> bool:
+    """A text with nothing typed in it (a click with the Text tool, thought better of): not there, as far as you see."""
+    return item.data(KIND) == "text" and not item.toPlainText().strip()
+
+
+ROOM = QRectF(-5000, -5000, 10000, 10000)  # the canvas, to begin with (EaselView._make_room)
+
+
 class EaselView(QWidget):
     """The whole easel tab: a floating toolbar over an endless canvas."""
     title_changed = pyqtSignal(str)
@@ -524,7 +539,7 @@ class EaselView(QWidget):
         self._loading = False
 
         self.scene = EaselScene(self)
-        self.scene.setSceneRect(-5000, -5000, 10000, 10000)
+        self.scene.setSceneRect(ROOM)
         self.canvas = QGraphicsView(self.scene)
         self.canvas.setObjectName("EaselCanvas")
         self.canvas.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
@@ -565,15 +580,30 @@ class EaselView(QWidget):
     def _build_toolbar(self):
         bar = self.toolbar = QFrame(self)
         bar.setObjectName("EaselToolbar")
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(10, 6, 10, 6)
-        row.setSpacing(4)
+        # In a row, or (in a narrow window, or beside other panes) in two or three: _arrange
+        rows = QVBoxLayout(bar)
+        rows.setContentsMargins(10, 6, 10, 6)
+        rows.setSpacing(4)
+        self._bar_rows = [QHBoxLayout() for _ in range(3)]
+        for each in self._bar_rows:
+            each.setSpacing(10)
+            rows.addLayout(each)
+        self._bar_parts, self._bar_plan = {}, None
+
+        def part(name):
+            widget = self._bar_parts[name] = QWidget(bar)
+            row = QHBoxLayout(widget)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+            return row
+        row = part("title")
         self.title_edit = QLineEdit()
         self.title_edit.setObjectName("EaselTitle")
         self.title_edit.setPlaceholderText("Untitled Easel")
         self.title_edit.setFixedWidth(180)
         self.title_edit.textEdited.connect(lambda _t: (self._save_timer.start(), self.title_changed.emit(self.title)))
         row.addWidget(self.title_edit)
+        row = part("tools")
         self.tool_buttons = QButtonGroup(self)
         for name, icon, tip, _key in TOOLS:
             button = self._tool_button(icon, tip)
@@ -583,11 +613,13 @@ class EaselView(QWidget):
             self.tool_buttons.addButton(button)
             button.setProperty("tool", name)
             row.addWidget(button)
-        row.addSpacing(6)
+        row = part("colors")
         self.color_buttons = QButtonGroup(self)
         for color in COLORS:
             swatch = QToolButton()
             swatch.setObjectName("EaselSwatch")
+            swatch.setAccessibleName(COLOR_NAMES.get(color, color))
+            swatch.setToolTip(COLOR_NAMES.get(color, color))
             swatch.setCheckable(True)
             swatch.setChecked(color == self.color)
             swatch.setFixedSize(18, 18)
@@ -595,7 +627,7 @@ class EaselView(QWidget):
             swatch.clicked.connect(lambda _=False, c=color: self.set_color(c))
             self.color_buttons.addButton(swatch)
             row.addWidget(swatch)
-        row.addSpacing(6)
+        row = part("actions")
         row.addWidget(self._tool_button("ph.arrow-counter-clockwise", "Undo (⌘Z)", self.undo))
         row.addWidget(self._tool_button("ph.arrows-out", "Fit everything (⌘0)", self.fit))
         share = self._tool_button("ph.export", "Copy or save the easel")
@@ -608,7 +640,27 @@ class EaselView(QWidget):
         share.setMenu(menu)
         share.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0; }")
         row.addWidget(share)
-        bar.adjustSize()
+        self._arrange()
+
+    def _arrange(self):
+        """The toolbar in as few rows as it fits in (it ran off the page's edge, its colors and Save with it)."""
+        sizes = {name: widget.sizeHint().width() for name, widget in self._bar_parts.items()}
+        room = self.width() - 16 - 22  # (either side of it, and its own margins)
+        plan = next((p for p in BAR_PLANS
+                     if max(sum(sizes[n] for n in row) + 10 * (len(row) - 1) for row in p) <= room), BAR_PLANS[-1])
+        if plan is not self._bar_plan:
+            self._bar_plan = plan
+            for i, layout in enumerate(self._bar_rows):
+                while layout.count():
+                    layout.takeAt(0)
+            for layout, names in zip(self._bar_rows, plan):
+                for name in names:
+                    layout.addWidget(self._bar_parts[name])
+                if len(plan) > 1:
+                    layout.insertStretch(1 if len(names) > 1 else -1)
+            self.toolbar.layout().invalidate()
+            self.toolbar.layout().activate()
+        self.toolbar.adjustSize()
 
     def _tool_button(self, icon, tip, slot=None):
         button = QToolButton()
@@ -616,6 +668,7 @@ class EaselView(QWidget):
         button.setIcon(qta.icon(icon, color="#374151", color_on="white"))
         button.setIconSize(QSize(16, 16))
         button.setToolTip(tip)
+        button.own_keys = True
         if slot:
             button.clicked.connect(slot)
         return button
@@ -625,7 +678,7 @@ class EaselView(QWidget):
         super().hideEvent(event)
 
     def resizeEvent(self, event):
-        self.toolbar.adjustSize()
+        self._arrange()
         self.toolbar.move(max((self.width() - self.toolbar.width()) // 2, 8), 14)
         self.toolbar.raise_()
         super().resizeEvent(event)
@@ -718,7 +771,15 @@ class EaselView(QWidget):
             self.canvas.scale(factor, factor)
             self.scene.update_handles()  # (they stay the same size on screen)
 
+    def _make_room(self):
+        """The canvas reaches past everything on it: captures go one under another, and past the end of it, about the
+        seventh, they couldn't be scrolled to."""
+        needed = self.scene.sceneRect().united(self.scene.itemsBoundingRect().adjusted(-2000, -2000, 2000, 2000))
+        if needed != self.scene.sceneRect():
+            self.scene.setSceneRect(needed)
+
     def fit(self):
+        self._make_room()
         bounds = self.scene.itemsBoundingRect()
         if not bounds.isEmpty():
             self.canvas.fitInView(bounds.adjusted(-60, -80, 60, 60), Qt.AspectRatioMode.KeepAspectRatio)
@@ -754,6 +815,7 @@ class EaselView(QWidget):
             self.scene.addItem(label)
         self.scene.clearSelection()
         item.setSelected(True)
+        self._make_room()
         self.canvas.ensureVisible(item)
         self.save()
         return item
@@ -774,19 +836,37 @@ class EaselView(QWidget):
         self._drop(QApplication.clipboard().mimeData(), None)
 
     def _drop(self, mime, at):
-        if mime.hasImage():
+        pictures = [picture for url in mime.urls() if url.isLocalFile()
+                    and (picture := QImage(url.toLocalFile())).width() > 0]
+        if pictures:  # (the files themselves, before any small picture of them that came along)
+            added, start = [], at
+            for picture in pictures:
+                item = self.add_image(picture, at=at)
+                if item is None:
+                    continue
+                added.append(item)
+                box = item.sceneBoundingRect()  # (side by side, four to a row: all on one spot, they hid each other)
+                if start is None:
+                    start = item.pos()
+                at = QPointF(box.right() + 20, item.pos().y()) if len(added) % 4 else \
+                    QPointF(start.x(), max(i.sceneBoundingRect().bottom() for i in added) + 20)
+            for item in added:
+                item.setSelected(True)  # (all of them, to be moved together)
+        elif mime.hasImage():
             self.add_image(QImage(mime.imageData()), at=at)
         elif mime.hasUrls():
             for url in mime.urls():
-                if url.isLocalFile() and QImage(url.toLocalFile()).width() > 0:
-                    self.add_image(QImage(url.toLocalFile()), at=at)
-                elif not url.isLocalFile():  # a link: as a text card you can double-click
-                    text = _movable(QGraphicsTextItem(url.toString()), "text")
-                    if url.scheme().lower() in ("http", "https"):  # (a page's drag can carry any address: only the web opens)
-                        text.setDefaultTextColor(QColor("#2563eb"))
-                        text.setData(SOURCE, url.toString())
-                    text.setPos(at or self.canvas.mapToScene(self.canvas.viewport().rect().center()))
-                    self.scene.addItem(text)
+                if url.isLocalFile():
+                    continue
+                # a link: as a text card you can double-click
+                text = _movable(QGraphicsTextItem(url.toString()), "text")
+                if url.scheme().lower() in ("http", "https"):  # (a page's drag can carry any address: only the web opens)
+                    text.setDefaultTextColor(QColor("#2563eb"))
+                    text.setData(SOURCE, url.toString())
+                at = at or self.canvas.mapToScene(self.canvas.viewport().rect().center())
+                text.setPos(at)
+                self.scene.addItem(text)
+                at = at + QPointF(0, text.boundingRect().height() + 6)  # (the next one under it)
         elif mime.hasText() and mime.text().strip():
             text = _movable(QGraphicsTextItem(mime.text().strip()), "text")
             text.setFont(QFont("Helvetica Neue", 16))
@@ -875,13 +955,13 @@ class EaselView(QWidget):
             self.scene.focusItem().clearFocus()
         bounds = QRectF()
         for item in self.scene.items():
-            if item.data(KIND) is not None and item.parentItem() is None:
+            if item.data(KIND) is not None and item.parentItem() is None and not _blank(item):
                 # (a note's text can run past the note: that's part of what's on the easel)
                 bounds = bounds.united(item.sceneBoundingRect()).united(item.mapRectToScene(item.childrenBoundingRect()))
         return bounds.adjusted(-EXPORT_MARGIN, -EXPORT_MARGIN, EXPORT_MARGIN, EXPORT_MARGIN) if not bounds.isEmpty() else bounds
 
     def is_empty(self) -> bool:
-        return not any(item.data(KIND) is not None for item in self.scene.items())
+        return not any(item.data(KIND) is not None and not _blank(item) for item in self.scene.items())
 
     def render_image(self, scale=2.0) -> QImage | None:
         """The whole easel as a picture (at `scale`: 2 is sharp on a Retina screen), or None if it's empty."""
@@ -931,7 +1011,7 @@ class EaselView(QWidget):
         items = []
         # Bottom first (by z, then stacking order), so loading adds them back in the same order
         for item in self.scene.items(Qt.SortOrder.AscendingOrder):
-            if item.data(KIND) is not None and item.parentItem() is None:
+            if item.data(KIND) is not None and item.parentItem() is None and not _blank(item):
                 items.append(self._entry(item))
         return {"title": self.title_edit.text().strip(), "items": items}
 
@@ -967,6 +1047,7 @@ class EaselView(QWidget):
         self.title_edit.setText(data.get("title", ""))
         for entry in data.get("items", []):
             self._add_entry(entry)
+        self._make_room()
         self._loading = False
 
     def _add_entry(self, entry):
@@ -1039,6 +1120,7 @@ class EaselView(QWidget):
         self._save_timer.stop()
         if self.scene._resizing is not None or self.scene._turning is not None:  # (once, when the drag ends)
             return
+        self._make_room()  # (for what's been moved or drawn)
         state = json.dumps(self.to_dict())
         if self._history and state == self._history[-1]:
             return
@@ -1061,7 +1143,10 @@ class EaselView(QWidget):
             self._restore(self._history[-1])
 
     def redo(self):
-        if self._future and not self._dragging():
+        if self._editing_text() or self._dragging():
+            return
+        self.save()  # (something drawn since the undo is a step of its own: there's nothing to redo then, and it stays)
+        if self._future:
             state = self._future.pop()
             self._history.append(state)
             self._restore(state)

@@ -27,7 +27,7 @@ def test_the_day_you_started_opens_its_eclipse(window, monkeypatch):
         started = lambda: next((r for r in rows() if r["title"].startswith("Started with")), None)
         assert wait_until(started, 5)
         control = started()["control"]
-        assert (control["type"], control["style"], control["text"]) == ("button", "link", "October 17, 2026 ↗")
+        assert (control["type"], control["style"], control["text"]) == ("button", "link", "The 1781 Eclipse ↗")
         settings_window._act("press", {"id": control["id"]})
         assert opened == [mc.eclipse_on(mc.date(2026, 10, 17)).page]
         if shots := os.environ.get("NATIVE_SHOTS"):

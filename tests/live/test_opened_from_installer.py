@@ -1,11 +1,15 @@
 """The offer to move to Applications, in a real window (nothing's quit, opened or put in the real Applications)."""
 
+import sys
+
 import pytest
 
 from browser import move_to_applications as move
 from browser import prompts, release_update
 from tests.live.conftest import wait_until
 from tests.test_release_update import _app
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's Applications folder")
 
 
 @pytest.fixture

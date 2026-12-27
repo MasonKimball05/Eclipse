@@ -3,27 +3,41 @@
 # tab shows its preview straight away, the way tooltips do. The pictures are the small ones the
 # window keeps for the ⌃Tab switcher, so previews cost nothing until you look at one. Under the title: the
 # site, whether the tab's asleep or kept awake, and how much memory its page is using. A tab that's playing something, or
-# has it paused, gets a Play/Pause button too, and its card stays while the pointer goes over to it.
+# has it paused, gets a Play/Pause button too. Along the foot are Pin (a menu: pin, Favorites, folders), Split View and Ask
+# About This Page, as in Dia: the card stays while the pointer's on its way over to them (_heading_over), and still changes
+# at once as it runs down the tabs. Favorites have one too.
 
 import html
 
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QUrl, QUrlQuery
-from PyQt6.QtGui import QFontMetrics, QPainter, QPainterPath, QPixmap
+from PyQt6.QtGui import QCursor, QFontMetrics, QImage, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout
 
 import qtawesome as qta
 
 from . import memory, motion
-from .models import display_host
+from .models import FAVORITES, PINNED, display_host
+from .sites import LIVE
 
 SETTING = "tab_previews"
 DELAY_MS = 550  # the pointer resting on a tab before its preview shows
 WARM_MS = 400   # after one goes, how long the next tab's still shows at once
-GRACE_MS = 350  # off the tab, the time to get across to its card's Play button
+GRACE_MS = 350  # off the tab, the time to get across to its card's buttons
 WIDTH = 260
 GAP = 16        # between the sidebar and the card (clear of the page's own edge, too)
 ASPECT = 0.625  # the picture: the top of the page, 16:10
+
+
+def blank(picture) -> bool:
+    """Whether a page's picture is all one color: it hadn't drawn yet. (Told from a small copy, its pixels each a mix of
+    those they stand for: a few words on a page still show.)"""
+    image = picture.toImage().scaled(96, 60, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation).convertToFormat(QImage.Format.Format_RGB32)
+    if image.isNull():
+        return True
+    bits = image.constBits().asstring(image.sizeInBytes())
+    return bits == bits[:4] * (len(bits) // 4)
 
 
 def rounded(picture: QPixmap, width: int, ratio: float, radius=7, shape=ASPECT) -> QPixmap:
@@ -49,49 +63,6 @@ def rounded(picture: QPixmap, width: int, ratio: float, radius=7, shape=ASPECT) 
 # coming up), read from the page that's open, instead of its picture. Read in the page's isolated world; nothing
 # found (the site changed, signed out), and it's the picture as ever.
 LIVE_ITEMS = 4
-LIVE = {
-    "mail": ("Unread", r"""
-        [...document.querySelectorAll('tr.zA.zE')].slice(0, %d).map(row => {
-            const who = row.querySelector('.yX [name], .yX [email], .zF, .yP');
-            const subject = row.querySelector('.bog, .bqe, .y6');
-            return [who && (who.getAttribute('name') || who.textContent), subject && subject.textContent]
-                .filter(Boolean).map(s => s.trim()).join(' — ');
-        }).filter(Boolean)"""),
-    "calendar": ("Coming up", r"""
-        [...document.querySelectorAll('[data-eventid]')].map(chip => {
-            const text = (chip.querySelector('.XuJrye') || chip).textContent || chip.getAttribute('aria-label') || '';
-            return text.split(',').slice(0, 2).map(s => s.trim()).filter(Boolean).join(' · ');
-        }).filter((text, i, all) => text && all.indexOf(text) === i).slice(0, %d)"""),
-    # GitHub's notifications page: the unread ones (all of them, if it marks none), repo and title
-    "github": ("Notifications", r"""
-        (() => {
-            const items = [...document.querySelectorAll('.notifications-list-item')];
-            const unread = items.filter(item => item.classList.contains('notification-unread'));
-            return (unread.length ? unread : items).slice(0, %d).map(item => {
-                const title = item.querySelector('.markdown-title');
-                const repo = item.querySelector('.f6 .text-bold, .f6');
-                const where = repo && repo.textContent.trim().split(/\s+/)[0];
-                return [where, title && title.textContent.trim()].filter(Boolean).join(' — ');
-            }).filter(Boolean);
-        })()"""),
-    # Slack: the channels and messages with something unread, and how many mention you
-    "slack": ("Unread", r"""
-        [...document.querySelectorAll('.p-channel_sidebar__channel--unread')].slice(0, %d).map(channel => {
-            const name = channel.querySelector('.p-channel_sidebar__name');
-            const badge = channel.querySelector('.p-channel_sidebar__badge');
-            const mentions = badge && parseInt(badge.textContent, 10);
-            return name && (name.textContent.trim() +
-                (mentions ? ` · ${mentions} mention${mentions === 1 ? '' : 's'}` : ''));
-        }).filter(Boolean)"""),
-    # YouTube's Watch Later list: the top of it, title and channel
-    "youtube": ("Watch later", r"""
-        [...document.querySelectorAll('ytd-playlist-video-renderer')].slice(0, %d).map(video => {
-            const title = video.querySelector('#video-title');
-            const channel = video.querySelector('ytd-channel-name a, ytd-channel-name #text');
-            return [title && title.textContent.trim(), channel && channel.textContent.trim()]
-                .filter(Boolean).join(' — ');
-        }).filter(Boolean)"""),
-}
 
 
 def live_kind(url: str) -> str | None:
@@ -125,8 +96,6 @@ class TabPreview(QFrame):
         super().__init__(browser)
         self.browser = browser
         self.setObjectName("TabPreview")
-        # (never in the pointer's way, but for one with a Play button: see _set_media)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFixedWidth(WIDTH)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 10)
@@ -162,7 +131,15 @@ class TabPreview(QFrame):
         under.addLayout(words, 1)
         under.addWidget(self.play_btn)
         layout.addLayout(under)
+        layout.addSpacing(5)
+        self.pin_btn, self.split_btn, self.ask_btn = (self._button(act) for act in (self._pin, self._split, self._ask))
+        self.actions_row = QHBoxLayout()
+        self.actions_row.setSpacing(6)
+        for button in (self.pin_btn, self.split_btn, self.ask_btn):
+            self.actions_row.addWidget(button)
+        layout.addLayout(self.actions_row)
         self.row = None
+        self._came_at = QPoint()  # (where the pointer came onto that row)
         self._tab = None  # (the one the card's about: its row is gone once the pointer's off it)
         self._media: tuple = (None, None)  # (the row it was read for, its media paused or not, None: none)
         self._inside = False  # the pointer's on the card itself
@@ -182,13 +159,15 @@ class TabPreview(QFrame):
     def hover(self, row):
         if not self.enabled:
             return
+        over = self._heading_over()
         self.row = row
+        self._came_at = self._pointer()
         self._cool.stop()
         self._grace.stop()
         self._swap.stop()
         self._read_media(row)
-        if self.isVisible() and not self.play_btn.isHidden() and self._tab is not row.tab:
-            # The way to the card's button goes over the tabs under this one: theirs come once the pointer rests on one
+        if self.isVisible() and (over or not self.play_btn.isHidden()) and self._tab is not row.tab:
+            # The way to the card's buttons goes over other tabs: theirs come once the pointer rests on one
             self._swap.start()
         elif self.isVisible() or self._warm:
             self._show()
@@ -199,19 +178,44 @@ class TabPreview(QFrame):
     def leave(self, row):
         if row is not self.row:
             return
+        # (or a tab crossed on the way to another's card; or on the card already, the native sidebar saying so late)
+        over = self._heading_over() or self._out_beside(row) or self._inside or self._tab is not row.tab
         self.row = None
         self._timer.stop()
         self._swap.stop()
-        if self.isVisible() and self.play_btn.isHidden():
+        if self.isVisible() and self.play_btn.isHidden() and not over:
             self._go()
         elif self.isVisible() and not self._inside:
-            self._grace.start()  # (on its way to the button, maybe)
+            self._grace.start()  # (on its way to the buttons, maybe)
+
+    @staticmethod
+    def _pointer() -> QPoint:
+        return QCursor.pos()
+
+    def _heading_over(self) -> bool:
+        """Whether the pointer's crossed its row toward the card, more than up or down past it."""
+        gone = self._pointer() - self._came_at
+        toward = -gone.x() if getattr(self.browser, "sidebar_on_right", False) else gone.x()
+        return toward > 10 and toward > abs(gone.y()) / 2
+
+    def _out_beside(self, row) -> bool:
+        """Whether it left the row by its end at the card, however near that it came onto it."""
+        window, sidebar = self.browser, self.browser.sidebar
+        at = window.mapFromGlobal(self._pointer())
+        top = row.mapTo(window, QPoint(0, 0)).y()
+        edge = sidebar.mapTo(window, QPoint(0, 0)).x()
+        past = at.x() <= edge + 14 if getattr(window, "sidebar_on_right", False) else at.x() >= edge + sidebar.width() - 14
+        return past and top <= at.y() <= top + row.height()
 
     def _go(self):
         self._warm = True
         self._cool.start()
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)  # (going: a click's for the page again)
         motion.fade(self, False, 90)
+
+    def pointed_at(self) -> bool:
+        """The pointer's on the card, or on its way over to it: the sidebar out over the page stays for it."""
+        return self.isVisible() and (self._inside or self._grace.isActive())
 
     def enterEvent(self, event):
         self._inside = True
@@ -249,7 +253,9 @@ class TabPreview(QFrame):
             self.hide()
             return
         self._tab = tab
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
         self._set_media(self._media[1] if self._media[0] is row else None)
+        self._set_actions(tab)
         thumbnail = self.browser.thumbnails.get(tab.id)
         inner = WIDTH - 16
         if thumbnail is not None and not thumbnail.isNull():
@@ -267,7 +273,8 @@ class TabPreview(QFrame):
         metrics = QFontMetrics(self.title.font())
         self.title.setText(metrics.elidedText(tab.label, Qt.TextElideMode.ElideRight, room * 2 - 24))
         sleeping = self.browser.is_sleeping(tab)
-        state = ["Sleeping" if sleeping else "Kept awake" if tab.awake else ""]
+        unread = tab.unread or tab.app_unread
+        state = [f"{unread} unread" if unread else "", "Sleeping" if sleeping else "Kept awake" if tab.awake else ""]
         if not sleeping:
             state.append(memory_text(self.browser, tab))
         host = display_host(tab.url) or tab.url
@@ -279,6 +286,52 @@ class TabPreview(QFrame):
         self.raise_()
         if not self.isVisible() or getattr(self, "_pb_fade_target", True) is False:
             motion.fade(self, True, 120)
+
+    # --- Its buttons -----------------------------------------------------------------------------------------
+
+    def _button(self, act):
+        button = QToolButton()
+        button.setObjectName("TabPreviewAction")
+        button.setFixedHeight(30)
+        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        button.setIconSize(QSize(16, 16))
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(act)
+        return button
+
+    def _set_actions(self, tab):
+        b = self.browser
+        color = b.theme.panel_text
+        kind = (b.store.locate(tab) or (None,))[0]
+        for button, icon, says in ((self.pin_btn, "ph.star-fill" if kind == FAVORITES else "ph.push-pin-fill"
+                                    if kind == PINNED else "ph.push-pin", "Pin, Favorites and Folders"),
+                                   (self.split_btn, "ph.columns", "Open in Split View"),
+                                   (self.ask_btn, "ph.chat-circle", "Ask About This Page")):
+            button.setIcon(qta.icon(icon, color=color))
+            button.setToolTip(says)
+            button.setAccessibleName(says)
+        self.pin_btn.setVisible(kind is not None)
+        self.split_btn.setVisible(b.current_tab is not None and not b.store.split_here(tab))
+        self.ask_btn.setVisible(b.feature("page_chat") is not None and tab.url.startswith(("http://", "https://")))
+
+    def _pin(self):
+        tab, at = self._tab, self.pin_btn.mapToGlobal(QPoint(0, self.pin_btn.height() + 4))
+        self.dismiss()
+        if self.browser.store.locate(tab):  # (it may have been closed meanwhile)
+            self.browser.pin_menu(tab).popup(at)
+
+    def _split(self):
+        tab = self._tab
+        self.dismiss()
+        if self.browser.store.locate(tab):
+            self.browser.add_to_split(tab)
+
+    def _ask(self):
+        tab = self._tab
+        self.dismiss()
+        if self.browser.store.locate(tab):
+            self.browser.activate_tab(tab)
+            self.browser.feature("page_chat").open()
 
     # --- Its Play button -------------------------------------------------------------------------------------
 
@@ -298,8 +351,7 @@ class TabPreview(QFrame):
             player.read_media(row.tab, got)
 
     def _set_media(self, paused):
-        """Its button (paused: True or False), or none (None): then the pointer goes through the card as ever."""
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, paused is None)
+        """Its button (paused: True or False), or none (None)."""
         self.play_btn.setVisible(paused is not None)
         if paused is not None:
             self.play_btn.setIcon(qta.icon("ph.play-fill" if paused else "ph.pause-fill",

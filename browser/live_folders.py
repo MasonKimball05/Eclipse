@@ -21,7 +21,9 @@
 # menu: another device's file could otherwise point git at a folder someone planted, or send your token to
 # their site. What this computer allowed is kept in live_folders_here.json, outside the synced and backed-up data.
 
+import calendar
 import datetime
+import html
 import json
 import os
 import re
@@ -36,11 +38,11 @@ from PyQt6 import sip
 from PyQt6.QtCore import QObject, QThread, QTimer, QUrl, QUrlQuery, pyqtSignal
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
-from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineScript
 
-from . import keychain, macos, storage
+from . import keychain, macos, storage, webengine
 from .downloads import find_tool, install_hint
 from .models import TODAY, Folder, Tab, walk_folders, walk_tabs
+from .shortcuts import for_here
 from .timefmt import portable
 
 DEFAULT_ROOT = "~/projects/GitHub"
@@ -109,7 +111,7 @@ def parse_json_items(data, items_path: str, title_field: str, link: str, base_ur
                          .decode(), link)
         else:
             url = str(dig(row, link) or "")
-        url = urljoin(base_url, url) if base_url and url else url
+        url = _joined(base_url, url) if url else url
         if not url.lower().startswith(("http://", "https://")):
             continue
         if "{" in title_field:  # "{title} · {company}"
@@ -153,25 +155,43 @@ def parse_feed(data: bytes, base_url: str = "") -> tuple[str, list[tuple[str, st
     for element in root.iter():
         tag = _local(element.tag)
         if tag == "title" and not title:
-            title = (element.text or "").strip()
+            title = _feed_title(element)
         if tag not in ("item", "entry"):
             continue
-        item_title, link = "", ""
+        item_title, link, guid = "", "", ""
         for child in element:
             ctag = _local(child.tag)
             if ctag == "title":
-                item_title = " ".join((child.text or "").split())
+                item_title = item_title or _feed_title(child)  # (its own first: a picture in it can have one too)
+            elif ctag == "guid" and child.get("isPermaLink", "true").strip().lower() == "true":
+                guid = (child.text or "").strip()
             elif ctag == "link":
                 href = child.get("href")
                 if href and child.get("rel", "alternate") == "alternate":
                     link = link or href
                 elif child.text and not href:
                     link = child.text.strip()
+        link = link or guid  # (its address, in feeds that give no other)
         if link:
-            link = urljoin(base_url, link) if base_url else link
+            link = _joined(base_url, link)
             if link.lower().startswith(("http://", "https://")):  # not javascript:, file:, note:…
                 items.append((item_title or link, link))
     return title, items[:MAX_FETCH]
+
+
+def _joined(base: str, link: str) -> str:
+    try:
+        return urljoin(base, link) if base else link
+    except ValueError:  # (one address that can't be one: that item's left out, not the whole feed)
+        return ""
+
+
+def _feed_title(element) -> str:
+    """An item's title as it reads: feeds write "Don&#8217;t" in it for a web page to show, and Atom's can be HTML."""
+    text = "".join(element.itertext())
+    if element.get("type") == "html":
+        text = re.sub(r"</?[A-Za-z][^<>]*>", "", text)
+    return " ".join(html.unescape(text).split())
 
 
 class _FeedLinks(HTMLParser):
@@ -186,10 +206,10 @@ class _FeedLinks(HTMLParser):
             self.found.append(a["href"])
 
 
-def find_feed_link(html: str, base: str) -> str | None:
+def find_feed_link(page: str, base: str) -> str | None:
     """A page's advertised feed (<link rel="alternate" type="application/rss+xml">), as an absolute URL."""
     parser = _FeedLinks()
-    parser.feed(html)
+    parser.feed(page)
     return urljoin(base, parser.found[0]) if parser.found else None
 
 
@@ -380,7 +400,7 @@ class LiveFolders(QObject):
 
     def folders(self) -> list[Folder]:
         out = []
-        for space in self.browser.store.spaces:
+        for space in self.browser.store.everywhere:
             out += [f for f in walk_folders(space.pinned) if f.live]
         return out
 
@@ -448,7 +468,7 @@ class LiveFolders(QObject):
                 folder.name = title[:40]
             browser = self.browser
             current = browser.current_tab
-            on_screen = [current, *(browser.store.split_of(current) or [])] if current is not None else []
+            on_screen = [current, *(browser.store.split_here(current) or [])] if current is not None else []
             located = browser.store.locate(folder)
             dropped = apply_items(folder, capped(items, item_limit(folder.live)))
             for tab in dropped:
@@ -482,11 +502,18 @@ class LiveFolders(QObject):
         request.setTransferTimeout(20_000)
         reply = self.network.get(request)
         # (a feed is a few hundred KB at most: one that goes on and on is stopped rather than kept in memory)
-        reply.downloadProgress.connect(lambda received, _total: received > MAX_FEED_BYTES and reply.abort())
+        size = [0]
+
+        def came(received, _total):
+            size[0] = received
+            if received > MAX_FEED_BYTES:
+                reply.abort()
+        reply.downloadProgress.connect(came)
 
         def finished():
             if reply.error() != QNetworkReply.NetworkError.NoError:
-                fail("it's too big to be a feed" if reply.bytesAvailable() > MAX_FEED_BYTES or
+                # (Qt says "canceled" of one that took too long as well)
+                fail("it's too big to be a feed" if size[0] > MAX_FEED_BYTES else "it took too long to answer" if
                      reply.error() == QNetworkReply.NetworkError.OperationCanceledError else reply.errorString())
             else:
                 done(bytes(reply.readAll()), reply.url().toString())
@@ -517,7 +544,7 @@ class LiveFolders(QObject):
     def _token(self, folder, done) -> str | None:
         token = keychain.load(token_account(folder))
         if not token:
-            done([], error="Its token isn't in the Keychain any more: set it again from the folder's menu.")
+            done([], error=for_here("Its token isn't in the Keychain any more: set it again from the folder's menu."))
         return token or None
 
     def _linear(self, folder, done):
@@ -590,12 +617,14 @@ class LiveFolders(QObject):
                     self._feed(feed, done, discovered=True)
                 else:
                     not_there("No feed found at that address.")
+            except Exception:  # (an encoding there's no such thing as, say)
+                not_there("That feed couldn't be read.")
         self._get(known or url, got, not_there)
 
     # Your own apps --------------------------------------------------------------------------------
 
     def _profile_for(self, folder):
-        for space in self.browser.store.spaces:
+        for space in self.browser.store.everywhere:
             if folder in walk_folders(space.pinned):
                 return self.browser.profile_named(space.profile)
         return self.browser.profile
@@ -622,7 +651,7 @@ class LiveFolders(QObject):
             # A token from the Keychain, sent as e.g. "Authorization: Bearer …" or "X-API-Key: …"
             token = keychain.load(token_account(folder))
             if not token:
-                done([], error="Its token isn't in the Keychain any more: set it again from the folder's menu.")
+                done([], error=for_here("Its token isn't in the Keychain any more: set it again from the folder's menu."))
                 return
             header = live.get("header") or "Authorization"
             value = (live.get("prefix", "Bearer ") if header.lower() == "authorization" else "") + token
@@ -651,7 +680,7 @@ class LiveFolders(QObject):
     def read_in_page(self, profile, url, script, done, fail, settle_ms=1500):
         """Load `url` in an unseen page with `profile` (so its logins), wait for it to settle (apps
         render after loading), run `script` in its isolated world, then throw the page away."""
-        page = QWebEnginePage(profile, self)
+        page = webengine.new_page(profile, self)
         state = {"over": False}
         macos.busy(True)  # loading in the background: no App Nap until it's read
 
@@ -671,7 +700,7 @@ class LiveFolders(QObject):
             if ok:
                 state["ok"] = True
                 QTimer.singleShot(settle_ms, lambda: state["over"] or page.runJavaScript(
-                    script, QWebEngineScript.ScriptWorldId.ApplicationWorld, lambda result: finish(result)))
+                    script, webengine.OURS, lambda result: finish(result)))
                 return
             # A sign-in redirect or an app's router often abandons the first load on its way to the real
             # one: only give up if nothing else starts loading soon after
@@ -688,6 +717,8 @@ class LiveFolders(QObject):
             done(upcoming_events(data.decode("utf-8", errors="replace"), final_url))
         except ValueError as error:
             done([], error=str(error))
+        except Exception:  # (never left waiting: this folder wasn't asked for again till Eclipse opened anew)
+            done([], error="That calendar couldn't be read.")
 
     def _repos(self, root, done):
         # git, once per repo: in a thread, then back on the main thread through a queued signal
@@ -904,48 +935,96 @@ def _ics_date(value: str, tzid: str = ""):
 _WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
 
 
+def _rule_days(year: int, month: int, start, parts: dict) -> list[int]:
+    """The days of a month a monthly (or yearly) event is on: "the 2nd Tuesday", "the last Friday", "the 15th"."""
+    length = calendar.monthrange(year, month)[1]
+    days = set()
+    for said in parts.get("BYMONTHDAY", "").split(","):
+        if re.fullmatch(r"[+-]?\d+", said):
+            days.add(int(said) if int(said) > 0 else length + 1 + int(said))
+    if named := re.findall(r"([+-]?\d*)(MO|TU|WE|TH|FR|SA|SU)", parts.get("BYDAY", "")):
+        on = set()
+        for nth, name in named:
+            all_of = [d for d in range(1, length + 1) if datetime.date(year, month, d).weekday() == _WEEKDAYS[name]]
+            n = int(nth) if nth.strip("+-") else 0
+            on.update(all_of if not n else all_of[n - 1:n] if n > 0 else all_of[n:][:1] if -n <= len(all_of) else [])
+        days = days & on if parts.get("BYMONTHDAY") else on  # ("Friday the 13th")
+    elif not days:
+        days = {start.day}
+    found = sorted(d for d in days if 1 <= d <= length)
+    places = [int(p) for p in parts.get("BYSETPOS", "").split(",") if re.fullmatch(r"[+-]?\d+", p) and int(p)]
+    if places:
+        found = sorted({found[p - 1 if p > 0 else p] for p in places if abs(p) <= len(found)})
+    return found
+
+
+def _repeats(start, parts: dict, after, interval: int, end):
+    """Each time a repeating event happens up to `end`, from its first (or, with no count to keep, from just before `after`)."""
+    freq, skip = parts["FREQ"], "COUNT" not in parts
+    months = {int(m) for m in parts.get("BYMONTH", "").split(",") if m.isdigit()}
+    names = {_WEEKDAYS[d[-2:]] for d in parts.get("BYDAY", "").split(",") if d[-2:] in _WEEKDAYS}
+    if freq == "DAILY":
+        n = max(0, (after - start).days // interval) if skip else 0
+        while (moment := start + datetime.timedelta(days=n * interval)) <= end:
+            if (not names or moment.weekday() in names) and (not months or moment.month in months):
+                yield moment
+            n += 1
+    elif freq == "WEEKLY":
+        monday = start - datetime.timedelta(days=start.weekday())
+        n = max(0, (after - monday).days // (7 * interval)) if skip else 0
+        while (week := monday + datetime.timedelta(weeks=n * interval)) <= end:
+            for day in sorted(names or {start.weekday()}):
+                moment = week + datetime.timedelta(days=day)
+                if moment >= start and (not months or moment.month in months):
+                    yield moment
+            n += 1
+    else:  # by the month, which a year is twelve of
+        by = interval * (12 if freq == "YEARLY" else 1)
+        first = start.year * 12 + start.month - 1
+        n = max(0, (after.year * 12 + after.month - 1 - first) // by) if skip else 0
+        while (at := first + n * by) <= end.year * 12 + 11:
+            these = [at] if freq == "MONTHLY" else [at - at % 12 + m - 1 for m in sorted(months or {start.month})]
+            for month in these:
+                if freq == "MONTHLY" and months and month % 12 + 1 not in months:
+                    continue
+                for day in _rule_days(month // 12, month % 12 + 1, start, parts):
+                    moment = start.replace(year=month // 12, month=month % 12 + 1, day=day)
+                    if moment >= start:
+                        yield moment
+            n += 1
+
+
 def next_occurrence(start, rule: str, after, zone=None):
-    """The first time a repeating event (a simple daily or weekly RRULE) happens at or after `after`,
-    or None once it's over. Anything fancier (monthly by weekday…) is taken from its first date.
+    """The first time a repeating event (its RRULE: daily, weekly, monthly or yearly) happens at or after `after`, or
+    None once it's over. Anything fancier (by the hour, a year's 100th day) is taken from its first date.
 
     `start` and `after` are clock times in the event's own `zone` (None: local), and so is the answer: a 9:00
     meeting in New York stays at 9:00 there through daylight saving, however that falls where you are."""
-    parts = dict(p.split("=", 1) for p in rule.upper().split(";") if "=" in p)
+    if start >= after:
+        return start
+    parts = dict(p.strip().split("=", 1) for p in rule.upper().split(";") if "=" in p)
     freq, interval = parts.get("FREQ"), max(int(parts.get("INTERVAL", "1") or 1), 1)
+    if freq not in ("DAILY", "WEEKLY", "MONTHLY", "YEARLY") or "BYYEARDAY" in parts or "BYWEEKNO" in parts or \
+            (freq == "YEARLY" and "BYDAY" in parts and "BYMONTH" not in parts):  # (the year's 20th Monday)
+        return None
     until = _ics_date(parts["UNTIL"]) if "UNTIL" in parts else None
-    if until is not None and zone is not None:
+    if until is not None and len(parts["UNTIL"].strip()) == 8:
+        until += datetime.timedelta(days=1, seconds=-1)  # (a day: all of it)
+    elif until is not None and zone is not None:
         until = until.astimezone(zone).replace(tzinfo=None)  # (local, as the event's clock has it)
     count = int(parts["COUNT"]) if parts.get("COUNT", "").isdigit() else None
-    if freq not in ("DAILY", "WEEKLY") or start >= after:
-        return start if start >= after else None
-    if freq == "DAILY":
-        step = datetime.timedelta(days=interval)
-        n = max(0, -(-(after - start) // step))  # (whole steps to reach it, rounded up)
-        moment = start + n * step
-        if count is not None and n >= count:
+    if count is None:
+        parts.pop("COUNT", None)
+    # (it ends: at the count, the end date, or a hundred years on, for "February 30th")
+    end = min(until or datetime.datetime.max, after + datetime.timedelta(days=36525))
+    seen = 0
+    for moment in _repeats(start, parts, after, interval, end):
+        seen += 1
+        if moment > end or (count is not None and seen > count):
             return None
-    else:
-        days = sorted(_WEEKDAYS[d[-2:]] for d in parts.get("BYDAY", "").split(",") if d[-2:] in _WEEKDAYS) \
-            or [start.weekday()]
-        week0 = start - datetime.timedelta(days=start.weekday())  # the Monday of its first week
-        moment, seen = None, 0
-        for week in range(0, 520 * interval, interval):  # (ten years of weeks is plenty)
-            monday = week0 + datetime.timedelta(weeks=week)
-            for day in days:
-                candidate = monday + datetime.timedelta(days=day)
-                if candidate < start:
-                    continue
-                seen += 1
-                if count is not None and seen > count:
-                    return None
-                if candidate >= after:
-                    moment = candidate
-                    break
-            if moment is not None:
-                break
-    if moment is None or (until is not None and moment > until):
-        return None
-    return moment
+        if moment >= after:
+            return moment
+    return None
 
 
 def _clock_in(value: str, tzid: str, zone):
@@ -958,21 +1037,65 @@ def _clock_in(value: str, tzid: str, zone):
     return moment.replace(tzinfo=own).astimezone(zone).replace(tzinfo=None)
 
 
+def _event_length(event) -> datetime.timedelta:
+    """How long it lasts, by its end or its DURATION (P3D, PT1H30M); a day's event that says neither, the day."""
+    start = _ics_date(event.get("DTSTART", ""), event.get("DTSTART;TZID", ""))
+    end = _ics_date(event.get("DTEND", ""), event.get("DTEND;TZID", ""))
+    least = datetime.timedelta(days=1 if len(event.get("DTSTART", "").strip()) == 8 else 0)
+    if start is not None and end is not None:
+        return max(end - start, least)
+    said = re.fullmatch(r"\+?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?",
+                        event.get("DURATION", "").strip().upper())
+    if not said:
+        return least
+    weeks, days, hours, minutes, seconds = (int(n or 0) for n in said.groups())
+    return max(datetime.timedelta(weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds), least)
+
+
+def _event_start(event, moved, now, lasts=datetime.timedelta()):
+    """(when it starts, or next does, one still on counting: this Mac's time, or None; whether it's all day)."""
+    all_day = len(event.get("DTSTART", "").strip()) == 8
+    start, zone = _ics_moment(event.get("DTSTART", ""), event.get("DTSTART;TZID", ""))
+    if start is not None and event.get("RRULE") and not event.get("RECURRENCE-ID"):
+        # (a weekly meeting that began months ago is still on.) Repeated by its own clock (daylight saving
+        # where it is, not where you are), then made local; not the ones cancelled or moved
+        after = now - max(datetime.timedelta(hours=12), lasts)
+        if all_day:
+            after = now.replace(hour=0, minute=0, second=0, microsecond=0) - datetime.timedelta(days=max(lasts.days - 1, 0))
+        if zone is not None:
+            after = after.astimezone(zone).replace(tzinfo=None)
+        skipped = {_clock_in(value, tzid, zone) for value, tzid in
+                   event.get("EXDATES", []) + moved.get(event.get("UID", ""), [])}
+        first, start = start, next_occurrence(start, event["RRULE"], after, zone)
+        for _ in range(200):
+            if start is None or start not in skipped:
+                break
+            start = next_occurrence(first, event["RRULE"], start + datetime.timedelta(seconds=1), zone)
+    start = None if start is None else _in_local_time(start, zone)
+    return start, all_day
+
+
 def upcoming_events(text: str, base_url: str = "", now=None, days=60) -> list[tuple[str, str]]:
     """[("Mar 3 · Thesis draft due", link)] for the events in the next `days`, soonest first. An event
     with no URL of its own links to the calendar's address, told apart by its UID."""
     if "BEGIN:VCALENDAR" not in text:
         raise ValueError("not a calendar (.ics)")
     now = now or datetime.datetime.now()
-    events, current = [], None
+    events, current, inside = [], None, 0
     for line in _ics_lines(text):
         if line == "BEGIN:VEVENT":
-            current = {}
+            current, inside = {}, 0
+        elif current is not None and line.startswith("BEGIN:"):
+            inside += 1  # (its reminder, which has a summary of its own: "Alarm notification", listed as the event's)
+        elif inside and line.startswith("END:"):
+            inside -= 1
+        elif inside:
+            continue
         elif line == "END:VEVENT" and current is not None:
             events.append(current)
             current = None
-        elif current is not None and ":" in line:
-            key, value = line.split(":", 1)
+        elif current is not None and (parted := re.match(r'((?:[^":]|"[^"]*")*):(.*)', line, re.S)):
+            key, value = parted.groups()  # (not at a colon in quotes: TZID="(UTC-05:00) Eastern Time")
             name, _, params = key.partition(";")
             if name.upper() == "EXDATE":
                 # (a repeat that's been cancelled: one line each, or several in one; kept with its zone)
@@ -991,33 +1114,30 @@ def upcoming_events(text: str, base_url: str = "", now=None, days=60) -> list[tu
             moved.setdefault(event["UID"], []).append((event["RECURRENCE-ID"], event.get("RECURRENCE-ID;TZID", "")))
     items, links = [], set()
     for event in events:
-        all_day = len(event.get("DTSTART", "").strip()) == 8
-        start, zone = _ics_moment(event.get("DTSTART", ""), event.get("DTSTART;TZID", ""))
-        if start is not None and event.get("RRULE") and not event.get("RECURRENCE-ID"):
-            # (a weekly meeting that began months ago is still on.) Repeated by its own clock (daylight saving
-            # where it is, not where you are), then made local; not the ones cancelled or moved
-            after = now - datetime.timedelta(hours=12)
-            if all_day:
-                after = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            if zone is not None:
-                after = after.astimezone(zone).replace(tzinfo=None)
-            skipped = {_clock_in(value, tzid, zone) for value, tzid in
-                       event.get("EXDATES", []) + moved.get(event.get("UID", ""), [])}
-            first, start = start, next_occurrence(start, event["RRULE"], after, zone)
-            for _ in range(200):
-                if start is None or start not in skipped:
-                    break
-                start = next_occurrence(first, event["RRULE"], start + datetime.timedelta(seconds=1), zone)
-        start = None if start is None else _in_local_time(start, zone)
+        if event.get("STATUS", "").strip().upper() == "CANCELLED":
+            continue  # (called off. A repeat that is still says which one it was, above)
+        try:
+            lasts = _event_length(event)
+            found = _event_start(event, moved, now, lasts)
+        except (ValueError, OverflowError, OSError):
+            continue  # (a date that can't be one, year 1 for "none": that event's left out, not the calendar)
+        start, all_day = found
         # (a day's event, a deadline say, is on all that day: by the hour, it went from the folder at noon)
-        on = start is not None and (
-            now.date() <= start.date() <= (now + datetime.timedelta(days=days)).date() if all_day
-            else now - datetime.timedelta(hours=12) <= start <= now + datetime.timedelta(days=days))
+        # (and one of several days, till it's over: "Finals week" went after its first)
+        if start is None:
+            continue
+        last = (start + max(lasts - datetime.timedelta(seconds=1), datetime.timedelta())).date()
+        on = (last >= now.date() and start.date() <= (now + datetime.timedelta(days=days)).date() if all_day
+              else now - max(datetime.timedelta(hours=12), lasts) <= start <= now + datetime.timedelta(days=days))
         if not on:
             continue
-        summary = event.get("SUMMARY", "Event").replace("\\,", ",").replace("\\;", ";").replace("\\n", " ")
+        summary = event.get("SUMMARY", "Event").replace("\\,", ",").replace("\\;", ";").replace("\\n", " ") \
+            .replace("\\N", " ").replace("\\\\", "\\")
         when = start.strftime(portable("%b %-d")) + ("" if (start.hour, start.minute) == (0, 0) else
                                                 start.strftime(portable(" %-I:%M %p")))
+        if all_day and last > start.date():  # ("Dec 24–28", "Dec 30 – Jan 2")
+            when += f"–{last.day}" if (last.year, last.month) == (start.year, start.month) else \
+                " – " + last.strftime(portable("%b %-d"))
         link = event.get("URL", "").strip()
         uid = QUrl.toPercentEncoding(event.get("UID", summary)).data().decode() + start.strftime("-%Y%m%d%H%M")
         if not link.lower().startswith(("http://", "https://")):
@@ -1051,6 +1171,9 @@ def web_url(remote: str) -> str | None:
     remote = remote.strip()
     m = re.match(r"git@([^:]+):(.+?)(?:\.git)?$", remote)
     if m:
+        return f"https://{m.group(1)}/{m.group(2)}"
+    m = re.match(r"ssh://(?:[^@/]+@)?([^:/]+)(?::\d+)?/(.+?)(?:\.git)?/?$", remote)
+    if m:  # (its port is ssh's, not the site's)
         return f"https://{m.group(1)}/{m.group(2)}"
     m = re.match(r"(https?)://(?:[^@/]+@)?(.+?)(?:\.git)?/?$", remote)
     return f"https://{m.group(2)}" if m else None
@@ -1253,7 +1376,7 @@ def trust_existing(store):
     """The first launch with the check: the folders already here were set up before it, so they carry on."""
     if _here_path().exists():
         return
-    allowed = {f.id: reaches(f.live) for space in store.spaces for f in walk_folders(space.pinned) if f.live}
+    allowed = {f.id: reaches(f.live) for space in store.everywhere for f in walk_folders(space.pinned) if f.live}
     storage.write_json(_here_path(), {"allowed": {k: v for k, v in allowed.items() if v}})
 
 

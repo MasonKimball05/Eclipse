@@ -17,12 +17,11 @@ import time
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
 
 import qtawesome as qta
 
-from . import macos, motion, prompt_keys
+from . import macos, motion, password_store, prompt_fit, prompt_keys, webengine
 from .permissions import origin_key
 
 SETTING = "external_apps"  # {origin: [schemes it may open without asking]}
@@ -79,9 +78,6 @@ class ExternalPrompt(QFrame):
         self.closed = False
         self._asked = None  # (the question on the card: asked again, it doesn't start the wait over)
         self.setObjectName("PermissionPrompt")  # (the permission card's look)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(12, 8, 8, 8)
-        row.setSpacing(10)
         self.icon = QLabel()
         self.icon.setPixmap(qta.icon("ph.arrow-square-out", color=manager.browser.theme.accent_text).pixmap(20, 20))
         words = QVBoxLayout()
@@ -92,6 +88,7 @@ class ExternalPrompt(QFrame):
         self.link = QLabel()  # (which link: a page asking twice can't swap it unseen)
         self.link.setObjectName("PromptDetail")
         self.link.setTextFormat(Qt.TextFormat.PlainText)
+        self.link.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)  # (cut to what there's room for)
         words.addWidget(self.text)
         words.addWidget(self.link)
         self.cancel_button = QPushButton("Cancel")
@@ -102,25 +99,30 @@ class ExternalPrompt(QFrame):
         self.cancel_button.clicked.connect(lambda: manager.answer(self, False))
         self.always_button.clicked.connect(lambda: manager.answer(self, True, always=True))
         self.open_button.clicked.connect(lambda: manager.answer(self, True))
-        row.addWidget(self.icon)
-        row.addLayout(words, 1)
-        row.addWidget(self.cancel_button)
-        row.addWidget(self.always_button)
-        row.addWidget(self.open_button)
+        self.words, self.buttons = QHBoxLayout(), QHBoxLayout()
+        self.words.setSpacing(10)
+        self.words.addWidget(self.icon)
+        self.words.addLayout(words, 1)
+        self.buttons.setSpacing(10)
+        for button in (self.cancel_button, self.always_button, self.open_button):
+            self.buttons.addWidget(button)
+        prompt_fit.rows(self, self.words, self.buttons)
         # One timer, started again by every new question, so an earlier one can't arm a later one
         self._arm = QTimer(self, singleShot=True, interval=ARM_MS, timeout=self._armed)
         host.installEventFilter(self)
+        prompt_fit.make_way(self, host)
         view.installEventFilter(self)  # (it shows, hides and moves with its own page)
 
     def ask(self, url: QUrl, origin: str, app: str, private: bool, own=True, redirect=False):
         """`own`: the page itself asked; otherwise a frame in it did, or (`redirect`) a link from it is
         being sent on to the app by another site."""
         self.url, self.origin = url, origin if own else ""
+        self.asked_on = self.view.url().host()  # (the page's site, whoever in it asked)
         site = QUrl(origin).host().removeprefix("www.") or "This page"
-        self.text.setText(f"{site} wants to open {app}" if own else
-                          f"A link from {site} wants to open {app}" if redirect else
-                          f"A frame on {site} wants to open {app}")
-        self.link.setText(short_link(url))
+        said = prompt_fit.breakable(site)
+        self.text.setText(f"{said} wants to open {app}" if own else
+                          f"A link from {said} wants to open {app}" if redirect else
+                          f"A frame on {said} wants to open {app}")
         self.setToolTip(url.toString()[:300])
         self.always_button.setToolTip(f"Open it, and let {site} open {url.scheme()}: links from now on without asking")
         self.always_button.setVisible(own and bool(origin) and not private  # (a private window remembers nothing)
@@ -145,15 +147,20 @@ class ExternalPrompt(QFrame):
             return  # (answered: a layout change queued for its page doesn't bring it back)
         corner = self.view.mapTo(self.host_widget, QPoint(0, 0)) if self.host_widget.isAncestorOf(self.view) else QPoint()
         room = self.view.width() if self.host_widget.isAncestorOf(self.view) else self.host_widget.width()
-        self.setFixedWidth(max(min(560, room - 24), 260))
-        self.adjustSize()
-        self.move(corner.x() + (room - self.width()) // 2, corner.y() + 12)
-        if self.view.isVisible() and not self.isVisible() and not getattr(self, "_shown_once", False):
+        start, room = prompt_fit.clear(self.host_widget, corner.x(), room)
+        prompt_fit.fit(self, self.words, self.buttons, self.icon, max(min(560, room - 24), 280))
+        self.layout().activate()
+        self.link.setText(self.link.fontMetrics().elidedText(short_link(self.url), Qt.TextElideMode.ElideRight,
+                                                             max(self.link.width(), 60)))
+        left = start + (room - self.width()) // 2
+        prompt_fit.put(self, QPoint(left, prompt_fit.below_find(self.host_widget, left, self.width(),
+                                                                corner.y() + prompt_fit.TOP)))
+        if webengine.in_sight(self.view) and not self.isVisible() and not getattr(self, "_shown_once", False):
             self._shown_once = True
             motion.fade(self, True, motion.NORMAL)
             prompt_keys.shown(self)  # (VoiceOver says it; ⌥⇧⌘A reaches it)
         else:
-            self.setVisible(self.view.isVisible())
+            self.setVisible(webengine.in_sight(self.view))
         self.raise_()
 
     def eventFilter(self, obj, event):
@@ -171,12 +178,13 @@ class ExternalLinks(QObject):
         self.browser = browser
         self._prompts: dict[int, ExternalPrompt] = {}
         self._declined: dict[tuple[int, str], float] = {}  # (view, scheme): when you said Cancel
+        self._watched: set[int] = set()
         self._opened: dict[int, float] = {}                # view: when an allowed link last opened by itself
 
     def requested(self, page, url: QUrl, main_frame=True, redirect=False):
         """A page tried to open another app's link (it's been refused): ask, or open it if allowed."""
-        view = QWebEngineView.forPage(page)
-        if view is None or sip.isdeleted(view) or not view.isVisible():
+        view = webengine.view_of(page)
+        if view is None or sip.isdeleted(view) or not webengine.in_sight(view):
             return  # (a page in the background doesn't get to ask)
         owner = view.window()
         if owner is not self.browser and isinstance(getattr(owner, "external_links", None), ExternalLinks):
@@ -203,7 +211,20 @@ class ExternalLinks(QObject):
         if prompt is None or sip.isdeleted(prompt):
             prompt = self._prompts[id(view)] = ExternalPrompt(self, view, self._host_for(view))
             view.destroyed.connect(lambda _=None, key=id(view): self._forget(key))
+            if hasattr(view, "urlChanged") and id(view) not in self._watched:
+                self._watched.add(id(view))
+                view.urlChanged.connect(lambda url, v=view: self._moved(v, url))
         prompt.ask(url, origin, app, private, own=own, redirect=main_frame and redirect)
+
+    def _moved(self, view, url):
+        """Another site's page now: the last one's question goes with it. (Its own next page, or another part of the same
+        site, as a meeting's link goes through, is still asking.)"""
+        prompt = self._prompts.get(id(view))
+        if prompt is None or sip.isdeleted(prompt):
+            return
+        asked = prompt.asked_on
+        if asked and url.host() and url.host() != asked and not password_store.same_site(url.host(), asked):
+            self._close(id(view))
 
     def _host_for(self, view):
         widget = view
@@ -229,11 +250,12 @@ class ExternalLinks(QObject):
         """A tab came on screen (or went): each card shows only over its own page."""
         for prompt in list(self._prompts.values()):
             if not sip.isdeleted(prompt) and not sip.isdeleted(prompt.view) and not prompt.closed:
-                prompt.setVisible(prompt.view.isVisible())
+                prompt.setVisible(webengine.in_sight(prompt.view))
 
     def _forget(self, key):
         self._close(key)
         self._opened.pop(key, None)
+        self._watched.discard(key)
         for declined in [k for k in self._declined if k[0] == key]:
             del self._declined[declined]
 
@@ -245,5 +267,5 @@ class ExternalLinks(QObject):
                 prompt.host_widget.removeEventFilter(prompt)
             if not sip.isdeleted(prompt.view):
                 prompt.view.removeEventFilter(prompt)
-            prompt.hide()  # (gone now, not whenever it's deleted)
+            motion.leave(prompt)  # (gone now, not whenever it's deleted)
             prompt.deleteLater()

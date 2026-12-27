@@ -7,18 +7,21 @@
 # puts it on the clipboard, for a message or an email instead.
 
 import datetime
+import os
 import platform
 import re
 import plistlib
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlencode
 
-from PyQt6.QtCore import QT_VERSION_STR, Qt
+from PyQt6.QtCore import QT_VERSION_STR, QObject, Qt
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
                              QWidget)
 
-from . import brand, verified
+from . import brand, native, verified
 from .crash import logs_dir
 from .motion import FadesIn
 from .theme import stylesheet
@@ -56,10 +59,25 @@ def _recent(path: Path) -> bool:
         return False
 
 
+def system() -> str:
+    """The system and its version: "macOS 15.2", "Ubuntu 26.04.1 LTS (GNOME, X11)"."""
+    if sys.platform != "linux":
+        return f"macOS {platform.mac_ver()[0] or '?'}"
+    try:
+        name = platform.freedesktop_os_release().get("PRETTY_NAME") or "Linux"
+    except OSError:
+        name = "Linux"
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").rpartition(":")[2]
+    # (which of Linux's two ways of showing windows it's on matters to nearly everything about them)
+    shown = {"xcb": "X11", "wayland": "Wayland"}.get(QGuiApplication.platformName(), "")
+    more = ", ".join(filter(None, (desktop, shown)))
+    return f"{name} ({more})" if more else name
+
+
 def details(folder: Path | None = None) -> str:
     """The technical part: versions, then the recent error log and the newest crash's stack."""
     folder = folder or logs_dir()
-    lines = [f"{brand.NAME} {version()}", f"macOS {platform.mac_ver()[0] or '?'} ({platform.machine()})",
+    lines = [f"{brand.NAME} {version()}", f"{system()} ({platform.machine()})",
              f"Qt {QT_VERSION_STR}", f"Sent {datetime.datetime.now():%Y-%m-%d %H:%M}"]
     errors = folder / "errors.log"
     if _recent(errors):
@@ -93,7 +111,73 @@ def issue_url(title: str, body: str) -> str:
     return f"{ISSUES}?{query(body)}"
 
 
+HEADINGS = {False: ("Send Feedback", "What went wrong, or what would you like? Nothing is sent until you send it."),
+            True: (f"{brand.NAME} quit unexpectedly", "What were you doing when it happened? Anything helps.")}
+
+
+def written(said: str, shown: str) -> str:
+    """What's sent: what you wrote, then the details as they were `shown` ("" to leave them out)."""
+    return (said.strip() or "(nothing written)") + (f"\n\n---\n{shown}" if shown else "")
+
+
+def subject(said: str, crashed: bool) -> str:
+    first = (said.strip().splitlines() or [""])[0][:80]
+    return ("Crash: " if crashed else "Feedback: ") + (first or f"{brand.NAME} {version()}")
+
+
+def copy_report(browser, title, body):
+    QApplication.clipboard().setText(f"{title}\n\n{body}")
+    browser.toast("Report copied: paste it into a message or an email")
+
+
+def start_issue(browser, title, body):
+    browser.open_url(issue_url(title, body))
+    browser.toast("Look it over on GitHub, then Submit (you'll need to be signed in)")
+
+
+class NativeFeedback(QObject):
+    """Send Feedback in a window drawn by SwiftUI (native/Sources/SmallPages.swift)."""
+
+    def __init__(self, browser, crashed=False):
+        super().__init__(browser)
+        self.browser, self.crashed = browser, crashed
+        self.details = details()  # (what's sent is what's shown: not read again when it is)
+        heading, about = HEADINGS[crashed]
+        self.page = native.NativePage({
+            "page": "feedback", "title": "Send Feedback", "heading": heading, "about": about, "details": self.details,
+            "width": 560, "height": 420, "min_width": 460, "min_height": 340, **native.theme_state(browser.theme)}, self)
+        self.page.action.connect(self._act)
+
+    def _act(self, name, event):
+        if name not in ("copy", "issue"):
+            return
+        said = str(event.get("said", ""))
+        body = written(said, self.details if event.get("include") else "")
+        (copy_report if name == "copy" else start_issue)(self.browser, subject(said, self.crashed), body)
+        if name == "issue":
+            self.page.close()
+
+    def show(self):
+        self.page.front()
+
+    raise_ = activateWindow = show
+
+    def isVisible(self) -> bool:
+        return self.page.is_open()
+
+
+def window_for(browser, crashed=False):
+    """Send Feedback, natively where that's built, else Qt's window."""
+    if native.available():
+        made = NativeFeedback(browser, crashed)
+        if made.page.id:
+            return made
+    return FeedbackWindow(browser, crashed)
+
+
 class FeedbackWindow(FadesIn, QWidget):
+    esc_closes = False  # (what you've written would be gone)
+
     def __init__(self, browser, crashed=False):
         super().__init__(None, Qt.WindowType.Window)
         self.browser = browser
@@ -103,21 +187,22 @@ class FeedbackWindow(FadesIn, QWidget):
         self.setStyleSheet(stylesheet(browser.theme))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(520, 460)
+        self.setMinimumSize(440, 380)
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 20, 24, 18)
         v.setSpacing(10)
-        title = QLabel(f"{brand.NAME} quit unexpectedly" if crashed else "Send Feedback")
+        title = QLabel(HEADINGS[crashed][0])
         title.setStyleSheet("font-size: 20px; font-weight: 600;")
         v.addWidget(title)
-        about = QLabel("What were you doing when it happened? Anything helps." if crashed else
-                       "What went wrong, or what would you like? Nothing is sent until you send it.")
+        about = QLabel(HEADINGS[crashed][1])
         about.setObjectName("Hint")
         about.setWordWrap(True)
         v.addWidget(about)
         self.said = QPlainTextEdit()
         self.said.setPlaceholderText("I was… / It would be nice if…")
         v.addWidget(self.said, 1)
-        self.include = QCheckBox("Include technical details: version, macOS, recent error and crash logs")
+        self.include = QCheckBox("Include technical details: version, "
+                                 + ("macOS" if sys.platform == "darwin" else "system") + ", recent error and crash logs")
         self.include.setChecked(True)
         v.addWidget(self.include)
         # (what's sent is what's shown here: read again when sent, log lines written since went that you'd never seen)
@@ -149,18 +234,14 @@ class FeedbackWindow(FadesIn, QWidget):
         v.addLayout(buttons)
 
     def text(self) -> str:
-        body = self.said.toPlainText().strip() or "(nothing written)"
-        return body + ("\n\n---\n" + self.preview.toPlainText() if self.include.isChecked() else "")
+        return written(self.said.toPlainText(), self.preview.toPlainText() if self.include.isChecked() else "")
 
     def title(self) -> str:
-        first = (self.said.toPlainText().strip().splitlines() or [""])[0][:80]
-        return ("Crash: " if self.crashed else "Feedback: ") + (first or f"{brand.NAME} {version()}")
+        return subject(self.said.toPlainText(), self.crashed)
 
     def copy(self):
-        QApplication.clipboard().setText(f"{self.title()}\n\n{self.text()}")
-        self.browser.toast("Report copied: paste it into a message or an email")
+        copy_report(self.browser, self.title(), self.text())
 
     def open_issue(self):
-        self.browser.open_url(issue_url(self.title(), self.text()))
-        self.browser.toast("Look it over on GitHub, then Submit (you'll need to be signed in)")
+        start_issue(self.browser, self.title(), self.text())
         self.close()

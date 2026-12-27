@@ -13,7 +13,7 @@ import json
 
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer
-from PyQt6.QtGui import QKeySequence, QTextDocument
+from PyQt6.QtGui import QKeySequence, QPixmap, QTextDocument
 from PyQt6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton,
                              QScrollArea, QSpinBox, QToolButton, QWidget)
@@ -241,7 +241,8 @@ class NativeSettings(QObject):
     def _control(self, widget) -> dict:
         from .shortcuts import KeyRecorder
         enabled = widget.isEnabled()
-        base = {"id": self._id(widget), "enabled": enabled, "tip": plain(widget.toolTip())}
+        base = {"id": self._id(widget), "enabled": enabled, "tip": plain(widget.toolTip()),
+                "name": plain(widget.accessibleName())}  # (its row's: settings._row)
         if isinstance(widget, QCheckBox) or isinstance(widget, QRadioButton):
             return {**base, "type": "toggle", "checked": widget.isChecked(), "text": plain(widget.text())}
         if isinstance(widget, QComboBox):
@@ -300,7 +301,11 @@ class NativeSettings(QObject):
         size = widget.sizeHint() if widget.width() < 10 else widget.size()
         if widget.size() != size:
             widget.resize(size)
-        image = widget.grab()
+        ratio = widget.devicePixelRatioF()
+        image = QPixmap(size * ratio)
+        image.setDevicePixelRatio(ratio)
+        image.fill(Qt.GlobalColor.transparent)  # (not grab(): it paints Qt's own background, a dark square in light mode)
+        widget.render(image, flags=QWidget.RenderFlag.DrawChildren)
         return {"id": self._id(widget), "type": "picture", "png": png(image), "width": size.width(),
                 "height": size.height(), "enabled": True, "tip": plain(widget.toolTip())}
 

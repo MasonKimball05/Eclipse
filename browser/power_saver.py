@@ -12,24 +12,31 @@ import time
 
 from PyQt6 import sip
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineScript
 
-from . import macos, motion, windows_system
+from . import linux_system, macos, motion, webengine, windows_system
 from .features import Feature
 
 SETTING = "power_saver"
 CHECK_MS = 30 * 1000
 FREEZE_AFTER = 2 * 60   # seconds in the background before a tab's frozen
 SLEEP_MINUTES = 10      # idle tabs sleep after this, at most
-NAME = "Battery saver" if sys.platform == "win32" else "Low Power Mode"  # (what the system calls it)
+NAME = {"win32": "Battery saver", "linux": "Power Saver"}.get(sys.platform, "Low Power Mode")  # (what the system calls it)
+
+
+def known() -> bool:
+    """Whether the system can say it's saving power (on Linux, only one with power modes to pick from)."""
+    return sys.platform != "linux" or linux_system.power_mode() is not None
 
 
 def system_saving() -> bool:
+    if sys.platform == "linux":
+        return linux_system.power_mode() == "power-saver"
     return windows_system.battery_saver_on() if sys.platform == "win32" else macos.low_power()
 
 
 class PowerSaverFeature(Feature):
     name = "power_saver"
+    system_name, known = NAME, staticmethod(known)
 
     def __init__(self, window):
         super().__init__(window)
@@ -63,31 +70,31 @@ class PowerSaverFeature(Feature):
         from .window import TYPED_IN  # (window imports this module)
         for tab in list(self.window.resting_tabs()):
             page = tab.view.page()
-            if page.lifecycleState() == QWebEnginePage.LifecycleState.Active and tab.last_active < cutoff:
+            if webengine.is_awake(page) and tab.last_active < cutoff:
                 # Whether something's typed in it and not sent, asked first: frozen, it can't say, and put to sleep
                 # later (sooner than ever, in Low Power Mode) a half-written comment went with it
-                page.runJavaScript(TYPED_IN, QWebEngineScript.ScriptWorldId.ApplicationWorld,
+                page.runJavaScript(TYPED_IN, webengine.OURS,
                                    lambda typed, t=tab, p=page: self._freeze(t, p, typed))
 
     @staticmethod
     def _freeze(tab, page, typed):
         if sip.isdeleted(page) or getattr(tab.view, "page", lambda: None)() is not page:
             return
-        if page.lifecycleState() == QWebEnginePage.LifecycleState.Active and not tab.view.isVisible():
+        if webengine.is_awake(page) and not tab.view.isVisible():
             tab.typed_when_frozen = typed is True
-            page.setLifecycleState(QWebEnginePage.LifecycleState.Frozen)
+            webengine.freeze(page)
 
     def thaw(self):
         """Low Power Mode's over: frozen tabs carry on (sleeping ones stay asleep until you look at them)."""
         for tab in self.window.store.all_tabs():
             page = tab.view.page() if hasattr(tab.view, "page") else None
-            if page is not None and page.lifecycleState() == QWebEnginePage.LifecycleState.Frozen:
-                page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
+            if page is not None and webengine.is_frozen(page):
+                webengine.wake(page)
 
     def tab_shown(self, tab):
         page = tab.view.page() if tab is not None and hasattr(tab.view, "page") else None
-        if page is not None and page.lifecycleState() == QWebEnginePage.LifecycleState.Frozen:
-            page.setLifecycleState(QWebEnginePage.LifecycleState.Active)  # (a frozen page shown carries on)
+        if page is not None and webengine.is_frozen(page):
+            webengine.wake(page)  # (a frozen page shown carries on)
 
     def setting_changed(self):
         self.check(announce=False)

@@ -176,6 +176,7 @@
         else if (result && typeof result.then === 'function') { pending = true; result.then(sendResponse, () => sendResponse()); }
       }
       if (!pending && !answered) call('runtime.noReply', replyId);
+      else if (!answered) call('runtime.willReply', replyId);
     };
     pb.on('message:' + id, answer(onMessage));
     pb.on('messageExternal:' + id, answer(onMessageExternal));
@@ -270,19 +271,27 @@
         create: (...args) => {
           const info = args.pop() || {};
           const name = args[0] || '';
-          clearTimeout(alarms[name]);
+          clearTimeout(alarms[name] && alarms[name].timer);
           const fire = () => onAlarm._fns.slice().forEach((fn) => fn({ name, scheduledTime: Date.now() }));
           const first = (info.when ? info.when - Date.now() : (info.delayInMinutes ?? info.periodInMinutes ?? 0) * 60000);
-          alarms[name] = setTimeout(function tick() {
-            const self = alarms[name];
+          const self = alarms[name] = { timer: 0 };
+          // A timer waits 24.8 days at most, and one set for longer goes off at once (monthly ones went off nonstop):
+          // the wait is taken in steps
+          const wait = (until) => {
+            const left = Math.max(until - Date.now(), 0);
+            self.timer = setTimeout(() => (left > 0x7fffffff ? wait(until) : ring()), Math.min(left, 0x7fffffff));
+          };
+          const ring = () => {
             fire();
             // Re-arm only if a listener didn't clear (or re-create) the alarm while it was firing
-            if (info.periodInMinutes && alarms[name] === self) alarms[name] = setTimeout(tick, info.periodInMinutes * 60000);
-          }, Math.max(first, 0));
+            if (alarms[name] !== self) return;
+            if (info.periodInMinutes) wait(Date.now() + info.periodInMinutes * 60000);
+          };
+          wait(Date.now() + Math.max(first, 0));
           return Promise.resolve();
         },
-        clear: (name, callback) => { clearTimeout(alarms[name || '']); delete alarms[name || '']; return done(Promise.resolve(true), callback); },
-        clearAll: (callback) => { Object.keys(alarms).forEach((k) => { clearTimeout(alarms[k]); delete alarms[k]; }); return done(Promise.resolve(true), callback); },
+        clear: (name, callback) => { clearTimeout((alarms[name || ''] || {}).timer); delete alarms[name || '']; return done(Promise.resolve(true), callback); },
+        clearAll: (callback) => { Object.keys(alarms).forEach((k) => { clearTimeout(alarms[k].timer); delete alarms[k]; }); return done(Promise.resolve(true), callback); },
         get: (name, callback) => done(Promise.resolve(alarms[name] ? { name } : undefined), callback),
         getAll: (callback) => done(Promise.resolve(Object.keys(alarms).map((name) => ({ name }))), callback),
         onAlarm,
@@ -411,9 +420,18 @@
     // chrome.webRequest: watching requests works; blocking or changing them from a listener doesn't
     // (Qt won't pause a request), and the response-side events never fire
     const webRequestListeners = {};
-    pb.on('webRequest:' + id, ([listenerId, details]) => {
+    pb.on('webRequest:' + id, ([listenerId, details, asked]) => {
       const fn = webRequestListeners[listenerId];
-      if (fn) try { fn(details); } catch (e) { console.error(e); }
+      if (!asked) {
+        if (fn) try { fn(details); } catch (e) { console.error(e); }
+        return;
+      }
+      // A VPN's server wants its password (onAuthRequired): given to a callback (asyncBlocking) or returned
+      const answer = (said) => call('webRequest.answer', asked, said || null);
+      try {
+        const said = fn && fn(details, answer);
+        if (!fn) answer(null); else if (said) Promise.resolve(said).then(answer, () => answer(null));
+      } catch (e) { console.error(e); answer(null); }
     });
     const requestEvent = (name) => {
       const registered = new Map();  // listener → its id(s) in Python
@@ -452,9 +470,38 @@
     for (const name of ['sidePanel', 'tabGroups', 'cookies', 'identity',
                         'privacy', 'management', 'history', 'bookmarks', 'declarativeContent', 'debugger',
                         'contentSettings', 'search', 'sessions', 'topSites', 'tts', 'idle', 'power',
-                        'browsingData', 'proxy', 'gcm', 'instanceID', 'devtools', 'userScripts', 'system']) {
+                        'browsingData', 'gcm', 'instanceID', 'devtools', 'userScripts', 'system']) {
       if (!(name in chrome)) chrome[name] = stub();
     }
+
+    // chrome.proxy: a VPN's one server for every site (vpn.py). Connecting may need Eclipse to restart first, so
+    // set() can wait for an answer. A plain object: Firefox's proxy.onRequest mustn't seem to be here
+    const proxyWaits = {};
+    pb.on('proxyAnswered:' + id, ([number, error]) => {
+      const wait = proxyWaits[number];
+      delete proxyWaits[number];
+      if (wait) error ? wait.no(new Error(error)) : wait.ok();
+    });
+    chrome.proxy = {
+      settings: {
+        get: (_, callback) => done(call('proxy.get'), callback),
+        set: (details, callback) => done(call('proxy.set', (details || {}).value).then((number) =>
+          (number ? new Promise((ok, no) => { proxyWaits[number] = { ok, no }; }) : undefined)), callback),
+        clear: (_, callback) => done(call('proxy.clear'), callback),
+        onChange: makeEvent('proxyChanged:' + id),
+      },
+      onProxyError: makeEvent('proxyError:' + id),
+    };
+    // chrome.privacy: only what video-call code may tell a page, which a protected launch has already settled
+    const webrtc = {
+      get: (_, callback) => done(call('privacy.webrtc'), callback),
+      set: (_, callback) => done(call('privacy.webrtc').then((now) => {
+        if (now.levelOfControl !== 'controlled_by_this_extension') throw new Error("That can't be changed in this browser");
+      }), callback),
+      clear: (_, callback) => done(Promise.resolve(), callback),
+      onChange: makeEvent(null),
+    };
+    chrome.privacy = Object.assign(stub(), { network: Object.assign(stub(), { webRTCIPHandlingPolicy: webrtc }) });
 
     // Long-lived ports: runtime.connect / tabs.connect, answered by onConnect elsewhere
     const fire = (event, ...args) => event._fns.slice().forEach((fn) => { try { fn(...args); } catch (e) { console.error(e); } });

@@ -11,11 +11,13 @@ from PyQt6.QtCore import QEvent, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath
 from PyQt6.QtWidgets import QApplication, QWidget
 
-from . import macos
+from . import macos, native
 from .models import display_host
 from .sidebar import tab_icon
 
 CARD_W, CARD_H, THUMB_H = 200, 156, 118
+WORDS_H = CARD_H - THUMB_H  # (the title and site under each: the same however small the cards are)
+LEAST = 0.7  # (smaller than this, they go onto another row)
 GAP = 14
 REVEAL_MS = 150     # cards appear only if Control is still held after this long
 POLL_MS = 30
@@ -41,6 +43,7 @@ class TabSwitcher(QWidget):
         self.index = 0
         self.active = False
         self._last_step = 0.0
+        self.cards = None  # (drawn by SwiftUI, where that's built: switcher_native.py)
         self.hide()
         self._reveal = QTimer(self, singleShot=True, interval=REVEAL_MS, timeout=self._show_cards)
         self._poll = QTimer(self, interval=POLL_MS, timeout=self._check_keys)
@@ -66,6 +69,8 @@ class TabSwitcher(QWidget):
             QApplication.instance().installEventFilter(self)
         self.index = (self.index + direction) % len(self.tabs)
         self.update()
+        if self.cards is not None:
+            self.cards.move()
         macos.announce(self.said_text())  # (VoiceOver: the page keeps the keyboard, so it heard nothing)
 
     def said_text(self) -> str:
@@ -80,6 +85,13 @@ class TabSwitcher(QWidget):
         if not self.active:
             return
         self.setGeometry(self.parentWidget().rect())
+        if native.available():
+            if self.cards is None:
+                from .switcher_native import NativeCards
+                self.cards = NativeCards(self)
+            if self.cards.ok:
+                self.cards.show()
+                return
         self.show()
         self.raise_()
         self.update()
@@ -100,7 +112,12 @@ class TabSwitcher(QWidget):
         QApplication.instance().removeEventFilter(self)
         for timer in (self._reveal, self._poll):
             timer.stop()
+        if self.cards is not None:
+            self.cards.hide()
         self.hide()
+
+    def isVisible(self) -> bool:
+        return super().isVisible() or (self.cards is not None and self.cards.shown)
 
     def eventFilter(self, obj, event):
         if self.active:
@@ -121,12 +138,31 @@ class TabSwitcher(QWidget):
 
     def _layout(self):
         count = len(self.tabs)
-        total = count * CARD_W + (count - 1) * GAP
-        scale = min(1.0, (self.width() - 80) / total) if total else 1.0
-        w, h, gap = CARD_W * scale, CARD_H * scale, GAP * scale
-        x0 = (self.width() - (count * w + (count - 1) * gap)) / 2
-        y = (self.height() - h) / 2
-        return [QRectF(x0 + i * (w + gap), y, w, h) for i in range(count)]
+        if not count:
+            return []
+
+        def scale(across):
+            rows = -(-count // across)
+            wide = (self.width() - 80) / (across * CARD_W + (across - 1) * GAP)
+            tall = ((self.height() - 80 - (rows - 1) * GAP) / rows - WORDS_H) / THUMB_H
+            return max(min(1.0, wide, tall), 0.1)
+        across = count
+        if scale(count) < LEAST:  # (as few rows as keep them a good size, or else whatever makes them biggest)
+            choices = range(count, 0, -1)
+            across = next((n for n in choices if scale(n) >= LEAST), max(choices, key=scale))
+            across = -(-count // -(-count // across))  # (the rows evened out: 4 and 4, not 6 and 2)
+        size = scale(across)
+        w, h = CARD_W * size, THUMB_H * size + WORDS_H
+        rows = -(-count // across)
+        x0 = (self.width() - (across * w + (across - 1) * GAP)) / 2
+        y0 = (self.height() - (rows * h + (rows - 1) * GAP)) / 2
+        return [QRectF(x0 + i % across * (w + GAP), y0 + i // across * (h + GAP), w, h) for i in range(count)]
+
+    @staticmethod
+    def around(rects) -> QRectF:
+        """What they sit on."""
+        return QRectF(rects[0].left(), rects[0].top(), max(r.right() for r in rects) - rects[0].left(),
+                      rects[-1].bottom() - rects[0].top()).adjusted(-18, -18, 18, 18)
 
     def _card_at(self, pos):
         return next((i for i, r in enumerate(self._layout()) if r.contains(pos)), None)
@@ -140,8 +176,7 @@ class TabSwitcher(QWidget):
         theme = self.browser.theme
         p.fillRect(self.rect(), QColor(0, 0, 0, 70))
         rects = self._layout()
-        panel = QRectF(rects[0].left() - 18, rects[0].top() - 18,
-                       rects[-1].right() - rects[0].left() + 36, rects[0].height() + 36)
+        panel = self.around(rects)
         path = QPainterPath()
         path.addRoundedRect(panel, 18, 18)
         p.fillPath(path, theme.panel)
@@ -149,7 +184,7 @@ class TabSwitcher(QWidget):
             card = QPainterPath()
             card.addRoundedRect(rect, 10, 10)
             p.fillPath(card, QColor(theme.panel).lighter(115) if theme.dark else QColor(theme.panel).darker(103))
-            thumb_rect = QRectF(rect.left() + 6, rect.top() + 6, rect.width() - 12, rect.height() * THUMB_H / CARD_H - 6)
+            thumb_rect = QRectF(rect.left() + 6, rect.top() + 6, rect.width() - 12, rect.height() - WORDS_H - 6)
             thumb = self.browser.thumbnails.get(tab.id)
             p.save()
             clip = QPainterPath()
@@ -163,7 +198,9 @@ class TabSwitcher(QWidget):
                 p.drawPixmap(thumb_rect.topLeft(), scaled,
                              QRectF(0, 0, scaled.width(), min(scaled.height(), thumb_rect.height() * ratio)))
             else:
-                p.fillRect(thumb_rect, QColor(theme.accent).lighter(170))
+                tint = QColor(theme.accent)  # (as native/'s: made lighter instead, most accents came out white)
+                tint.setAlphaF(0.30)
+                p.fillRect(thumb_rect, tint)
                 icon = tab_icon(tab, theme).pixmap(64, 64)
                 p.drawPixmap(QRectF(thumb_rect.center().x() - 16, thumb_rect.center().y() - 16, 32, 32), icon,
                              QRectF(icon.rect()))

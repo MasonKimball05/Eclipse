@@ -14,7 +14,7 @@ import uuid
 
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
 
-from . import storage
+from . import sound, storage
 from .theme import PALETTE
 
 FAVORITES, PINNED, TODAY = "favorites", "pinned", "today"
@@ -48,7 +48,27 @@ def display_host(url: str) -> str:
     return QUrl(url).host().removeprefix("www.")
 
 
-class Tab(QObject):
+class Unknown:
+    """What's saved with a tab, folder or Space that this Eclipse doesn't know (`extra`): something a newer one added.
+    It's saved back as it was: dropped, going back a version for a day lost it for good."""
+    KNOWN: frozenset = frozenset()
+    extra: dict = {}
+
+    def keep_unknown(self, d: dict):
+        extra = {key: value for key, value in d.items() if key not in self.KNOWN}
+        if extra:
+            self.extra = extra
+        return self
+
+
+SESSION_VERSION = 1  # (raise it if what's saved changes so that an older Eclipse would read it wrong)
+
+
+ONE_EDITOR = ("note:", "easel:", "constellation:")  # (tabs that save a file of their own: never two on one)
+
+
+class Tab(Unknown, QObject):
+    KNOWN = frozenset({"id", "url", "title", "home_url", "custom_title", "last_active", "scroll", "awake", "named"})
     # Emitted whenever anything the sidebar draws (title, icon, loaded state) changes
     changed = pyqtSignal()
 
@@ -58,7 +78,8 @@ class Tab(QObject):
         self.url = url
         self.title = title
         self.home_url = home_url          # only pinned tabs and favorites have one
-        self.custom_title = custom_title  # set when the user renames a pinned tab
+        self.custom_title = custom_title  # set when the user renames the tab
+        self.named = False                # (its custom title is one you typed: it stays with it when it's unpinned)
         self.last_active = last_active or time.time()
         self.view = None                  # the WebView, created lazily on first activation
         self.loading = False
@@ -68,6 +89,7 @@ class Tab(QObject):
         self.notified = False             # sent a notification you haven't looked at yet
         self.scroll = None                # {"url", "x", "y"}: where its page was scrolled, to go back to
         self.opened_from = None           # the tab whose menu opened it (Back's last stop), not saved
+        self.came_from = ""               # the address of the page a link in it opened this tab from, not saved
         self.awake = False                # never put to sleep (a dashboard you keep an eye on)
 
     @property
@@ -80,10 +102,11 @@ class Tab(QObject):
 
     def to_dict(self) -> dict:
         return {
-            "id": self.id, "url": self.url, "title": self.title, "home_url": self.home_url,
+            **self.extra, "id": self.id, "url": self.url, "title": self.title, "home_url": self.home_url,
             "custom_title": self.custom_title, "last_active": self.last_active,
             **({"scroll": self.scroll} if self.scroll else {}),
             **({"awake": True} if self.awake else {}),
+            **({"named": True} if self.named and self.custom_title else {}),
         }
 
     @classmethod
@@ -94,11 +117,15 @@ class Tab(QObject):
         if isinstance(scroll, dict) and isinstance(scroll.get("y"), (int, float)):
             tab.scroll = scroll
         tab.awake = d.get("awake") is True
-        return tab
+        tab.named = d.get("named") is True
+        return tab.keep_unknown(d)
 
 
-class Folder:
+
+
+class Folder(Unknown):
     """A group of tabs (and other folders), in a Space's Pinned or Today section."""
+    KNOWN = frozenset({"type", "id", "name", "expanded", "children", "live", "color", "icon"})
 
     def __init__(self, name="New Folder", children=None, folder_id=None, expanded=True, live=None, color=None,
                  icon=None):
@@ -117,7 +144,7 @@ class Folder:
                 child.fresh = (child.home_url or child.url) not in seen
 
     def to_dict(self) -> dict:
-        d = {"type": "folder", "id": self.id, "name": self.name, "expanded": self.expanded,
+        d = {**self.extra, "type": "folder", "id": self.id, "name": self.name, "expanded": self.expanded,
              "children": [n.to_dict() for n in self.children]}
         if self.live:
             d["live"] = self.live
@@ -130,7 +157,7 @@ class Folder:
 def node_from_dict(d: dict):
     if d.get("type") == "folder":
         return Folder(d.get("name", "Folder"), [node_from_dict(c) for c in d.get("children", [])],
-                      d.get("id"), d.get("expanded", True), d.get("live"), d.get("color"), d.get("icon"))
+                      d.get("id"), d.get("expanded", True), d.get("live"), d.get("color"), d.get("icon")).keep_unknown(d)
     return Tab.from_dict(d)
 
 
@@ -180,12 +207,15 @@ def _containing_list(nodes, node):
     return None
 
 
-class Space:
+class Space(Unknown):
+    KNOWN = frozenset({"id", "name", "color", "icon", "emoji", "active_tab_id", "profile", "theme", "start_view", "pinned",
+                       "today"})
+
     def __init__(self, name, color, icon="", space_id=None, pinned=None, today=None, active_tab_id=None,
                  profile="default", theme=None, start_view=None):
         self.id = space_id or new_id()
         self.start_view = start_view  # whether its start page shows (False: turned off here; else it does)
-        self.theme: dict = theme or {}  # extra colors, intensity, light/dark, grain (see theme.py)
+        self.theme: dict = theme or {}  # extra colors, intensity, light/dark, texture (see theme.py)
         self.profile = profile  # which browser profile (cookies, logins) this Space's tabs use
         self.name = name
         self.color = color
@@ -196,7 +226,7 @@ class Space:
 
     def to_dict(self) -> dict:
         return {
-            "id": self.id, "name": self.name, "color": self.color, "icon": self.icon,
+            **self.extra, "id": self.id, "name": self.name, "color": self.color, "icon": self.icon,
             "active_tab_id": self.active_tab_id, "profile": self.profile, "theme": self.theme,
             "start_view": self.start_view,
             "pinned": [t.to_dict() for t in self.pinned],
@@ -208,7 +238,46 @@ class Space:
         return cls(d.get("name", "Space"), d.get("color", PALETTE[0][1]), d.get("icon", d.get("emoji", "")), d.get("id"),
                    [node_from_dict(t) for t in d.get("pinned", [])],
                    [node_from_dict(t) for t in d.get("today", [])],
-                   d.get("active_tab_id"), d.get("profile", "default"), d.get("theme"), d.get("start_view"))
+                   d.get("active_tab_id"), d.get("profile", "default"), d.get("theme"), d.get("start_view")).keep_unknown(d)
+
+
+class Room(Space):
+    """The inside of a Constellation (constellations.py): tabs, Split Views and a last page of its own, as a Space has,
+    but in a Space, not beside them. Its colors, profile and icon are that Space's, whatever they're changed to. Its `front`
+    is the Constellation's own page: always there, and never a row, closed for good or moved."""
+    KNOWN = frozenset({"id", "name", "home", "front", "active_tab_id", "pinned", "today"})
+
+    def __init__(self, room_id, name, store, home_id, front=None, pinned=None, today=None, active_tab_id=None):
+        self.id, self.name, self._store, self.home_id = room_id, name, store, home_id
+        self.front = front or Tab(f"constellation:{room_id}", name)
+        self.pinned: list = pinned or []
+        self.today: list = today or []
+        self.active_tab_id = active_tab_id
+
+    @property
+    def home(self) -> Space:
+        """The Space it's in (the first, if that one's gone)."""
+        spaces = self._store.spaces
+        return next((s for s in spaces if s.id == self.home_id), spaces[0])
+
+    def to_dict(self) -> dict:
+        return {**self.extra, "id": self.id, "name": self.name, "home": self.home.id, "front": self.front.id, "active_tab_id": self.active_tab_id,
+                "pinned": [t.to_dict() for t in self.pinned], "today": [t.to_dict() for t in self.today]}
+
+    @classmethod
+    def from_dict(cls, d: dict, store) -> "Room":
+        front = Tab(f"constellation:{d['id']}", d.get("name", ""), tab_id=d.get("front"))
+        return cls(d["id"], d.get("name", "Constellation"), store, d.get("home"), front,
+                   [node_from_dict(t) for t in d.get("pinned", [])], [node_from_dict(t) for t in d.get("today", [])],
+                   d.get("active_tab_id")).keep_unknown(d)
+
+
+def _of_home(name):
+    return property(lambda self: getattr(self.home, name), lambda self, value: setattr(self.home, name, value))
+
+
+for _name in ("color", "theme", "profile", "icon", "start_view"):
+    setattr(Room, _name, _of_home(_name))
 
 
 SAVE_RETRY_MS = 5000  # (a save that failed: tried again this long after)
@@ -218,6 +287,8 @@ class Store(QObject):
     # Tabs/spaces were added, removed or reordered: the sidebar needs a rebuild
     structure_changed = pyqtSignal()
     save_failed = pyqtSignal(str)  # (your tabs couldn't be saved: why)
+    KNOWN = frozenset({"version", "active_space_id", "favorites", "spaces", "rooms", "archive", "settings", "window_geometry",
+                       "splits", "history"})
 
     def __init__(self, path):
         super().__init__()
@@ -228,28 +299,59 @@ class Store(QObject):
         self._history_timer = QTimer(self, singleShot=True, interval=HISTORY_SAVE_MS,
                                      timeout=lambda: self.save_history(background=True))
         self._history_dirty = False
+        self._unsaved = False  # (something's changed that isn't on the disk yet)
         self._history_writing = threading.Lock()  # (one write at a time, and never an older one over a newer)
         self._history_saves = self._history_written = 0
 
         # If the session file is unreadable (or missing after a crash mid-save), the copy before it
-        data = storage.read_json(path) or storage.read_json(storage.previous_copy(path)) or {}
+        data, whole = self._read(path)
+        self.mended = not whole  # (not as it was last saved: lost, or damaged, or the copy before it. Sync asks)
         self.is_new = not data  # first launch: nothing saved yet
+        self._extra = {key: value for key, value in data.items() if key not in self.KNOWN}  # (as Unknown's)
+        self._saved_as = max(data.get("version") if isinstance(data.get("version"), int) else 1, SESSION_VERSION)
         if data.get("spaces"):
             self.spaces = [Space.from_dict(s) for s in data["spaces"]]
             self.favorites = [Tab.from_dict(t) for t in data.get("favorites", [])]
         else:
             self._seed_defaults()
+        # (An Eclipse from before Constellations had tabs saves the session without them, both sharing one folder: they're
+        # in a file of their own too, taken when the session's lost them, or is lost itself)
+        self.rooms_path = path.with_name("constellation_tabs.json")
+        beside, _all = sound.session(storage.read_json(self.rooms_path) or {})
+        self._rooms_kept = beside.get("rooms")
+        rooms = data["rooms"] if "rooms" in data else self._rooms_kept or []
+        self.rooms: list[Room] = [Room.from_dict(r, self) for r in rooms if isinstance(r, dict) and r.get("id")]
         self.active_space_id = data.get("active_space_id", self.spaces[0].id)
+        if (inside := self.room(self.active_space_id)) is not None:
+            self.active_space_id = inside.home.id  # (a launch opens on a Space, not inside something in it)
         if not self.space(self.active_space_id):
             self.active_space_id = self.spaces[0].id
         self.archive: list[dict] = data.get("archive", [])
         kept = storage.read_json(self.history_path)
+        kept = sound.session(kept)[0] if kept else None
         self._history: list[dict] = kept.get("history", []) if kept else data.get("history", [])  # (or as it was)
         self._history_dirty = kept is None and bool(data.get("history"))  # (moved to its own file at the next save)
         self.settings: dict = {"archive_after_hours": 12, "sidebar_visible": True, "sidebar_width": 250,
                                **data.get("settings", {})}
         self.window_geometry: str | None = data.get("window_geometry")
         self.splits: list[list[str]] = data.get("splits", [])  # Split View groups of tab ids
+
+    @staticmethod
+    def _read(path) -> tuple[dict, bool]:
+        """(What was saved, without anything damaged in it (sound.py), whether that's all of it as it was last saved.)
+        The file as it was is kept beside it, if it's damaged."""
+        rest = {}  # (settings can be sound where no Space is)
+        for file in (path, storage.previous_copy(path)):
+            found = storage.read_json(file)
+            if not found:
+                continue
+            data, whole = sound.session(found)
+            if not whole:
+                storage.keep_aside(file)
+            if data.get("spaces"):
+                return data, whole and file == path
+            rest = rest or data
+        return rest, False
 
     def _seed_defaults(self):
         self.spaces = [Space("Personal", PALETTE[0][1]), Space("Work", PALETTE[1][1])]
@@ -260,6 +362,7 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
 
     def schedule_save(self):
         # Coalesce bursts of changes (e.g. a page updating its title repeatedly) into one write
+        self._unsaved = True
         self._save_timer.start()
 
     @property
@@ -304,33 +407,54 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
             try:
                 storage.write_encoded(self.history_path, text)
             except OSError:
+                self._history_dirty = True  # (a full disk, say: written again with the next change)
                 if not quietly:
                     raise
-                self._history_dirty = True  # (a full disk, say: written again with the next change)
                 return
             self._history_written = number
 
     def flush(self):
         """Save now if a save is waiting (quitting: the window's own save is only made when it's closed, and a
         window put away, hidden while Eclipse keeps running, isn't closed by quitting), history too."""
-        if self._save_timer.isActive():
+        if self._unsaved:  # (or one that failed, and hasn't been tried again yet)
             self.save()
-        self.save_history()
+        self.save_history_too()
+
+    def save_history_too(self):
+        """History, now, as a window closes or Eclipse quits: a full disk is told, and doesn't stop the rest."""
+        try:
+            self.save_history()
+        except OSError as error:
+            self.save_failed.emit(str(error))
 
     def save(self):
         self._save_timer.stop()
+        self._unsaved = False
         try:
             self._write()
         except OSError as error:  # (a full disk, say: told, and tried again, never just lost)
+            self._unsaved = True
             self.save_failed.emit(str(error))
             QTimer.singleShot(SAVE_RETRY_MS, self.schedule_save)
 
+    def saved(self) -> bool:
+        """Everything's on the disk, by the end of this. (False: it can't be, on a full one, say.)"""
+        if self._unsaved:
+            self.save()
+        return not self._unsaved
+
     def _write(self):
+        rooms = [r.to_dict() for r in self.rooms]
+        if rooms != (self._rooms_kept or []):
+            storage.write_json(self.rooms_path, {"rooms": rooms})
+            self._rooms_kept = rooms
         storage.write_json(self.path, {
-            "version": 1,
+            **self._extra,
+            "version": self._saved_as,
             "active_space_id": self.active_space_id,
             "favorites": [t.to_dict() for t in self.favorites],
             "spaces": [s.to_dict() for s in self.spaces],
+            "rooms": rooms,
             "archive": self.archive[:ARCHIVE_LIMIT],
             "settings": self.settings,
             "window_geometry": self.window_geometry,
@@ -347,8 +471,33 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
     def active_space(self) -> Space:
         return self.space(self.active_space_id)
 
+    @property
+    def everywhere(self) -> list[Space]:
+        """Every Space, then the inside of every Constellation: anywhere a tab can be. (`spaces` is your Spaces only.)"""
+        return [*self.spaces, *self.rooms]
+
+    @property
+    def outer_space(self) -> Space:
+        """The Space you're in, or that the Constellation you're in is in."""
+        space = self.active_space
+        return space.home if isinstance(space, Room) else space
+
+    def home_of(self, space) -> Space:
+        """`space`, or the Space it's in if it's the inside of a Constellation."""
+        return space.home if isinstance(space, Room) else space
+
+    def room(self, room_id) -> Room | None:
+        return next((r for r in self.rooms if r.id == room_id), None)
+
+    def rooms_in(self, space) -> list[Room]:
+        return [r for r in self.rooms if r.home is space]
+
+    def is_front(self, node) -> bool:
+        return any(r.front is node for r in self.rooms)
+
     def space(self, space_id) -> Space | None:
-        return next((s for s in self.spaces if s.id == space_id), None)
+        """A Space, or the inside of a Constellation, by its id."""
+        return next((s for s in self.everywhere if s.id == space_id), None)
 
     def tab_list(self, kind, space=None) -> list[Tab]:
         return self.favorites if kind == FAVORITES else getattr(space, kind)
@@ -357,7 +506,10 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
         """(the list holding node, which section it's in, its Space)."""
         if any(n is node for n in self.favorites):
             return self.favorites, FAVORITES, None
-        for space in self.spaces:
+        for room in self.rooms:
+            if room.front is node:
+                return [room.front], PINNED, room  # (a list of its own: nothing goes in or out of it)
+        for space in self.everywhere:
             parent = _containing_list(space.pinned, node)
             if parent is not None:
                 return parent, PINNED, space
@@ -372,7 +524,9 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
 
     def all_tabs(self):
         yield from self.favorites
-        for space in self.spaces:
+        for space in self.everywhere:
+            if isinstance(space, Room):
+                yield space.front
             yield from walk_tabs(space.pinned)
             yield from walk_tabs(space.today)
 
@@ -381,14 +535,14 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
 
     def find_node(self, node_id):
         """A Tab or a Folder by id."""
-        for space in self.spaces:
+        for space in self.everywhere:
             for folder in walk_folders(space.pinned + space.today):
                 if folder.id == node_id:
                     return folder
         return self.find_tab(node_id)
 
     def folder_of(self, node) -> Folder | None:
-        for space in self.spaces:
+        for space in self.everywhere:
             for folder in walk_folders(space.pinned + space.today):
                 if any(n is node for n in folder.children):
                     return folder
@@ -405,7 +559,7 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
                     if found is not False:
                         return found
             return False
-        for space in self.spaces:
+        for space in self.everywhere:
             for section in (space.pinned, space.today):
                 found = find(section, None)
                 if found is not False:
@@ -414,7 +568,8 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
 
     def visible_tabs(self) -> list[Tab]:
         space = self.active_space
-        return self.favorites + list(walk_tabs(space.pinned)) + list(walk_tabs(space.today))
+        front = [space.front] if isinstance(space, Room) else []
+        return self.favorites + front + list(walk_tabs(space.pinned)) + list(walk_tabs(space.today))
 
     # --- Mutations -------------------------------------------------------------
 
@@ -426,6 +581,8 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
 
     def move_tab(self, node, kind, space=None, index=None, folder=None):
         """Move a Tab or Folder. `folder` (pinned only) puts it inside that folder."""
+        if self.is_front(node):
+            return
         if folder is not None and (folder.live or self.live_folder_of(folder)):
             return  # a Live Folder's contents come from its feed; refreshing would drop anything added
         if isinstance(node, Folder) and self.live_folder_of(node):
@@ -461,9 +618,10 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
         else:
             converted = []
         for tab in converted:
-            if kind == TODAY:  # (Today tabs have no home page, nor a pinned name)
-                tab.home_url = None
-                tab.custom_title = None
+            if kind == TODAY:  # (Today tabs have no home page, nor a name but one you gave it: an import's, or a tidied
+                tab.home_url = None  # one, would hide its page's title for good)
+                if not tab.named:
+                    tab.custom_title = None
             elif tab.home_url is None:
                 tab.home_url = tab.url
         # A Today folder it emptied goes (closing its last tab does the same), and so does a folder that held only
@@ -479,6 +637,8 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
 
     def remove_tab(self, node):
         """Remove a Tab or a Folder (with everything inside it)."""
+        if self.is_front(node):
+            return
         found = self._parent(node)
         if found:
             found[0][:] = [n for n in found[0] if n is not node]
@@ -519,27 +679,47 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
             return [(node, shape(node.children) if isinstance(node, Folder) else None) for node in nodes]
         return shape(space.today)
 
-    def restore_today(self, space, shape, archived=()):
+    def restore_today(self, space, shape, archived=()) -> dict:
         """Put Today back the way today_shape() saw it, keeping anything added since (on top), and take
-        those tabs out of the archive again."""
+        those tabs out of the archive again. {a tab's id: the one that has its place now, where that's another}."""
         keep = {id(n) for n, _ in shape}
-        # (one reopened from the archive since is there already, as a new tab: brought back too, it was there twice)
-        there = {t.url for t in walk_tabs([n for n in space.today if id(n) not in keep])}
+        # (one reopened since is there already, as a new tab: brought back too, it was there twice. The new one goes where
+        # the old one was, with the name you'd given it. In a folder made since, it stays there)
+        since = [n for n in space.today if id(n) not in keep]
+        again = {t.url: t for t in since if isinstance(t, Tab) and t.url}
+        there = {t.url for t in walk_tabs(since)} - set(again)
+        instead, skipped = {}, set()
+        # (nor a second editor on a note or board that's open in any Space: the one saved last wrote over the other's)
+        ours = set()
+
+        def walk(saved):
+            for node, children in saved:
+                ours.add(id(node))
+                walk(children or ())
+        walk(shape)
+        there |= {t.url for t in self.all_tabs() if t.url.startswith(ONE_EDITOR) and id(t) not in ours}
 
         def rebuild(saved):
             nodes = []
             for node, children in saved:
                 if isinstance(node, Folder):
                     node.children = rebuild(children)
+                elif (new := again.pop(node.url, None)) is not None:
+                    if node.custom_title and not new.custom_title:
+                        new.custom_title, new.named = node.custom_title, node.named
+                    instead[node.id], node = new, new
                 elif node.url in there:
+                    skipped.add(node.url)
                     continue
                 nodes.append(node)
             return nodes
         restored = rebuild(shape)
-        space.today[:] = [n for n in space.today if id(n) not in keep] + restored
-        gone = {id(entry) for entry in archived}
+        moved = {id(t) for t in instead.values()}
+        space.today[:] = [n for n in since if id(n) not in moved] + restored
+        gone = {id(entry) for entry in archived if entry["url"] not in skipped}
         self.archive[:] = [entry for entry in self.archive if id(entry) not in gone]
         self._changed()
+        return instead
 
     def put_back(self, space, path, node):
         """Put `node` back in Today where node_path() saw it: in the same folders (each brought back too if
@@ -563,12 +743,17 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
 
     def archive_tab(self, tab, space) -> dict | None:
         """Into the archive (a tab with no address just closes); returns its archive entry, if any."""
-        entry = None
-        if tab.url:
-            entry = {"url": tab.url, "title": tab.label, "space_id": space.id, "archived_at": time.time()}
-            self.archive.insert(0, entry)
-            del self.archive[ARCHIVE_LIMIT:]
+        entry = self.archive_entry(tab, space)
         self.remove_tab(tab)
+        return entry
+
+    def archive_entry(self, tab, space) -> dict | None:
+        """`tab` noted in the archive, wherever it is itself (a whole Space may be going). None: it has no address."""
+        if not tab.url:
+            return None
+        entry = {"url": tab.url, "title": tab.label, "space_id": space.id, "archived_at": time.time()}
+        self.archive.insert(0, entry)
+        del self.archive[ARCHIVE_LIMIT:]
         return entry
 
     def stale_today_tabs(self, exclude=()) -> list[tuple[Tab, Space]]:
@@ -586,6 +771,13 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
         self._changed()
         return space
 
+    def add_room(self, room_id, name, home) -> Room:
+        """The inside of a Constellation, in the Space `home`."""
+        room = Room(room_id, name, self, home.id)
+        self.rooms.append(room)
+        self._changed()
+        return room
+
     def remove_space(self, space):
         self.spaces.remove(space)
         if self.active_space_id == space.id:
@@ -602,9 +794,20 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
                 return tabs if len(tabs) >= 2 else None
         return None
 
+    def split_here(self, tab) -> list[Tab] | None:
+        """Its Split View as it's shown in the Space you're in. A Favorite's made in another Space isn't: that Space's
+        tab is beside it there, and here the Favorite is on its own."""
+        split = self.split_of(tab) if tab is not None else None
+        if split is None:
+            return None
+        here = {id(t) for t in self.visible_tabs()}
+        return split if all(id(t) in here for t in split) else None
+
     def add_to_split(self, base, tab, limit=4) -> bool:
         if tab is base or tab.id == base.id:
             return False  # (a tab beside itself: two panes on one page)
+        if self.split_of(base) and not self.split_here(base) and base in self.visible_tabs():
+            self._drop_from_splits(base)  # (a Favorite split in another Space: it's this one's now)
         group = next((g for g in self.splits if base.id in g), None)
         if group is not None and tab.id in group:
             return True
@@ -624,6 +827,19 @@ Tab(url, title, home_url=url) for url, title in DEFAULT_FAVORITES]
 
     def separate_split(self, tab):
         self.splits = [g for g in self.splits if tab.id not in g]
+        self._changed()
+
+    def splits_with(self, tabs) -> list[list[str]]:
+        """The Split Views any of `tabs` is in, as they are now (for put_splits_back)."""
+        ids = {t.id for t in tabs}
+        return [list(g) for g in self.splits if ids & set(g)]
+
+    def put_splits_back(self, groups):
+        """Split Views as they were before some of their tabs went (Undo), those whose tabs are all back and in no other."""
+        for group in groups:
+            left = [g for g in self.splits if not set(g) <= set(group)]  # (the panes that stayed, still side by side)
+            if all(map(self.find_tab, group)) and not any(set(g) & set(group) for g in left):
+                self.splits = [*left, list(group)]
         self._changed()
 
     def _drop_from_splits(self, tab):

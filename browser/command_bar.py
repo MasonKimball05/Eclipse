@@ -15,7 +15,7 @@ from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPaint
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                              QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from . import icons, macos, motion
+from . import icons, macos, motion, native
 from .answers import answer
 
 COPIED_FRESH_SECONDS = 5 * 60
@@ -33,7 +33,8 @@ from .storage import remembered
 from .storage import favicon
 from .sidebar import tab_icon
 from .sidebar_common import PILL_PADDING, repolish
-from .theme import legible, letter_icon, quiet_scrollbars, right_to_left
+from .theme import legible, letter_icon, plain_tip, quiet_scrollbars, right_to_left
+from .theme import ink as as_ink
 
 SEARCH_ENGINES = {
     "google": ("Google", "https://www.google.com/search?q={}"),
@@ -181,10 +182,13 @@ MIN_ROWS = 3  # (however short the window)
 IN_PLACE_OVER, IN_PLACE_LEAST = 4, 300  # opened over the address: smaller (_place_panel)
 BOTTOM_ROOM = 16  # (kept clear below the panel)
 
-_DOMAIN = re.compile(r"^([\w-]+\.)+[a-z]{2,}(:\d+)?([/?#].*)?$", re.IGNORECASE)
+# (endings in other alphabets by name: "你好.世界" is far more often a search)
+_ENDINGS = ("[a-z]{2,}|xn--[a-z0-9-]+|рф|рус|укр|бел|бг|срб|мкд|қаз|мон|онлайн|сайт|москва|ελ|ευ|հայ|გე|ישראל|امارات|السعودية|مصر|"
+            "قطر|المغرب|ایران|भारत|ভারত|இந்தியா|ไทย|한국|닷컴|닷넷|中国|中國|香港|台湾|台灣|新加坡|公司|网络|网址|网站|在线|商城|中文网|みんな|コム")
+_DOMAIN = re.compile(rf"^([\w-]+\.)+({_ENDINGS})(:\d+)?([/?#].*)?$", re.IGNORECASE)
 # This Mac's own servers, as dev tools name them (app.localhost:5173, myapp.test), an IPv6 address, or a machine's
-# bare name with a port (myserver:8080): http, as they rarely have certificates
-_LOCAL = re.compile(r"^(([\w-]+\.)*localhost|127\.0\.0\.1|\[[0-9a-f:.]+\]|([\w-]+\.)+test|[\w-]+:\d+)(:\d+)?([/?#].*)?$",
+# bare name with a port (myserver:8080, but not 16:9): http, as they rarely have certificates
+_LOCAL = re.compile(r"^(([\w-]+\.)*localhost|127\.0\.0\.1|\[[0-9a-f:.]+\]|([\w-]+\.)+test|[\w-]*[^\W\d_][\w-]*:\d+)(:\d+)?([/?#].*)?$",
                     re.IGNORECASE)
 # A router or a machine on your network: 192.168.1.1, 10.0.0.5:8080/admin (http: they rarely have https)
 _IPV4 = re.compile(r"^((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)(:\d+)?([/?#].*)?$")
@@ -195,9 +199,19 @@ _FILE_LIKE = re.compile(r"^[\w-]+\.(js|ts|jsx|tsx|mjs|html?|css|json|ya?ml|toml|
 _SCHEME = re.compile(r"^(https?|file|about|chrome|view-source|data):", re.IGNORECASE)
 
 
+# A paper's own number (10.1038/s41586-020-2649-2, or doi:10…): doi.org has its page
+_DOI = re.compile(r"^(?:doi:\s*)?(10\.\d{4,9}/[^\s\"<>]+)$", re.IGNORECASE)
+_WRAPPED = re.compile(r"^[<\"'“(\[](https?://[^\s<>\"”]+)[>\"'”)\]]$", re.IGNORECASE)  # (a link as mail and papers write one)
+_NOT_A_NAME = re.compile(r"^(tel|sms|fax|callto|sip):", re.IGNORECASE)  # (a phone number, not a machine and its port)
+
+
 def to_url(text: str) -> str | None:
     """Return a URL if the text looks like one, otherwise None (meaning: search for it)."""
     text = text.strip()
+    if doi := _DOI.match(text):
+        return "https://doi.org/" + QUrl.toPercentEncoding(doi.group(1), b"/:;()").data().decode()
+    if wrapped := _WRAPPED.match(text):
+        text = wrapped.group(1)
     path = os.path.expanduser(text)
     if text and (text.startswith("~") or os.path.isabs(path)) and os.path.exists(path):
         # A file on this computer: opened, not sent to a search engine (its folders and your name with it). Any
@@ -206,7 +220,10 @@ def to_url(text: str) -> str | None:
     if not text or " " in text:
         return None
     if _SCHEME.match(text):
-        return text
+        return re.sub(r"^(https?):/{0,3}(?=[^/])", r"\1://", text, flags=re.IGNORECASE)  # (http:/example.com)
+    port = re.search(r":(\d+)(?:[/?#]|$)", text)
+    if _NOT_A_NAME.match(text) or port and int(port.group(1)) > 65535:
+        return None
     if _LOCAL.match(text) or _IPV4.match(text) or _LAN.match(text):
         return "http://" + text
     if _DOMAIN.match(text):
@@ -219,6 +236,12 @@ def looks_like_a_file(text: str) -> bool:
     return bool(_FILE_LIKE.match(text.strip()))
 
 
+def go_to(text: str, engine: str) -> str:
+    """Where Return goes, typed where there's no list to pick from (a Little or private window's address)."""
+    url = None if looks_like_a_file(text) else to_url(text)
+    return url or search_url(text, engine)
+
+
 # Instant Links (like Arc Max's): ⇧↩ goes straight to the best page for what you typed, not a page of results.
 # DuckDuckGo's "\" does it (it sends you on to its top result), whichever search engine you use otherwise.
 INSTANT = "https://duckduckgo.com/?q=%5C{}"
@@ -226,7 +249,7 @@ INSTANT = "https://duckduckgo.com/?q=%5C{}"
 
 def instant_url(text: str) -> str:
     """Where ⇧↩ goes: the address itself if it is one, else the top result for it."""
-    return to_url(text) or INSTANT.format(QUrl.toPercentEncoding(text.strip()).data().decode())
+    return (None if looks_like_a_file(text) else to_url(text)) or INSTANT.format(QUrl.toPercentEncoding(text.strip()).data().decode())
 
 
 def search_url(text: str, engine: str = "google") -> str:
@@ -260,6 +283,11 @@ def runs(title: str, words: list[str]) -> list[tuple[str, bool]]:
 
 
 HINT = 22  # (the Return key at the end of the chosen row: every row keeps its room, so labels don't shift)
+
+
+def long_ones(result) -> str:
+    """The whole of a result that's likely cut short in its row, for its tooltip."""
+    return f"{result.title}\n{result.subtitle}".strip() if len(result.title) + len(result.subtitle) > 64 else ""
 
 
 class ResultDelegate(QStyledItemDelegate):
@@ -299,7 +327,7 @@ class ResultDelegate(QStyledItemDelegate):
         right = rect.right() - 10
         if option.state & QStyle.StateFlag.State_Selected:  # what Return does: this
             hint = QColor(text)
-            hint.setAlphaF(0.6)
+            hint.setAlphaF(as_ink(hint, 0.6))
             qta.icon("ph.arrow-elbow-down-left", color=hint).paint(
                 painter, QRectF(right - 16, rect.center().y() - 8, 16, 16).toRect())
         right -= HINT
@@ -309,7 +337,7 @@ class ResultDelegate(QStyledItemDelegate):
         badge_w = painter.fontMetrics().horizontalAdvance(result.badge) + 16 if result.badge else 0
         if result.badge:
             dim = QColor(text)
-            dim.setAlphaF(0.65)
+            dim.setAlphaF(as_ink(dim, 0.65))
             pill = QRectF(right - badge_w, rect.center().y() - 10, badge_w, 20)
             if result.badge == "Tab":  # (a key to press, not a label: drawn as one)
                 self._soft(painter, pill, 5, text, 0.10)
@@ -347,7 +375,7 @@ class ResultDelegate(QStyledItemDelegate):
             font.setWeight(QFont.Weight.Normal)
             painter.setFont(font)
             dim = QColor(text)
-            dim.setAlphaF(0.5)
+            dim.setAlphaF(as_ink(dim, 0.5))
             painter.setPen(dim)
             sub = painter.fontMetrics().elidedText(result.subtitle, Qt.TextElideMode.ElideRight,
                                                    int(max(right - sub_left, 0)))
@@ -392,6 +420,9 @@ class CommandBar(QWidget):
         self._completion = None  # (the address finished for you as you type: _autocomplete)
         self._ranked_from, self._ranked_at = None, 0.0  # (the history _ranked was made from, and when)
         self._ranked, self._from_history, self._haystacks = [], [], []
+        self.native = None  # (drawn by SwiftUI, where that's built: command_native.py)
+        self.answer_text = ""  # (Claude's, as Markdown, while it's shown)
+        self.panel_top = 0
         self._copied_at = 0.0  # when the clipboard last changed (macOS tells us as the app comes forward)
         QApplication.clipboard().dataChanged.connect(lambda: setattr(self, "_copied_at", time.time()))
         self.setObjectName("CommandBackdrop")
@@ -438,7 +469,7 @@ class CommandBar(QWidget):
         self.list.itemClicked.connect(self._run_item)
         # VoiceOver says the highlighted row: the keyboard stays in the box above, so it never heard the list
         self._say = QTimer(self, singleShot=True, interval=SAY_MS, timeout=self._say_current)
-        self.list.currentRowChanged.connect(lambda _row: self._say.start())
+        self.list.currentRowChanged.connect(lambda _row: (self._say.start(), self._changed()))
         self.highlight_y = None  # where the highlight is while it glides between rows (None: on its row)
         layout.addWidget(self.input)
         layout.addWidget(self.divider)
@@ -549,16 +580,40 @@ class CommandBar(QWidget):
         self._set_site(None)
         self.input.setPlaceholderText("Open a page next to this one…" if mode == "split" else "Search or Enter URL…")
         self._draw_glyph()
-        self._intro = 0.0
-        self.show()
-        self.raise_()
-        motion.animate(self, 0.0, 1.0, self._set_intro, motion.NORMAL, easing=motion.spring())
+        natively = self._natively()
+        if not natively:
+            self._intro = 0.0
+            self.show()
+            self.raise_()
+            motion.animate(self, 0.0, 1.0, self._set_intro, motion.NORMAL, easing=motion.spring())
         self.input.setText(text)
         self.input.selectAll()
         self.input.setFocus()
         self.update_results()
         self._quiet = False
         self._prev_typed = ""  # the starting text is selected, so the first key typed replaces it
+        if natively:
+            self.native.show()
+
+    def _natively(self) -> bool:
+        if not native.available():
+            return False
+        if self.native is None:
+            from .command_native import NativeBar
+            self.native = NativeBar(self)
+        return self.native.ok
+
+    def isVisible(self) -> bool:
+        return super().isVisible() or (self.native is not None and self.native.shown)
+
+    def _changed(self):
+        if self.native is not None:
+            self.native.changed()
+
+    def completing(self) -> bool:
+        """Whether the end of what's in the box is a suggestion, selected, rather than typed."""
+        return self._completion is not None and self.input.hasSelectedText() and \
+            self.input.selectionStart() + len(self.input.selectedText()) == len(self.input.text())
 
     def _draw_glyph(self):
         color = QColor(self.browser.theme.accent_text)
@@ -592,7 +647,10 @@ class CommandBar(QWidget):
 
     def close_bar(self):
         self._cancel_answer()
-        self.hide()
+        if self.native is not None and self.native.shown:
+            self.native.hide()
+        else:
+            motion.leave(self)
         self.input.blockSignals(True)  # (emptied, not typed in: it looked up results for nothing, unseen)
         self.input.clear()
         self.input.blockSignals(False)
@@ -621,7 +679,7 @@ class CommandBar(QWidget):
     def _place_panel(self):
         start, end = self._clear_of_sidebar()
         width = min(680, self.width() - 80, end - start)
-        answering = self.answer.isVisible()
+        answering = not self.answer.isHidden()
         top = int(self.height() * 0.17)
         box_h = self.input.sizeHint().height()
         foot_h = self.foot.sizeHint().height() if self.in_place else 0
@@ -649,9 +707,11 @@ class CommandBar(QWidget):
             left = min(max((self.width() - width) // 2, start), end - width)  # (centered, where that's clear)
         else:
             drop = 0  # (it's the address itself, opening: it doesn't drift)
+        self.panel_top = top
         self.panel.setGeometry(left, top - drop, width, height)
         self.glyph.move(GLYPH_LEFT, (box_h - GLYPH) // 2)
         self._show_tab_hint(width)
+        self._changed()
         self.update()  # (its shadow, drawn here, goes where it goes)
 
     def _show_tab_hint(self, width):
@@ -722,8 +782,7 @@ class CommandBar(QWidget):
     def eventFilter(self, obj, event):
         if obj is self.input and event.type() == QEvent.Type.KeyPress:
             key = event.key()
-            completing = self._completion is not None and self.input.hasSelectedText() and \
-                self.input.selectionStart() + len(self.input.selectedText()) == len(self.input.text())
+            completing = self.completing()
             if key in (Qt.Key.Key_Right, Qt.Key.Key_End) and completing:
                 self.input.deselect()  # take the completion
                 self.input.setCursorPosition(len(self.input.text()))
@@ -758,7 +817,7 @@ class CommandBar(QWidget):
             if key == Qt.Key.Key_Backspace and self.site is not None and not self.input.text():
                 self._set_site(None)
                 return True
-            if self.answer.isVisible() and key in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not self.answer.isHidden() and key in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 # The results are hidden behind an answer: the keys aren't for a row you can't see (Return ran Ask
                 # Claude again, a second paid request; ↓ then Return ran whatever was under it)
                 return True
@@ -813,6 +872,9 @@ class CommandBar(QWidget):
     def _glide_to(self, row):
         """Arrow keys: the highlight slides to the next row instead of jumping (wrapping round from
         the last to the first, it just jumps)."""
+        if self.native is not None and self.native.shown:
+            self.list.setCurrentRow(row)  # (SwiftUI glides its own)
+            return
         old = self.list.currentItem()
         start = self.highlight_y if self.highlight_y is not None else (
             self.list.visualItemRect(old).top() if old is not None else None)
@@ -908,6 +970,7 @@ class CommandBar(QWidget):
         self.ask(shown, ai, prompt)
 
     def _show_answer(self, text):
+        self.answer_text = text
         fit_answer(self.answer, self.panel.width(), text, max_height=int(self.height() * 0.6))
         self._place_panel()
 
@@ -915,6 +978,7 @@ class CommandBar(QWidget):
         if self.request is not None:
             self.request.cancel()
             self.request = None
+        self.answer_text = ""
         self.answer.hide()
 
     def _typed(self) -> str:
@@ -994,11 +1058,13 @@ class CommandBar(QWidget):
 
         # Commands are only offered once the query clearly names one
         if len(q) >= 2:
-            for name, icon, run in self.browser.commands():
+            # (the one it names first, then those starting with it: Settings came after Site Settings)
+            fit = lambda command: (command[0].lower() != q, not command[0].lower().startswith(q))  # noqa: E731
+            for name, icon, run in sorted(self.browser.commands(), key=fit):
                 if q in name.lower():
                     results.append(Result(name, "", "Command", self._icon(icon), run))
 
-        seen = set()
+        seen, words = set(), q.split()
         current = self.browser.current_tab
         copied = None if q or self.mode == "current" else self._copied_link()
         if copied:  # Arc's "paste and go": a link you just copied is the first thing offered
@@ -1008,8 +1074,11 @@ class CommandBar(QWidget):
         for tab in store.all_tabs():
             if tab is current or not tab.url:
                 continue
-            if not q or q in tab.label.lower() or q in tab.url.lower():
-                if not q and tab not in store.visible_tabs():
+            # (its words in any order, as history's are, or only history's copy of it was offered; and by the page's
+            # own title, in a tab you've renamed)
+            if matches_query(words, haystack(f"{tab.label} {tab.title}", tab.url)):
+                # (beside this one, only a tab of this Space: another's took you there, and split nothing)
+                if (not q or self.mode == "split") and tab not in store.visible_tabs():
                     continue
                 seen.add(tab.url)
                 if self.mode == "split":
@@ -1023,7 +1092,6 @@ class CommandBar(QWidget):
         results += self.browser.gather("command_results", self, query, seen)  # (your GitHub repos, by name…)
 
         limit = MAX_ROWS + 4
-        words = q.split()
         for entry, within in zip(self._ranked, self._haystacks):  # most-used first, not just most recent
             if len(results) >= limit:
                 break
@@ -1052,7 +1120,7 @@ class CommandBar(QWidget):
             for entry in store.archive:
                 if len(results) >= limit:
                     break
-                if entry["url"] not in seen and (q in entry["title"].lower() or q in entry["url"].lower()):
+                if entry["url"] not in seen and matches_query(words, haystack(entry["title"], entry["url"])):
                     seen.add(entry["url"])
                     results.append(self._url_result(entry, "Archived"))
 
@@ -1128,6 +1196,8 @@ class CommandBar(QWidget):
             extra = ", ".join(part for part in (result.subtitle, result.badge) if part)
             if extra:
                 item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, extra)
+            if tip := long_ones(result):
+                item.setToolTip(plain_tip(tip))
             self.list.addItem(item)
         if self.list.count():
             self.list.setCurrentRow(0)

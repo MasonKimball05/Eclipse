@@ -1,5 +1,7 @@
 """HTTPS from Eclipse's own Python trusts what macOS trusts (no connection made here)."""
 
+import errno
+import socket
 import ssl
 import sys
 import urllib.error
@@ -23,3 +25,6 @@ def test_failures_are_said_plainly():
     assert net.describe(bad) == "the secure connection couldn't be checked"
     assert net.describe(urllib.error.URLError(TimeoutError("timed out"))) == "it took too long to answer"
     assert net.describe(urllib.error.URLError(OSError(8, "nodename nor servname provided"))) == "you seem to be offline"
+    for gone in (socket.gaierror(-3, "Temporary failure in name resolution"), OSError(errno.ENETUNREACH, "x"), OSError(errno.EHOSTUNREACH, "x")):
+        assert net.describe(urllib.error.URLError(gone)) == "you seem to be offline"
+    assert net.describe(urllib.error.URLError(ConnectionRefusedError(errno.ECONNREFUSED, "x"))) == "the site isn't answering"

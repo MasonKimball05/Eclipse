@@ -459,6 +459,7 @@ def test_a_folder_outlined_to_take_a_tab_leaves_the_room_where_it_is(window, mon
     folder = Folder("Folder", [inside], expanded=False)
     space.pinned, space.today = [top, folder, below, carried], []
     store._changed()
+    monkeypatch.setattr(window, "toggle_folder", lambda _folder: None)  # (held over long enough it opens: not in this)
     body = _native(window, monkeypatch)
     wait_until(lambda: False, 1.0)
     s = _ask(body, {"spots": True})["spots"]
@@ -475,6 +476,7 @@ def test_a_folder_outlined_to_take_a_tab_leaves_the_room_where_it_is(window, mon
     # ...and its middle, where it's drawn now, outlines it with the room left there, however long it's held
     for _ in range(3):
         assert hover(row[1] + 34 + row[3] / 2) == (True, row[1])
+    wait_until(lambda: False, 1.4)  # (past when it would open by itself, and the moment nothing moves as it does)
     # From below: the room under it stays as the pointer comes up onto its middle
     assert abs(hover(row[1] + 34 + row[3] - 3)[1] - (row[1] + row[3])) < 1  # (its bottom: room below it)
     for _ in range(3):
@@ -485,6 +487,38 @@ def test_a_folder_outlined_to_take_a_tab_leaves_the_room_where_it_is(window, mon
                          "height": size.height()})
     assert answer["dropped"] is True
     assert wait_until(lambda: carried in folder.children, 2), [n.title for n in folder.children]
+
+
+def test_a_folder_held_over_opens_and_takes_the_tab_among_its_own(window, monkeypatch):
+    """Held over long enough it springs open, with the room above it still open: a drop on what's inside goes in."""
+    from browser.models import Folder, Tab
+    store = window.store
+    space = store.active_space
+    top, inside, below, carried = (Tab(f"about:blank#{n}", f"Tab {n}") for n in ("top", "in", "below", "carried"))
+    folder = Folder("Folder", [inside], expanded=False)
+    space.pinned, space.today = [top, folder, below, carried], []
+    store._changed()
+    body = _native(window, monkeypatch)
+    wait_until(lambda: False, 1.0)
+    row = _ask(body, {"spots": True})["spots"][f"row {space.id} {folder.id}"]
+    x, size = row[0] + row[2] / 2, body.container.size()
+    body.page.update({"dragging": carried.id})
+
+    def hover(y):
+        return _ask(body, {"hover_only": True, "x": x, "y": y, "width": size.width(), "height": size.height()})["over"]
+    hover(row[1] + 4)  # (room above it)
+    middle = row[1] + 34 + row[3] / 2
+    assert hover(middle) is True
+    assert wait_until(lambda: folder.expanded, 3)
+    wait_until(lambda: False, 0.6)
+    assert hover(middle) is True  # (still on it, not slid out from under the pointer)
+    spots = _ask(body, {"spots": True})["spots"]
+    child = spots[f"row {space.id} {inside.id}"]
+    answer = _ask(body, {"ids": carried.id, "x": x, "y": child[1] + 34 + child[3] * 0.75, "width": size.width(),
+                         "height": size.height()})
+    assert answer["dropped"] is True
+    assert wait_until(lambda: carried in folder.children, 2), [n.title for n in folder.children]
+    assert folder.children == [inside, carried]
 
 
 def test_a_quick_drag_out_of_pinned_lands_where_it_was_let_go(window, monkeypatch):

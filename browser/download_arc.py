@@ -1,18 +1,17 @@
-# The download arc: as a download starts, its file's icon flies in an arc from where you clicked to the search button
-# at the foot of the sidebar (Downloads is in its panel), shrinking as it goes, and the button gives a little bounce as
+# The download arc: as a download starts, its file's icon flies in an arc from where you clicked to the Downloads button
+# at the foot of the sidebar (or the search button, if that's hidden), shrinking as it goes, and the button gives a little bounce as
 # it lands. So you see where it went without reading a toast. (An idea from Zen, which does the same.)
 #
-# Not with the sidebar hidden (there's no button to fly to), not for a private window's downloads (they're not in
+# With the sidebar hidden, to the one in the top bar (downloads_button.py). Not with neither there (nothing to fly to), not for a private window's downloads (they're not in
 # this window), and not with macOS's Reduce Motion, or Low Power Mode, on (motion.reduced()).
 
 import math
 
 from PyQt6.QtCore import QEasingCurve, QFileInfo, QPoint, QPointF, QRect, QSize, Qt
 from PyQt6.QtGui import QCursor, QPainter
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QFileIconProvider, QWidget
 
-from . import motion
+from . import motion, webengine
 from .features import Feature
 
 FLIGHT_MS = 620
@@ -82,11 +81,15 @@ class DownloadArcFeature(Feature):
 
     def download_started(self, item, download):
         window = self.window
-        search = window.feature("search_panel")  # (the button Downloads is behind)
-        button = search.button if search is not None else None
+        # To the Downloads button, or where that's hidden the search button, whose panel has Downloads too
+        downloads, search = (window.feature(name) for name in ("downloads_button", "search_panel"))
+        places = [downloads and downloads.button, search and search.button]
+        if window.sidebar.isHidden() or window.floating_sidebar.active:  # (the top bar's, there for this)
+            places = [downloads and downloads.in_bar] + places
+        button = next((b for b in places if b is not None and b.isVisible()), None)
         page = download.page()
-        view = QWebEngineView.forPage(page) if page is not None else None
-        if motion.reduced() or button is None or not button.isVisible() or view is None or view.window() is not window:
+        view = webengine.view_of(page)
+        if motion.reduced() or button is None or view is None or view.window() is not window:
             return None
         host = window.centralWidget()
         start = QPointF(host.mapFromGlobal(QCursor.pos()))

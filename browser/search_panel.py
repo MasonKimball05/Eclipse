@@ -7,7 +7,7 @@ from PyQt6.QtGui import QColor, QIcon, QPainter, QPen
 from PyQt6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QLineEdit, QListWidget, QListWidgetItem, QStyle,
                              QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from . import screens, storage
+from . import motion, screens, storage
 from .command_bar import haystack, matches_query
 from .features import Feature
 from .icons import symbol
@@ -15,6 +15,7 @@ from .models import display_host, walk_tabs
 from .shortcuts import for_here
 from .sidebar_common import IconButton, tab_icon
 from .theme import letter_icon, quiet_scrollbars, stylesheet
+from .theme import ink as as_ink
 
 FEW, MANY = 5, 50     # (tabs, closed ones and pages of history: before Show All, and after)
 WIDTH, EDGE = 340, 18  # (the panel's; and the room around it for its shadow)
@@ -34,7 +35,7 @@ class _Rows(QStyledItemDelegate):
     def paint(self, painter, option, index):
         text, kind = QColor(self.panel.browser.theme.panel_text), index.data(KIND)
         faint = QColor(text)
-        faint.setAlphaF(0.55)
+        faint.setAlphaF(as_ink(faint, 0.55))
         rect = option.rect
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -76,7 +77,7 @@ class _Rows(QStyledItemDelegate):
         painter.restore()
 
 
-class SearchPanel(QWidget):
+class SearchPanel(motion.FadesIn, QWidget):
     def __init__(self, browser):
         super().__init__(browser, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -123,7 +124,7 @@ class SearchPanel(QWidget):
     def _tabs(self, words):
         """[(title, icon, note, what it does)], last used first; not the one you're on, till you type."""
         browser, store = self.browser, self.browser.store
-        spaces = {id(t): s for s in store.spaces for t in walk_tabs(s.pinned + s.today)}
+        spaces = {id(t): s for s in store.everywhere for t in walk_tabs(s.pinned + s.today)}
         found = []
         for tab in sorted(store.all_tabs(), key=lambda t: t.last_active, reverse=True):
             if (tab is browser.current_tab and not words) or not matches_query(words, haystack(tab.label, tab.url)):
@@ -274,6 +275,10 @@ class SearchPanel(QWidget):
         self.input.setFocus()
 
     def _place(self):
+        # (its layouts first: adjustSize() went by the list as tall as it was before, so with less in it the panel
+        # stayed tall, and the box you're typing in moved to its middle)
+        self.input.parentWidget().layout().activate()
+        self.layout().activate()
         self.adjustSize()
         x = self.anchor.left() - EDGE
         if self.browser.sidebar_on_right:

@@ -2,10 +2,13 @@
 #
 #   23 * 4 + 7          → 99            sqrt(2) / 2, 2^10, 15% of 80, (3+4)*2
 #   5 km in miles       → 3.107 mi      lengths, weights, volumes, temperatures, speeds, data, time
+#   6'2" in cm          → 188 cm        and 1 1/2 cups in ml
 #   time in tokyo       → 4:12 AM Sat   any city in the time-zone database, or "tokyo time"
+#   3pm est in london   → 8:00 PM       a time there, here ("5pm in tokyo": yours, there)
 #   #7c5cff             → a color swatch, with its RGB and HSL
 #
-# Return copies the answer.
+# Return copies the answer, instead of searching: so only what can't be meant as a search is answered ("12 x 12", but
+# not "1920x1080").
 
 import ast
 import datetime
@@ -72,14 +75,18 @@ def calculate(text: str) -> Answer | None:
     q = text.strip().lower().replace("×", "*").replace("÷", "/").replace("^", "**")
     # (thousands' commas only: all of them taken out, "round(3.14159,2)" was round(3.141592), 3)
     q = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", q)
-    q = re.sub(r"^\s*=\s*", "", q)
-    m = re.fullmatch(r"([\d.]+)\s*%\s*of\s*([\d.]+)", q)  # "15% of 80"
+    q = re.sub(r"^\s*=\s*|\s*=\s*$", "", q)  # ("2 + 2 =", as on a calculator)
+    q = re.sub(r"(?<=[\d)])\s+x\s+(?=[\d(.-])", " * ", q)
+    m = re.fullmatch(r"(\d*\.?\d+)\s*%\s*(of|off)\s*(\$?)\s*(\d*\.?\d+)", q)  # "15% of 80", "20% off $50"
     if m:
-        value = float(m.group(1)) / 100 * float(m.group(2))
-        return Answer(_number(value), f"{m.group(1)}% of {m.group(2)}", "math")
+        percent, what, dollars, whole = m.groups()
+        part = float(percent) / 100
+        value = round(float(whole) * (part if what == "of" else 1 - part), 10)
+        said = _number(value) if not dollars else f"-${-value:,.2f}" if value < 0 else f"${value:,.2f}"
+        return Answer(said, f"{percent}% {what} {dollars}{whole}", "math")
     if re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}|(?:\d{3}-)?\d{3}-\d{4}|1-\d{3}-\d{3}-\d{4}|\d{5}-\d{4}|"
-                    r"\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}-\d{1,2}-\d{2,4}|24/7", q):
-        # a date (2024-10-26, 10/26/2024), a phone number (555-1234), a ZIP+4 or "24/7": not a sum. ("1/3" is a sum)
+                    r"\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}-\d{1,2}-\d{2,4}|24/7|10\.\d{4,9}/\d+", q):
+        # a date (2024-10-26, 10/26/2024), a phone number (555-1234), a ZIP+4, "24/7" or a paper's DOI (10.1000/182): not a sum. ("1/3" is a sum)
         return None
     # "200 + 10%" is 220, as everywhere else (and "100 - 20%" 80): taken for 10/100, it was 200.1. Only that alone,
     # where it's plain what the percent is of; mixed into more ("10 - 5 + 10%"), no answer rather than a wrong one
@@ -98,7 +105,8 @@ def calculate(text: str) -> Answer | None:
         value = _eval(ast.parse(q, mode="eval"))
     except (SyntaxError, ValueError, TypeError, ZeroDivisionError, OverflowError, RecursionError):
         return None
-    pretty = text.strip().replace("**", "^").replace("*", "×").replace("/", "÷")
+    pretty = re.sub(r"^\s*=\s*|\s*=\s*$", "", text).strip().replace("**", "^").replace("*", "×").replace("/", "÷")
+    pretty = re.sub(r"(?<=[\d)])\s+[xX]\s+(?=[\d(.-])", " × ", pretty)
     try:
         return Answer(_number(value), pretty, "math")
     except ValueError:
@@ -135,6 +143,27 @@ for names, dim, factor in [
     (("pt", "pint", "pints"), "volume", 0.473176473),
     (("qt", "quart", "quarts"), "volume", 0.946352946),
     (("gal", "gallon", "gallons"), "volume", 3.785411784),
+    (("sq m", "m2", "m²", "square meter", "square meters", "square metre", "square metres"), "area", 1.0),
+    (("sq km", "km2", "km²", "square kilometer", "square kilometers", "square kilometre", "square kilometres"),
+     "area", 1e6),
+    (("sq in", "in2", "in²", "square inch", "square inches"), "area", 0.0254 ** 2),
+    (("sq ft", "sqft", "ft2", "ft²", "square foot", "square feet"), "area", 0.3048 ** 2),
+    (("sq mi", "mi2", "mi²", "square mile", "square miles"), "area", 1609.344 ** 2),
+    (("acre", "acres"), "area", 4046.8564224),
+    (("ha", "hectare", "hectares"), "area", 1e4),
+    (("pa", "pascal", "pascals"), "pressure", 1.0),
+    (("kpa", "kilopascal", "kilopascals"), "pressure", 1e3),
+    (("bar", "bars"), "pressure", 1e5),
+    (("atm", "atmosphere", "atmospheres"), "pressure", 101325.0),
+    (("psi",), "pressure", 6894.757293168),
+    (("mmhg",), "pressure", 133.322387415),
+    (("torr",), "pressure", 101325 / 760),
+    (("j", "joule", "joules"), "energy", 1.0),
+    (("kj", "kilojoule", "kilojoules"), "energy", 1e3),
+    (("cal",), "energy", 4.184),
+    (("kcal", "calorie", "calories", "kilocalorie", "kilocalories"), "energy", 4184.0),  # (a food's Calories)
+    (("wh", "watt hour", "watt hours"), "energy", 3600.0),
+    (("kwh", "kilowatt hour", "kilowatt hours"), "energy", 3.6e6),
     (("m/s", "mps"), "speed", 1.0),
     (("km/h", "kmh", "kph"), "speed", 1 / 3.6),
     (("mph",), "speed", 0.44704),
@@ -159,7 +188,9 @@ for names, dim, factor in [
 # How each unit is written in an answer (the first name in the table above, unless it's here)
 _DISPLAY = {"b": "B", "kb": "KB", "mb": "MB", "gb": "GB", "tb": "TB", "kib": "KiB", "mib": "MiB", "gib": "GiB",
             "cup": "cups", "floz": "fl oz", "knot": "knots", "day": "days", "week": "weeks", "year": "years",
-            "l": "L", "ml": "mL"}
+            "l": "L", "ml": "mL", "acre": "acres", "pa": "Pa", "kpa": "kPa", "mmhg": "mmHg", "torr": "Torr", "j": "J",
+            "kj": "kJ", "wh": "Wh", "kwh": "kWh"}
+_ONE = {"cups": "cup", "knots": "knot", "days": "day", "weeks": "week", "years": "year", "acres": "acre"}
 
 _TEMPS = {"c": "°C", "°c": "°C", "celsius": "°C", "f": "°F", "°f": "°F", "fahrenheit": "°F",
           "k": "K", "kelvin": "K"}
@@ -183,15 +214,40 @@ def _short(value: float) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
+def _amount(value: float, unit: str) -> str:
+    """"1 cup", "2 cups"."""
+    said = _short(value)
+    return f"{said} {_ONE.get(unit, unit) if said == '1' else unit}"
+
+
+def _feet_and_inches(q: str) -> Answer | None:
+    """A height as people say one: 6'2" in cm, 5 foot 10 to meters."""
+    m = re.fullmatch(r"(\d+)\s*(?:'|ft|foot|feet)\s*(\d+(?:\.\d+)?)\s*(?:\"|''|in|inch|inches)?\s+(?:in|to|as|into|=)\s+"
+                     r"([a-z]+)", q)
+    if not m or float(m.group(2)) >= 12 or _UNITS.get(m.group(3), ("",))[0] != "length":
+        return None
+    feet, inches = int(m.group(1)), float(m.group(2))
+    _dim, factor, unit = _UNITS[m.group(3)]
+    return Answer(_amount((feet * 12 + inches) * 0.0254 / factor, _DISPLAY.get(unit, unit)), f"{feet}′ {inches:g}″", "unit")
+
+
 def convert(text: str) -> Answer | None:
-    m = re.fullmatch(r"\s*(-?[\d.,]+)\s*([a-z°/'\" ]+?)\s+(?:in|to|as|into|=)\s+([a-z°/'\" ]+?)\s*", text.lower())
-    if not m:
+    q = text.lower().strip().replace("’", "'").replace("′", "'").replace("”", '"').replace("″", '"')
+    tall = _feet_and_inches(q)
+    if tall is not None:
+        return tall
+    m = re.fullmatch(r"(?:(\d+)\s+)?(?:(\d+)/(\d+)|(-?[\d.,]+))\s*([a-z°/'\" ²]+?|[a-z]+2)\s+(?:in|to|as|into|=)\s+"
+                     r"([a-z°/'\" ²]+?|[a-z]+2)", q)
+    if not m or (m.group(1) and not m.group(2)):
         return None
     try:
-        value = float(m.group(1).replace(",", ""))
-    except ValueError:
+        if m.group(2):  # (a recipe's: 1/2, or 1 1/2)
+            value = int(m.group(1) or 0) + int(m.group(2)) / int(m.group(3))
+        else:
+            value = float(m.group(4).replace(",", ""))
+    except (ValueError, ZeroDivisionError):
         return None
-    src, dst = m.group(2).strip(), m.group(3).strip()
+    src, dst = (re.sub(r"^(?:°|degrees?|deg)\s*(?=[a-z])", "", u.strip()) for u in m.group(5, 6))
     if src in _TEMPS and dst in _TEMPS:
         a, b = _TEMPS[src], _TEMPS[dst]
         result = _from_celsius(_to_celsius(value, a), b)
@@ -199,7 +255,7 @@ def convert(text: str) -> Answer | None:
     if src in _UNITS and dst in _UNITS and _UNITS[src][0] == _UNITS[dst][0]:
         (_dim, f1, s1), (_dim2, f2, s2) = _UNITS[src], _UNITS[dst]
         s1, s2 = _DISPLAY.get(s1, s1), _DISPLAY.get(s2, s2)
-        return Answer(f"{_short(value * f1 / f2)} {s2}", f"{_short(value)} {s1}", "unit")
+        return Answer(_amount(value * f1 / f2, s2), _amount(value, s1), "unit")
     return None
 
 
@@ -265,6 +321,31 @@ def world_time(text: str, now: datetime.datetime | None = None) -> Answer | None
     return Answer(now.strftime(portable("%-I:%M %p · %a %b %-d")), f"Time in {place} ({diff})", "time")
 
 
+def time_between(text: str, now: datetime.datetime | None = None) -> Answer | None:
+    """A time in one place, in another: "3pm est in london", or "5pm in tokyo" (5 PM where you are)."""
+    m = re.fullmatch(r"\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?:\s+(.+?))?\s+(?:in|to)\s+(.+?)\s*\??", text.lower())
+    if not m or not (m.group(2) or m.group(3)):  # ("5 est to pst": five what?)
+        return None
+    hour, minute, half, start, end = int(m.group(1)), int(m.group(2) or 0), m.group(3), m.group(4), m.group(5)
+    if minute > 59 or (not 1 <= hour <= 12 if half else hour > 23):
+        return None
+    if half:
+        hour = hour % 12 + (12 if half[0] == "p" else 0)
+    zones = [fixed_zone(p) or find_zone(p) if p else None for p in (start, end)]
+    if zones[1] is None or (start and zones[0] is None):
+        return None
+    zones = [ZoneInfo(z) if isinstance(z, str) else z for z in zones]
+    now = (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(zones[0])  # (None: here)
+    at = datetime.datetime(now.year, now.month, now.day, hour, minute, tzinfo=zones[0])
+    at = at.astimezone() if zones[0] is None else at
+
+    def called(place):
+        return place.upper() if len(place) <= 3 or fixed_zone(place) else place.title()
+    there = at.astimezone(zones[1])
+    return Answer(there.strftime(portable("%-I:%M %p · %a %b %-d")),
+                  f"{at.strftime(portable('%-I:%M %p'))} {called(start) if start else 'here'}, in {called(end)}", "time")
+
+
 # --- Colors ---------------------------------------------------------------------------------------
 
 def color(text: str) -> Answer | None:
@@ -300,7 +381,7 @@ def answer(text: str) -> Answer | None:
     """The instant answer to what's typed, if there is one."""
     if not text or len(text) > 200:
         return None
-    for solver in (color, convert, world_time, calculate):
+    for solver in (color, convert, world_time, time_between, calculate):
         found = solver(text)
         if found is not None:
             return found

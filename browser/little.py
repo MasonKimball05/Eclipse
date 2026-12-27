@@ -21,9 +21,9 @@ from PyQt6.QtGui import QColor, QFontMetrics, QGuiApplication, QKeySequence, QSh
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
                              QVBoxLayout, QWidget)
 
-from . import clean_links, little_sites, macos, motion, native, screens, storage
+from . import clean_links, linux_frame, little_sites, macos, motion, native, screens, storage
 from .address_pill import AddressPill
-from .command_bar import search_url, to_url
+from .command_bar import go_to
 from .content import LOADING_INSET, RADIUS, Corner, FindBar
 from .devmode import dev_label, is_dev_url
 from .little_address import Suggestions
@@ -31,8 +31,8 @@ from .models import Tab, display_host
 from .reader import WORLD, ReaderView
 from .webview import open_in
 from .sidebar import IconButton, _after_site, _with_alpha
-from .sidebar_common import PILL_PADDING, site_labels
-from .theme import LOADING_HEIGHT, ThemedBackground, letter_icon, on_control, stylesheet
+from .sidebar_common import PILL_PADDING, allow, site_labels, unsafe
+from .theme import LOADING_HEIGHT, ThemedBackground, letter_icon, on_control, plain_tip, stylesheet
 
 MAC = sys.platform == "darwin"
 PLACE_SETTING = "little_window"  # [x, y, width, height], as you last left one you'd moved or sized
@@ -67,8 +67,14 @@ class DragArea(QWidget):
     """Empty header space moves the window, since there's no title bar."""
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.window().windowHandle():
+        if linux_frame.HERE:
+            linux_frame.press(self.window(), event)
+        elif event.button() == Qt.MouseButton.LeftButton and self.window().windowHandle():
             self.window().windowHandle().startSystemMove()
+
+    def mouseMoveEvent(self, event):
+        if linux_frame.HERE:
+            linux_frame.drag(self.window(), event)
 
 
 class _ThisPage:
@@ -111,8 +117,17 @@ class LittleReader(ReaderView):
         super().__init__(little.browser, little.card)
         self.translate_btn.hide()  # (what Translate has to say, it says in the main window)
 
+    def _under(self):
+        return self.little.card
+
     def _room(self):
         return self.little.card.rect()
+
+    def _bring_up(self):
+        self.raise_()
+
+    def _chrome(self):
+        pass  # (a Little window's page is never split)
 
     def _still_on(self, tab):
         return self.little.view is not None and not self.little._closing
@@ -157,6 +172,8 @@ def _watch_for_quitting():
 
 
 class LittleWindow(QWidget):
+    own_keys = True  # (its tooltips': Settings changes the main window's)
+
     def __init__(self, browser, url=None, request=None, profile=None):
         super().__init__(None, Qt.WindowType.Window)
         _watch_for_quitting()
@@ -164,6 +181,7 @@ class LittleWindow(QWidget):
         if MAC:
             self.setWindowFlag(Qt.WindowType.ExpandedClientAreaHint, True)
             self.setWindowFlag(Qt.WindowType.NoTitleBarBackgroundHint, True)
+        linux_frame.dress(self, lights=True)
         self.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
         self.browser = browser
         self._appeared = self._closing = False
@@ -191,12 +209,13 @@ class LittleWindow(QWidget):
         header = self.header = DragArea()
         header.setFixedHeight(40)
         row = QHBoxLayout(header)
-        row.setContentsMargins(76 if MAC else 8, 0, 4, 0)
+        row.setContentsMargins(76 if linux_frame.IN_SIDEBAR else 8, 0, 4, 0)
         row.setSpacing(2)
         self.back_btn = IconButton("ph.arrow-left", "Back (⌘[)", size=CONTROL, icon_size=15)
         self.forward_btn = IconButton("ph.arrow-right", "Forward (⌘])", size=CONTROL, icon_size=15)
         self.reload_btn = IconButton("ph.arrow-clockwise", "Reload (⌘R)", size=CONTROL, icon_size=15)
         for btn, forward in ((self.back_btn, False), (self.forward_btn, True)):
+            btn.tip_now = lambda f=forward: self.browser.history_tip(f, self.view) if self.view is not None else ""
             btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             btn.customContextMenuRequested.connect(
                 lambda _pos, b=btn, f=forward: self._history_menu(f).popup(b.mapToGlobal(QPoint(0, b.height() + 4))))
@@ -209,6 +228,7 @@ class LittleWindow(QWidget):
         self.pill.setIconSize(QSize(16, 16))
         self.pill.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pill.clicked.connect(self.edit_url)
+        linux_frame.Held(self.pill)
         inside = QHBoxLayout(self.pill)
         inside.setContentsMargins(0, 0, 4, 0)
         inside.setSpacing(0)
@@ -290,7 +310,7 @@ class LittleWindow(QWidget):
             view.urlChanged.connect(self._on_url),
             view.iconChanged.connect(self._on_icon),
             view.loadProgress.connect(self._on_progress),
-            view.loadFinished.connect(lambda _ok: self._on_progress(100)),
+            view.loadFinished.connect(lambda _ok: (self._on_progress(100), self.find_bar.page_loaded())),
             page.findTextFinished.connect(
                 lambda found: self.find_bar.show_result(found.activeMatch(), found.numberOfMatches())),
             page.windowCloseRequested.connect(self.close),
@@ -298,6 +318,8 @@ class LittleWindow(QWidget):
             page.fullScreenRequested.connect(self._full_screen),
             page.newWindowRequested.connect(lambda req: browser.handle_new_window(None, req, page.profile(), page)),
         ]
+        if not self.is_popup:  # (a sign-in's pages aren't ones to go back to)
+            self._links += browser.follow_visits(self.tab)
         self.back_btn.clicked.connect(lambda: self.view and self.view.back())
         self.forward_btn.clicked.connect(lambda: self.view and self.view.forward())
         self.reload_btn.clicked.connect(lambda: self.view and self.view.reload())
@@ -330,6 +352,8 @@ class LittleWindow(QWidget):
         self.setStyleSheet(stylesheet(theme))
         for btn in (self.back_btn, self.forward_btn, self.reload_btn, self.site_btn, self.copy_btn, self.more_btn):
             btn.set_color(theme.text)
+        if self.reader is not None:
+            self.reader.theme_changed()
         self._show_pin()
         self.where_btn.setIcon(qta.icon("ph.caret-down-bold", color=on_control(theme)))
         for corner in self.corners:
@@ -404,7 +428,8 @@ class LittleWindow(QWidget):
                 self.setWindowOpacity(min(t, 1.0))
                 self.move(home.x(), round(home.y() + 14 * (1 - t)))
             motion.animate(self, 0.0, 1.0, step, motion.NORMAL, self._settled, easing=motion.spring())
-        if MAC:
+        linux_frame.lay_out(self)
+        if linux_frame.IN_SIDEBAR:
             macos.hide_title_text(self)
             lights = macos.traffic_lights(self)
             if lights:  # center the header on the traffic lights, just to their right
@@ -418,6 +443,9 @@ class LittleWindow(QWidget):
             self._put_away_tools()
         # (quitting, it closes at once: kept open to fade, it called the quit off, and Eclipse stayed open)
         if self._closing or motion.reduced() or not self.isVisible() or _Quitting.now:
+            view, self.view = self.view, None
+            if view is not None and not _Quitting.now:
+                self.browser.letting_go.close(view)
             super().closeEvent(event)
             return
         event.ignore()  # a quick fade out first, then closed for real
@@ -426,6 +454,7 @@ class LittleWindow(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        linux_frame.lay_out(self)
         QTimer.singleShot(0, self._place_corners)  # once the card has its new size
         self.suggestions.place()
         self.browser.notifications.relayout()  # (one over this page)
@@ -595,13 +624,13 @@ class LittleWindow(QWidget):
             icon = storage.favicon(url) or (letter_icon(host, theme.accent) if host else
                                             qta.icon("ph.magnifying-glass", color=_with_alpha(theme.text, 0.55)))
         self.pill.setIcon(icon)
-        self.pill.setToolTip((url + "\n" if url else "") + "Click to edit (⌘L)")
+        self.pill.setToolTip((url + unsafe(self.browser, url) + "\n" if url else "") + "Click to edit (⌘L)")
         history = view.history()
         self.back_btn.setEnabled(history.canGoBack())
         self.forward_btn.setEnabled(history.canGoForward())
         self._fit_buttons()
         for btn in (self.open_btn, self.where_btn):
-            btn.setEnabled(bool(host))
+            allow(btn, host, "Open a page first")
         self.fit_pill()
 
     def _fit_buttons(self):
@@ -704,7 +733,7 @@ class LittleWindow(QWidget):
         text = self.url_edit.text().strip()
         if text and self.view is not None:
             engine = self.browser.store.settings.get("search_engine", "google")
-            self.view.load(QUrl(self.suggestions.chosen(text) or to_url(text) or search_url(text, engine)))
+            self.view.load(QUrl(self.suggestions.chosen(text) or go_to(text, engine)))
             self._end_edit()
             self.view.setFocus()
 
@@ -761,7 +790,9 @@ class LittleWindow(QWidget):
 
     def _say(self, text, ms=1400):
         room = max(self.card.width() - 80, 100)
-        self.toast.setText(self.toast.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, room))
+        shown = self.toast.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, room)
+        self.toast.setText(shown)
+        self.toast.setToolTip(plain_tip(text) if shown != text else "")
         self.toast.adjustSize()
         self.toast.move((self.card.width() - self.toast.width()) // 2, self.card.height() - self.toast.height() - 16)
         self.toast.show()
@@ -783,8 +814,9 @@ class LittleWindow(QWidget):
     def fill_where_menu(self, menu):
         """Where Open can put it: a Space, or beside the tab you're on."""
         store = self.browser.store
-        for space in store.spaces:
-            name = space.name + ("  (this Space)" if space is store.active_space and len(store.spaces) > 1 else "")
+        inside = [store.active_space] if store.active_space is not store.outer_space else []  # (the Constellation you're in)
+        for space in [*inside, *store.spaces]:
+            name = space.name + ("  (this Space)" if space is store.outer_space and len(store.spaces) > 1 else "")
             menu.addAction(f"Open in {name}").triggered.connect(lambda _=False, s=space: self.promote(space=s))
         menu.addSeparator()
         split = menu.addAction("Open in Split View")

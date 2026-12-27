@@ -72,7 +72,7 @@ def clean_name(reply: str) -> str | None:
     name = lines[0].strip(" \"'“”‘’`*.") if lines else ""
     if not name or name.upper() == "KEEP":
         return None
-    name = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", name)          # drop an extension Claude added anyway
+    name = re.sub(r"\.(?!\d+$)[A-Za-z0-9]{2,4}$", "", name)  # drop an extension Claude added anyway (not "Report v1.25"'s)
     name = re.sub(r"\.tar$", "", name, flags=re.IGNORECASE)    # (the rest of one: "Archive.tar.gz")
     name = re.sub(r'[/\\:*?"<>|\x00-\x1f]', " ", name)        # characters macOS or other systems won't take
     # Nor ones that change how the rest reads: a right-to-left override makes "Invoice\u202efdp.command" show as
@@ -126,8 +126,8 @@ def tidy(browser, item, request):
     path = Path(item.path)
     if not path.exists() or not browser.feature("claude").claude.available:
         return
-    page = request.page()
-    title = page.title() if page is not None else ""
+    # (as it was when it started: a tab closed since has taken its page with it, and asking Qt for that one crashes)
+    title = getattr(item, "page_title", "") or ""
     ask = browser.feature("claude").claude.ask(build_prompt(path.name, request.url().toString(), title, excerpt(path)))
 
     def rename(reply):
@@ -141,5 +141,16 @@ def tidy(browser, item, request):
         item.path, item.title = str(target), target.name
         item.original_name = path.name
         item.changed.emit()
-        browser.toast(f"Renamed “{path.name}” to “{target.name}”")
+
+        def undo():
+            if not target.exists() or path.exists():
+                browser.toast(f"“{target.name}” has moved since: it keeps its name")
+                return
+            try:
+                target.rename(path)
+            except OSError:
+                return
+            item.path, item.title = str(path), path.name
+            item.changed.emit()
+        browser.toast(f"Renamed “{path.name}” to “{target.name}”", undo)
     ask.finished.connect(rename)

@@ -17,26 +17,21 @@
 
 import json
 import secrets
-import sqlite3
-import threading
+import sys
 import time
-from pathlib import Path
 
 from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtWebEngineCore import QWebEngineScript
 from PyQt6.QtWidgets import QPushButton
 
-from . import macos, net, password_store, passkey_store, prompts, recovery
-from .page_menu import rounded
+from . import owner, password_store, recovery, webengine
 from .passkeys import PageCard, PickCard, _Answer, _escape, _gone
 from .theme import MONO_CSS
 from .webview import PASSWORD_CALL
-from .timefmt import portable
 
 SCRIPT_NAME = "eclipse-passwords"
 FILL_SETTING, SAVE_SETTING, NEVER_SETTING, UNLOCK_SETTING = ("fill_passwords", "save_passwords",
                                                              "never_save_passwords", "password_unlock")
-WORLD = 1  # (QWebEngineScript.ScriptWorldId.ApplicationWorld: the script's own, which the page can't see)
+WORLD = 1  # (webengine.OURS: the script's own, which the page can't see)
 
 SOURCE = r"""
 (() => {
@@ -155,7 +150,10 @@ SOURCE = r"""
       const sent = () => {
         if (!field.value) return;
         const user = userFor(field);
-        tell({kind: 'sent', username: user ? user.value : '', password: field.value,
+        // (the one before it in the form, when it's another: your old password, as changing it asks for)
+        const first = passwords().find(f => f.form === field.form);
+        const was = first && first !== field && first.value !== field.value ? first.value : '';
+        tell({kind: 'sent', username: user ? user.value : '', password: field.value, was,
               created: (field.getAttribute('autocomplete') || '').includes('new-password')});
       };
       if (field.form) field.form.addEventListener('submit', sent, true);
@@ -173,7 +171,8 @@ SOURCE = r"""
   };
   Object.defineProperty(window, '__eclipsePasswords', {value: (token, username, password) => {
     if (token !== TOKEN) return false;
-    const pass = passwords()[0];
+    // (not a sign-up's, when the page has that form too, above its sign-in: your password went in there)
+    const fresh = newPasswords(), pass = passwords().find(f => !fresh.includes(f)) || passwords()[0];
     if (!pass) {  // (the username's own page)
       const user = loneUser();
       if (user && username) set(user, username);
@@ -205,13 +204,9 @@ SOURCE = r"""
 """
 
 
-def script(token: str) -> QWebEngineScript:
-    s = QWebEngineScript()
-    s.setName(SCRIPT_NAME)
-    s.setSourceCode(SOURCE % {"token": json.dumps(token), "mark": json.dumps(PASSWORD_CALL)})
-    s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
-    s.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
-    s.setRunsOnSubFrames(True)
+def script(token: str) -> webengine.Script:
+    s = webengine.script(SCRIPT_NAME, SOURCE % {"token": json.dumps(token), "mark": json.dumps(PASSWORD_CALL)},
+                         when=webengine.WHEN_READY, frames=True)
     return s
 
 
@@ -284,7 +279,8 @@ class SaveCard(PageCard):
                           ("Update", lambda: manager.save(self), True))
         else:
             self._text(f"Save your password for <b>{_escape(site)}</b>?")
-            self._text(f"For {who}. Eclipse keeps it encrypted on this Mac, and fills it in after Touch ID or "
+            self._text(f"For {who}. Eclipse keeps it encrypted on this computer." if sys.platform != "darwin" else
+                       f"For {who}. Eclipse keeps it encrypted on this Mac, and fills it in after Touch ID or "
                        f"your Mac's password.", detail=True)
             self._buttons(("Never for This Site", lambda: manager.never(self), False),
                           ("Not Now", lambda: manager.close(self), False), ("Save", lambda: manager.save(self), True))
@@ -393,7 +389,7 @@ class Passwords(QObject):
                 self._usernames[password_store.site_of(url)] = (str(said["username"])[:200], time.time())
         elif said.get("kind") == "sent":
             username = str(said.get("username") or "")[:200] or self._remembered(url)
-            self._sent(view, url, username, str(said.get("password") or "")[:500])
+            self._sent(view, url, username, str(said.get("password") or "")[:500], str(said.get("was") or "")[:500])
 
     def _remembered(self, url) -> str:
         """The username typed on this site's sign-in first page, in the last quarter of an hour."""
@@ -405,13 +401,28 @@ class Passwords(QObject):
                 return username
         return ""
 
-    def _sent(self, view, url, username, password):
+    @staticmethod
+    def _whose(url, was) -> tuple[dict | None, bool]:
+        """A form with no username, as a site's own "Change password" is: (the login it's for, whether it's certainly that
+        one: its password was the old one just typed). Saved as one with no name, the real one was left out of date."""
+        try:
+            here = [e for e in password_store.logins() if e["origin"] == password_store._origin(url)]
+        except password_store.Locked:
+            return None, False
+        sure = [e for e in here if was and e["password"] == was]
+        return (sure[0], True) if len(sure) == 1 else (here[0], False) if len(here) == 1 else (None, False)
+
+    def _sent(self, view, url, username, password, was=""):
         site = password_store.site_of(url)
+        whose, sure = self._whose(url, was) if not username else (None, False)
         if self._made.get(site) == password and not _private(view):  # (the strong one Eclipse made: saved, as
             # Apple's and Chrome's do; a private window's never is)
             del self._made[site]
             try:
-                password_store.add(url, username, password, source="Eclipse")
+                if sure:
+                    password_store.update(whose["id"], password=password)
+                else:  # (never lost, whoever it's for)
+                    password_store.add(url, username, password, source="Eclipse")
                 self.browser.toast(f"Strong password saved for {site}")
             except (password_store.Locked, OSError):
                 self.browser.toast("Your saved passwords need your recovery PIN first: Settings → Passwords")
@@ -419,6 +430,8 @@ class Passwords(QObject):
         if (not password or not _fillable(url) or not self.settings.get(SAVE_SETTING, True)
                 or site in self.settings.get(NEVER_SETTING, []) or site in self._never_private):
             return  # (nothing typed, a page sent in the clear, or you said not to)
+        if whose is not None:
+            username = whose["username"]  # (asked, by name)
         page = QUrl(url)
         try:
             saved = [e for e in password_store.logins() if password_store.related(QUrl(e["origin"]).host(), page.host())
@@ -440,7 +453,7 @@ class Passwords(QObject):
         if card.username_only:
             self._fill(card, login, with_password=False)  # (no password goes in: nothing to unlock)
             return
-        self._unlock(f"fill your password for {site}", lambda: self._fill(card, login))
+        self._unlock(f"fill your password for {site}", lambda: self._fill(card, login), card.view)
 
     def _still_for(self, card, login) -> bool:
         """After Touch ID: the card is still this page's, and the page (or frame) is still the login's site. The
@@ -471,7 +484,7 @@ class Passwords(QObject):
 
     def fill_code(self, card, login):
         site = password_store.site_of(card.frame or card.view.url().toString())
-        self._unlock(f"fill your verification code for {site}", lambda: self._fill_code(card, login))
+        self._unlock(f"fill your verification code for {site}", lambda: self._fill_code(card, login), card.view)
 
     def _fill_code(self, card, login):
         if not self._still_for(card, login):
@@ -482,10 +495,10 @@ class Passwords(QObject):
             self.browser.toast("That form isn't on the page any more")
         self.close(card)
 
-    def _unlock(self, reason, then):
-        """Touch ID (or the Mac's password) first: once each time Eclipse opens, or every time."""
+    def _unlock(self, reason, then, view):
+        """It's checked that it's you first (owner.py): once each time Eclipse opens, or every time."""
         every = self.settings.get(UNLOCK_SETTING, "launch") == "every"
-        if (self._unlocked and not every) or not macos.can_verify_owner():
+        if (self._unlocked and not every) or not owner.can():
             then()
             return
         answer = self._checking = _Answer(self)
@@ -495,7 +508,7 @@ class Passwords(QObject):
                 self._unlocked = True
                 then()
         answer.answered.connect(answered)
-        if not macos.verify_owner(reason, answer.answered.emit):
+        if not owner.ask(view, reason, answer.answered.emit):
             self.browser.toast("This Mac couldn't check it's you")
 
     def use_strong(self, card):
@@ -566,8 +579,8 @@ class Passwords(QObject):
 
     def view_shown(self):
         for card in self._cards.values():
-            if not _gone(card):
-                card.setVisible(card.view.isVisible())
+            if not _gone(card) and not _gone(card.view):
+                card.setVisible(webengine.in_sight(card.view))
 
     def close(self, card):
         if self._cards.get(id(card.view)) is card:
@@ -830,422 +843,3 @@ def _qt_login_dialog(parent, login=None):
             "otp": password_store.otp_link(code.text()) or ""}
 
 
-def settings_page(settings):
-    """Passwords & Passkeys: the recovery PIN, importing, your passwords (after Touch ID), and your passkeys."""
-    from PyQt6.QtCore import QFile
-    from PyQt6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLineEdit, QMenu,
-                                 QVBoxLayout, QWidget)
-    from .settings import _combo
-    browser = settings.browser
-    page = QWidget()
-    outer = QVBoxLayout(page)
-    outer.setContentsMargins(0, 0, 0, 0)
-    state = {"shown": False, "search": "", "breaches": None}  # (breaches: login id → times seen, once checked)
-
-    def busy(work):
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            return work()
-        finally:
-            QApplication.restoreOverrideCursor()
-
-    def set_pin():
-        def chosen(pin):
-            browser.toast("Recovery PIN set" if busy(lambda: recovery.set_pin(pin))
-                          else "Enter your current PIN with Recover… first" if recovery.needs_entering()
-                          else "Couldn't keep the recovery PIN in the Keychain")
-            fill()
-        _pin_dialog(settings, browser, "Change Recovery PIN" if recovery.is_set() else "Set a Recovery PIN",
-                    "With a recovery PIN, a locked copy of your passwords and passkeys goes into your backups, "
-                    "so you can get them back on another Mac or after reinstalling.", True, chosen,
-                    note=f"At least {recovery.MIN_PIN} characters. Keep it somewhere safe: nobody, not even "
-                         f"Eclipse's maker, can open that copy without it.")
-
-    def recover():
-        def given(pin):
-            brought = busy(lambda: recovery.unlock(pin))
-            if brought is None:
-                prompts.tell(settings, "Recover", "That isn't the recovery PIN these were saved with.", warning=True)
-            else:
-                browser.toast(f"Brought back {brought} password{'' if brought == 1 else 's'} and passkey"
-                              f"{'' if brought == 1 else 's'}" if brought else "Everything's already here")
-            fill()
-        _pin_dialog(settings, browser, "Recover Passwords and Passkeys",
-                    "Enter the recovery PIN you set on your other Mac.", False, given)
-
-    def imported(rows, source):
-        try:
-            added, changed, same = password_store.import_rows(rows, source)
-        except password_store.Locked:
-            prompts.tell(settings, "Import", "Your saved passwords need your recovery PIN first.", warning=True)
-            return False
-        prompts.tell(settings, "Import", f"From {source}: {added} new, {changed} updated"
-                                         f"{f', {same} you had already' if same else ''}.")
-        fill()
-        return True
-
-    def from_browser(name):
-        title = f"Import from {name}"
-
-        def go():
-            finished = _Done(page)
-
-            def got(secret):
-                if secret is None:
-                    prompts.tell(settings, title, f"{name}'s passwords couldn't be opened (macOS wasn't allowed "
-                                                  f"to share {name}'s key).", warning=True)
-                    return
-                try:
-                    rows = busy(lambda: password_store.read_browser(name, secret))
-                except (OSError, sqlite3.Error) as error:
-                    prompts.tell(settings, title, f"Couldn't read {name}'s passwords: {error}", warning=True)
-                    return
-                imported(rows, name)
-            finished.done.connect(got)
-            threading.Thread(target=lambda: finished.done.emit(password_store.browser_secret(name)),
-                             daemon=True).start()
-        prompts.confirm(settings, title, f"macOS will ask whether Eclipse may use {name}'s key for its saved "
-                        f"passwords. Click Allow (not Always Allow) to bring them over.", go, action="Continue")
-
-    def from_file():
-        path, _ = QFileDialog.getOpenFileName(settings, "Import Passwords", "", "Passwords export (*.csv)")
-        if not path:
-            return
-        try:
-            with open(path, encoding="utf-8-sig") as f:
-                rows = password_store.parse_csv(f.read())
-        except (OSError, ValueError, UnicodeDecodeError) as error:
-            prompts.tell(settings, "Import Passwords", str(error), warning=True)
-            return
-        if imported(rows, "a file"):
-            prompts.confirm(settings, "Import Passwords", "That file holds every password in it as plain text. Move "
-                            "it to the Trash?", lambda: QFile.moveToTrash(path), action="Move to Trash")
-
-    def export():
-        def chosen():
-            prompts.confirm(settings, "Export Passwords", "The file will hold every saved password as plain text: "
-                            "anyone who gets it can read them. Delete it once you've imported it where you're taking "
-                            "them.", save, action="Export…")
-
-        def save():
-            path, _ = QFileDialog.getSaveFileName(settings, "Export Passwords",
-                                                  # (not Documents: often synced to iCloud, in plain text)
-                                                  str(Path.home() / "Downloads" / "Eclipse Passwords.csv"),
-                                                  "Passwords export (*.csv)")
-            if not path:
-                return
-            try:
-                entries = password_store.logins()
-                password_store.write_export(path, entries)
-            except (password_store.Locked, OSError) as error:
-                prompts.tell(settings, "Export Passwords", str(error) or "Your saved passwords are locked.",
-                             warning=True)
-                return
-            browser.toast(f"Exported {len(entries)} password{'' if len(entries) == 1 else 's'}")
-        answer = page._checking = _Answer(page)
-        answer.answered.connect(lambda ok: ok and chosen())
-        if not macos.can_verify_owner():
-            chosen()
-        elif not macos.verify_owner("export your saved passwords", answer.answered.emit):
-            browser.toast("This Mac couldn't check it's you")
-
-    def check_breaches():
-        def checked(found):
-            if isinstance(found, Exception):
-                prompts.tell(settings, "Breached Passwords", f"Couldn't reach Have I Been Pwned: "
-                             f"{net.describe(found)}.", warning=True)
-                return
-            entries = password_store.logins()
-            state["breaches"] = {password_store.breach_key(p): n for p, n in found.items()}
-            count = sum(1 for e in entries if e["password"] in found)
-            browser.toast(f"{count} of your passwords {'has' if count == 1 else 'have'} turned up in data breaches: "
-                          "worth changing" if count else "None of your passwords have turned up in a known breach")
-            state["shown"] = True
-            fill()
-
-        def check():
-            passwords = [e["password"] for e in password_store.logins()]
-            finished = _Done(page)
-            finished.done.connect(checked)
-
-            def work():
-                try:
-                    finished.done.emit(password_store.breached(passwords))
-                except Exception as error:  # (offline, the service down: say so)
-                    finished.done.emit(error)
-            threading.Thread(target=work, daemon=True).start()
-            browser.toast("Checking your passwords against known breaches…")
-        answer = page._checking = _Answer(page)
-        answer.answered.connect(lambda ok: ok and check())
-        if not macos.can_verify_owner():
-            check()
-        elif not macos.verify_owner("check your passwords against known breaches", answer.answered.emit):
-            browser.toast("This Mac couldn't check it's you")
-
-    def show_passwords():
-        if state["shown"]:
-            state["shown"] = False
-            fill()
-            return
-        answer = page._checking = _Answer(page)
-
-        def answered(ok):
-            if ok:
-                state["shown"] = True
-                fill()
-        answer.answered.connect(answered)
-        if not macos.can_verify_owner():
-            answered(True)
-        elif not macos.verify_owner("show your saved passwords", answer.answered.emit):
-            browser.toast("This Mac couldn't check it's you")
-
-    def copy(login):
-        clipboard = QApplication.clipboard()
-        copy_secret(login["password"])
-        browser.toast(f"Copied the password for {password_store.site_of(login['origin'])}: it's cleared in a minute")
-        QTimer.singleShot(60_000, lambda: clipboard.text() == login["password"] and clipboard.clear())
-
-    def copy_code(login):
-        code, left = password_store.otp_code(login["otp"])
-        clipboard = QApplication.clipboard()
-        copy_secret(code)
-        browser.toast(f"Copied the code for {password_store.site_of(login['origin'])}: good for {left} more seconds")
-        QTimer.singleShot(60_000, lambda: clipboard.text() == code and clipboard.clear())
-
-    def add_login():
-        def made(login):
-            try:
-                saved = password_store.add(login["url"], login["username"], login["password"], source="Eclipse")
-                if login["otp"]:
-                    password_store.update(saved["id"], otp=login["otp"])
-            except (password_store.Locked, OSError) as error:
-                prompts.tell(settings, "Add Password", "Your saved passwords need your recovery PIN first."
-                             if isinstance(error, password_store.Locked) else str(error), warning=True)
-            fill()
-        _login_dialog(settings, browser, made)
-
-    def edit_login(login):
-        def changed(new):
-            password_store.update(login["id"], **new)
-            fill()
-        _login_dialog(settings, browser, changed, login)
-
-    def remove_login(login):
-        def gone():
-            password_store.delete(login["id"])
-            fill()
-        prompts.confirm(settings, "Remove Password", f"Remove your saved password for "
-                        f"{password_store.site_of(login['origin'])} ({login['username'] or 'no username'})?", gone,
-                        action="Remove", destructive=True)
-
-    def remove_passkey(passkey):
-        site = passkey["rp_id"]
-
-        def gone():
-            passkey_store.delete(passkey["id"])
-            fill()
-        syncing = browser.feature("passkey_sync")
-        elsewhere = " It goes from your other computers too." if syncing is not None and syncing.on() else ""
-        prompts.confirm(settings, "Remove Passkey", f"Remove your passkey for {site} "
-                        f"({passkey.get('user_name') or 'your account'})? You'll need another way to sign in to "
-                        f"{site}.{elsewhere}", gone, action="Remove", destructive=True)
-
-    def setting(key, value):
-        browser.store.settings[key] = value
-        browser.store.schedule_save()
-
-    def sync_passkeys(on):
-        feature = browser.feature("passkey_sync")
-        setting(feature.setting, on)
-        feature.setting_changed()
-        refill_later.start()  # (not in the middle of the switch's own click)
-
-    def unlock_theirs():
-        def given(pin):
-            came = busy(lambda: browser.feature("passkey_sync").unlock(pin))
-            if came is None:
-                prompts.tell(settings, "Sync Passkeys", "That isn't that computer's recovery PIN.", warning=True)
-            else:
-                browser.toast(f"{came} passkey{'' if came == 1 else 's'} came from your other computers" if came
-                              else "Everything's already here")
-            fill()
-        _pin_dialog(settings, browser, "Passkeys from Your Other Computer",
-                    "Enter the recovery PIN you set there. It's needed once, till it's changed.", False, given)
-
-    def sync_rows():
-        """Passkeys on your other computers: the switch, and any whose PIN hasn't been entered here."""
-        feature = browser.feature("passkey_sync")
-        if feature is None:
-            return []
-        box = QCheckBox()
-        box.setChecked(bool(browser.store.settings.get(feature.setting)) and feature.possible())
-        box.setEnabled(feature.possible())
-        box.toggled.connect(sync_passkeys)
-        engine = feature._engine()
-        needs = ("Turn on Sync in General first." if engine is None or not engine.on() else
-                 "Set a recovery PIN first: they're locked with it." if not recovery.is_set() else
-                 "Enter your recovery PIN with Recover… first." if recovery.needs_entering() else
-                 "Turn it on on each one. A copy locked with your recovery PIN goes in your iCloud Drive: anyone who got "
-                 "hold of it could keep guessing at the PIN, so use a long one.")
-        rows = [settings._row("Sync passkeys with your other computers", needs, box)]
-        if feature.on() and feature.locked:
-            names = ", ".join(sorted({f["name"] for f in feature.locked}))
-            button = QPushButton("Unlock…")
-            button.clicked.connect(unlock_theirs)
-            rows.append(settings._row(f"Passkeys from {names}", "Locked with the recovery PIN you set there.", button))
-        return rows
-
-    def fill():
-        while outer.count():
-            item = outer.takeAt(0)
-            if item.widget() is not None:
-                item.widget().hide()
-                item.widget().deleteLater()
-        store_settings = browser.store.settings
-        # The recovery PIN
-        pin_button = QPushButton("Change PIN…" if recovery.is_set() else "Set PIN…")
-        pin_button.clicked.connect(set_pin)
-        if recovery.needs_entering():  # (Recover… with the PIN first: changing it now would lose what's waiting)
-            pin_button.setEnabled(False)
-            pin_button.setToolTip("Bring your passwords and passkeys back with your current PIN first")
-        rows = [settings._row("Recovery PIN", "Set: your passwords and passkeys are in your backups, locked with it."
-                              if recovery.is_set() else "Not set: your passwords and passkeys are only on this Mac.",
-                              pin_button)]
-        waiting = len(passkey_store.missing()) + (1 if password_store.needs_recovery() else 0)
-        if waiting and recovery.is_set():
-            back = QPushButton("Recover…")
-            back.clicked.connect(recover)
-            rows.append(settings._row("Bring back your passwords and passkeys",
-                                      "They came from a backup or another Mac: your recovery PIN brings them back.",
-                                      back))
-        cards = [settings._card(rows)]
-        # Passwords
-        locked = password_store.needs_recovery()
-        try:
-            logins = [] if locked else password_store.logins()
-        except password_store.Locked:
-            logins, locked = [], True
-        import_button = QPushButton("Import ▾")
-        menu = QMenu(import_button)
-        rounded(menu)
-        for name in password_store.browsers_installed():
-            menu.addAction(f"From {name}…", lambda _=False, n=name: from_browser(n))
-        menu.addAction("From a File (Passwords, Chrome, Firefox…)…", from_file)
-        import_button.setMenu(menu)
-        export_button = QPushButton("Export…")
-        export_button.clicked.connect(export)
-        export_button.setEnabled(bool(logins))
-        show_button = QPushButton("Hide" if state["shown"] else "Show…")
-        show_button.clicked.connect(show_passwords)
-        show_button.setEnabled(bool(logins))
-        buttons = QWidget()
-        h = QHBoxLayout(buttons)
-        h.setContentsMargins(0, 0, 0, 0)
-        add_button = QPushButton("Add…")
-        add_button.clicked.connect(add_login)
-        add_button.setEnabled(not locked)
-        h.addWidget(import_button)
-        h.addWidget(export_button)
-        h.addWidget(add_button)
-        h.addWidget(show_button)
-        count = len(logins)
-        about = ("Locked: they came from a backup and need your recovery PIN." if locked else
-                 f"{count} saved, encrypted on this Mac. Showing them asks for Touch ID or your Mac's password."
-                 if count else "None yet. Import them from Arc, or from a file exported by Passwords (File → Export "
-                               "All Passwords), Chrome or Firefox.")
-        fill_box, save_box = QCheckBox(), QCheckBox()
-        fill_box.setChecked(store_settings.get(FILL_SETTING, True))
-        fill_box.toggled.connect(lambda on: setting(FILL_SETTING, on))
-        save_box.setChecked(store_settings.get(SAVE_SETTING, True))
-        save_box.toggled.connect(lambda on: setting(SAVE_SETTING, on))
-        ask = _combo([("launch", "Once each time Eclipse opens"), ("every", "Every time")],
-                     store_settings.get(UNLOCK_SETTING, "launch"))
-        ask.currentIndexChanged.connect(lambda: setting(UNLOCK_SETTING, ask.currentData()))
-        saved_row = settings._row("Saved passwords", about, None)
-        h.addStretch(1)
-        saved_row.layout().itemAt(0).layout().addSpacing(6)
-        saved_row.layout().itemAt(0).layout().addWidget(buttons)  # (under the words: four buttons beside them crushed them)
-        rows = [saved_row,
-                settings._row("Offer to fill passwords", "A card on a sign-in page offers your accounts for the site.",
-                              fill_box),
-                settings._row("Offer to save passwords", "After you sign in somewhere new.", save_box),
-                settings._row("Ask for Touch ID before filling", None, ask)]
-        breach_button = QPushButton("Check")
-        breach_button.clicked.connect(check_breaches)
-        breach_button.setEnabled(bool(logins))
-        found = state["breaches"]
-        rows.append(settings._row(
-            "Breached passwords",
-            ("Checked: " + (f"{sum(1 for e in logins if password_store.breach_key(e['password']) in found)} turned "
-                            f"up in known data breaches (flagged below)." if found else
-                            "none turned up in a known breach.") + " " if found is not None else "") +
-            "Asks Have I Been Pwned, sending only the first 5 characters of each password's SHA-1 hash, never the "
-            "password: the match is found on this Mac.", breach_button))
-        never = store_settings.get(NEVER_SETTING, [])
-        if never:
-            clear = QPushButton("Clear")
-            clear.clicked.connect(lambda: (setting(NEVER_SETTING, []), fill()))
-            rows.append(settings._row("Never saved for", ", ".join(sorted(never)[:6]) + ("…" if len(never) > 6 else ""),
-                                      clear))
-        cards.append(settings._card(rows))
-        if state["shown"] and logins:
-            search = QLineEdit(state["search"])
-            search.setPlaceholderText("Search")
-            search.textChanged.connect(lambda text: (state.__setitem__("search", text), refill_later.start()))
-            wanted = state["search"].lower()
-            issues = password_store.health(logins, state["breaches"])
-            reused = sum("reused" in found for found in issues.values())
-            weak = sum("weak" in found for found in issues.values())
-            leaked = sum("breached" in found for found in issues.values())
-            summary = ((f"{leaked} in data breaches, " if leaked else "") +
-                       f"{reused} reused on more than one site, {weak} easy to guess. Worth changing on those sites "
-                       f"(Edit, then Suggest a Strong One)." if issues else "None reused, none easy to guess.")
-            listed = [settings._row("", summary, search)]
-            for login in sorted(logins, key=lambda e: (password_store.site_of(e["origin"]), e["username"])):
-                site = password_store.site_of(login["origin"])
-                if wanted and wanted not in site and wanted not in login["username"].lower():
-                    continue
-                actions = QWidget()
-                a = QHBoxLayout(actions)
-                a.setContentsMargins(0, 0, 0, 0)
-                for label, act in (("Copy", lambda _=False, e=login: copy(e)),
-                                   *([("Code", lambda _=False, e=login: copy_code(e))] if login.get("otp") else []),
-                                   ("Edit", lambda _=False, e=login: edit_login(e)),
-                                   ("Remove", lambda _=False, e=login: remove_login(e))):
-                    button = QPushButton(label)
-                    button.clicked.connect(act)
-                    a.addWidget(button)
-                flags = {"breached": "⚠︎ in a data breach", "reused": "⚠︎ reused", "weak": "⚠︎ easy to guess"}
-                note = "".join(f" · {flags[i]}" for i in issues.get(login["id"], []))
-                note += " · verification codes" if login.get("otp") else ""
-                listed.append(settings._row(site, (login["username"] or "No username") + note, actions))
-            cards.append(settings._card(listed))
-        # iCloud Keychain
-        icloud = QCheckBox()
-        icloud.setEnabled(False)
-        icloud.setToolTip("Waiting for Apple's approval")
-        cards.append(settings._card([settings._row(
-            "Use iCloud Keychain", "Coming once Apple approves Eclipse as a browser for it (macOS lets only approved "
-                                   "browsers use iCloud Keychain). Passwords and passkeys saved here can then move "
-                                   "over with macOS's import.", icloud)]))
-        # Passkeys
-        passkeys = sorted(passkey_store.all_passkeys(), key=lambda p: (p["rp_id"], p.get("user_name", "")))
-        listed = []
-        for passkey in passkeys:
-            remove_button = QPushButton("Remove")
-            remove_button.clicked.connect(lambda _=False, p=passkey: remove_passkey(p))
-            when = time.strftime(portable("%b %-d, %Y"), time.localtime(passkey.get("created") or 0))
-            note = ("" if passkey_store.has_key(passkey) else " · needs your recovery PIN" if recovery.is_set()
-                    else " · not on this Mac (no recovery PIN was set)")
-            listed.append(settings._row(f"Passkey · {passkey['rp_id']}",
-                                        f"{passkey.get('user_name') or 'Your account'} · saved {when}{note}",
-                                        remove_button))
-        if not listed:
-            listed = [settings._row("No passkeys yet", "When a site offers to make a passkey, Eclipse can save it: "
-                                                       "you then sign in with Touch ID, no password to type.", None)]
-        cards.append(settings._card([*sync_rows(), *listed]))
-        outer.addWidget(settings._stack(*cards))
-
-    refill_later = QTimer(page, singleShot=True, interval=250, timeout=fill)
-    fill()
-    return page

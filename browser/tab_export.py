@@ -36,7 +36,7 @@ def bookmarks_html(store) -> tuple[str, int]:
         lines.append(f"{pad}</DL><p>")
     if store.favorites:
         folder("Favorites", store.favorites, 1)
-    for space in store.spaces:
+    for space in store.everywhere:
         folder(space.name, [*space.pinned, *([Folder("Today", list(space.today))] if space.today else [])], 1)
     lines.append("</DL><p>")
     return "\n".join(lines) + "\n", count

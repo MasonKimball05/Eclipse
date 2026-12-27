@@ -46,7 +46,7 @@ def rows(window):
     column = window.content.empty.column
     names = [b for b in column.findChildren(QPushButton) if b.objectName() == "StartClosed" and b.isVisibleTo(column)]
     asked = {p["url"] for p in part._pages(window.store.active_space)}
-    return [b.toolTip().rsplit("/", 1)[-1] for b in names if b.toolTip() in asked and b.parent() is not column]
+    return [b.toolTip().rsplit("/", 1)[-1] for b in names if b.toolTip() in asked and b not in (window.content.empty.closed or [[]])[-1]]
 
 
 def test_back_after_days_theyre_on_the_start_page(window, site, been):

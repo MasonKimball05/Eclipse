@@ -104,3 +104,13 @@ def test_the_recorder_takes_a_shortcut_typed_into_it(qapp):
     QTest.keyClick(recorder, Qt.Key.Key_Backspace)  # (removes it)
     assert picked == ["Ctrl+Shift+K", "F5", ""] and recorder.text() == shortcuts.native("Ctrl+T")
     recorder.close()
+
+
+def test_an_ampersand_in_a_menu_items_name_shows_and_its_saved_shortcut_still_finds_it(qapp):
+    from PyQt6.QtWidgets import QMenuBar
+    from browser import shortcuts
+    assert shortcuts.plain("Block Ads && Trackers") == "Block Ads & Trackers" and shortcuts.plain("&File") == "File"
+    bar = QMenuBar()
+    bar.addMenu("&View").addAction("Block Ads && Trackers")
+    (key, group, name, _action), = shortcuts.menu_items(bar)
+    assert (key, group, name) == ("View › Block Ads  Trackers", "View", "Block Ads & Trackers")

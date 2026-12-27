@@ -19,9 +19,9 @@ from PyQt6.QtCore import QAbstractAnimation, QEvent, QPoint, QRect, QRectF, Qt, 
 from PyQt6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import QApplication, QWidget
 
-from . import motion
+from . import linux_frame, motion
 
-MAC_LIGHTS = sys.platform == "darwin"  # (the traffic lights are only macOS's)
+MAC_LIGHTS = linux_frame.IN_SIDEBAR  # (the window's buttons go with the sidebar: a Mac's, and Linux's)
 
 EDGE = 8          # points from the window's edge that bring it out
 MARGIN = 3        # where it sits: this far in from the window's edges (as Dia's)
@@ -107,6 +107,35 @@ class Shadow(QWidget):
             p.fillPath(shape, QColor(0, 0, 0, 5))
         p.end()
         return picture
+
+
+def cut_out(window, picture, area):
+    """`picture` (of `area` of `window`: the page being left, held over it by Core Animation, so over all Qt draws) with
+    the sidebar out over the page left clear, and its shadow kept: it covered the sidebar's card and its Favorites as a
+    swipe between Spaces landed. The picture itself where there's no sidebar over it."""
+    out = next((s for s in (getattr(window, "floating_sidebar", None), getattr(window, "spread_sidebar", None))
+                if s is not None and s.active), None)
+    if out is None or out.shadow is None or not window.sidebar.isVisible():
+        return picture
+    root = window.centralWidget()
+    from_root = root.mapTo(window, QPoint(0, 0)) - area.topLeft()
+    s = Shadow.SPREAD
+    card = out.shadow.geometry().adjusted(s, s - 8, -s, -s - 8).translated(from_root)  # (as Shadow.follow placed it)
+    if not card.intersects(QRect(QPoint(0, 0), area.size())):
+        return picture
+    cut = QPixmap(picture.size())  # (one that can be see-through: a page's own picture can't, and came out black there)
+    cut.setDevicePixelRatio(picture.devicePixelRatio())
+    cut.fill(Qt.GlobalColor.transparent)
+    p = QPainter(cut)
+    p.drawPixmap(0, 0, picture)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.drawPixmap(out.shadow.geometry().topLeft() + from_root, out.shadow.picture())
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(card), CARD_RADIUS, CARD_RADIUS)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+    p.fillPath(path, Qt.GlobalColor.black)
+    p.end()
+    return cut
 
 
 class FloatingSidebar:
@@ -198,6 +227,8 @@ class FloatingSidebar:
         self._edge()
 
     def edge_touched(self):
+        if not self.active and self.window.peek.isVisible():
+            return  # (not out over a Peek: macOS would draw its tabs through the card)
         """The pointer reached the window's edge (the sidebar's side)."""
         w = self.window
         if self.state == "in" or w.command_bar.isVisible() or not w.isActiveWindow():
@@ -216,6 +247,13 @@ class FloatingSidebar:
         content = getattr(self.window, "content", None)
         if content is not None and getattr(content, "empty", None) is not None:
             content.empty.make_room()
+        self._notices()
+
+    def _notices(self):
+        """And what's said over the page (a toast, a link's address), beside this while it's out."""
+        content = getattr(self.window, "content", None)
+        if content is not None and hasattr(content, "preview_card"):
+            content.keep_beside_sidebar()
 
     def _come_out(self):
         w = self.window
@@ -232,6 +270,7 @@ class FloatingSidebar:
             self.sidebar.align_with_traffic_lights(QPoint(round(self._out_x()), MARGIN))
             self.timer.start()
         self.state = "in"
+        self._notices()
         self._away_since = None
         motion.animate(self.sidebar, self.sidebar.x(), self._out_x(), self._x, motion.NORMAL,  # (from wherever it is)
                        lambda: self.state == "in" and self._lights(True))
@@ -281,6 +320,8 @@ class FloatingSidebar:
             return True
         if QApplication.activePopupWidget() or QApplication.activeModalWidget():
             return True  # a menu from it (or a dialog) is open
+        if self.window.tab_preview.pointed_at():
+            return True  # (on the card of one of its tabs, for its buttons)
         if dragging(self.sidebar):
             return True
         pos = self.window.centralWidget().mapFromGlobal(QCursor.pos())
@@ -314,7 +355,9 @@ class FloatingSidebar:
         if self.state != "in":
             return
         self.state = "out"
+        self.window.content.unveil()  # (a page still held has this cut out of it: a patch where it was)
         self._edge()
+        self._notices()
         self._lights(False)
         motion.animate(self.sidebar, self.sidebar.x(), self._away_x(), self._x,
                        motion.FAST + 40, self._gone)
@@ -474,6 +517,7 @@ class SpreadSidebar:
         self._lights()
         s.align_with_traffic_lights(rect.topLeft())
         self.active = True
+        w.content.keep_beside_sidebar()
         w.sidebar_edge.place()
         self._away_since = None
         self.timer.start()
@@ -538,6 +582,8 @@ class SpreadSidebar:
     def _wanted(self) -> bool:
         if QApplication.activePopupWidget() or QApplication.activeModalWidget():
             return True  # a menu from it (or a dialog) is open
+        if self.window.tab_preview.pointed_at():
+            return True  # (on the card of one of its tabs, for its buttons)
         if dragging(self.sidebar) or resizing(self.window):
             return True
         root = self.window.centralWidget()
@@ -576,6 +622,7 @@ class SpreadSidebar:
         if animate:  # (the card as it is, to fold back over the strip once that's there again)
             picture = s.grab(QRect(QPoint(0, 0), s.size()))
         self.active = False
+        w.content.keep_beside_sidebar()
         w.sidebar_edge.place()
         self.timer.stop()
         self.shadow.hide()

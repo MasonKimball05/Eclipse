@@ -52,7 +52,9 @@ struct SettingsView: View {
                         .buttonStyle(.link).font(.callout)
                         .help("The same settings in Eclipse's own window")
                         .padding(.vertical, 9).frame(maxWidth: .infinity)
-                        .background { BarBacking(line: .top).ignoresSafeArea(edges: .bottom) }
+                        .background {
+                            SidebarBacking().overlay(alignment: .top) { Divider() }.ignoresSafeArea(edges: .bottom)
+                        }
                 }
             }
         } detail: {
@@ -324,6 +326,15 @@ extension View {
     func plainlyMenu() -> some View {
         menuStyle(.button).buttonStyle(PlainlyButton()).menuIndicator(.hidden).fixedSize()
     }
+
+    /// What VoiceOver calls it, where it says nothing itself ("": as it is).
+    @ViewBuilder func named(_ name: String) -> some View {
+        if name.isEmpty { self } else { accessibilityLabel(name) }
+    }
+
+    /// A button that's only a picture: its tooltip is its name too. (Without, VoiceOver says what the picture is:
+    /// "Gear Shape", "Move".)
+    func tipped(_ tip: String) -> some View { help(tip).accessibilityLabel(tip) }
 }
 
 struct MenuControl: View {
@@ -380,8 +391,9 @@ struct ControlView: View {
         switch control.str("type") {
         case "toggle":
             ToggleControl(control: control) { Text(control.str("text")) }
+                .named(control.str("text").isEmpty ? control.str("name") : control.str("text"))
         case "menu":
-            MenuControl(control: control)
+            MenuControl(control: control, title: control.str("name"))
         case "button":
             ButtonControl(control: control)
         case "keys":
@@ -517,6 +529,7 @@ struct TextControl: View {
         }
         .textFieldStyle(.roundedBorder)
         .labelsHidden()
+        .named(control.str("name").isEmpty ? control.str("placeholder") : control.str("name"))
         .focused($focused)
         .disabled(control.flag("readonly"))
         .onAppear { text = control.str("text") }
@@ -555,12 +568,14 @@ struct NumberControl: View {
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
                 .labelsHidden()
+                .named(control.str("name"))
                 .frame(width: 44)
                 .focused($focused)
                 .onSubmit { use(typed) }
             Text(control.str("unit")).foregroundStyle(.secondary)
             Stepper("", onIncrement: { use((typed ?? actual) + 1) }, onDecrement: { use((typed ?? actual) - 1) })
                 .labelsHidden()
+                .named(control.str("name"))
         }
         .onAppear { text = String(actual) }
         .onChange(of: actual) { new in if !focused || typed == nil { text = String(new) } }
@@ -594,6 +609,7 @@ struct TextAreaControl: View {
         TextEditor(text: $text)
             .font(.body.monospaced())
             .frame(minHeight: 90)
+            .named(control.str("name"))
             .focused($focused)
             .disabled(control.flag("readonly"))
             .onAppear { text = control.str("text") }

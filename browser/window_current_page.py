@@ -5,22 +5,26 @@
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QGuiApplication
-from PyQt6.QtWebEngineCore import QWebEnginePage
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 
-from . import clean_links
+from . import clean_links, webengine
 from .devmode import is_dev_url
 from .models import TODAY, display_host
+from .shortcuts import for_here
+from .theme import plain_tip
 from .zoom import remember_zoom, step_zoom, zoom_for, zoom_key
 
 HISTORY_MENU = 15  # (pages in the back and forward buttons' menus)
 
 
+def _short(name: str) -> str:
+    return name if len(name) <= 60 else name[:59] + "…"
+
+
 class CurrentPage:
-    def _current_view(self) -> QWebEngineView | None:
+    def _current_view(self) -> webengine.View | None:
         """The current tab's web page (None for notes and empty tabs)."""
         view = self.current_tab.view if self.current_tab else None
-        return view if isinstance(view, QWebEngineView) else None
+        return view if webengine.is_page(view) else None
 
     def focus_current(self):
         if self.current_tab is not None and self.current_tab.view is not None:
@@ -70,17 +74,33 @@ class CurrentPage:
         elif not items:
             menu.addAction("Nothing further " + ("forward" if forward else "back")).setEnabled(False)
 
+    def history_tip(self, forward=False, view=None) -> str:
+        """The Back (or Forward) button's tooltip: the page it goes to. "" with nowhere to go (its own says enough)."""
+        view = view or self._current_view()
+        history = view.history() if view is not None else None
+        there = (history.forwardItems(2) if forward else history.backItems(2)) if history is not None else []
+        keys = "(⌘])" if forward else "(⌘[)"
+        if not there:
+            if forward or view is None or not self.back_leaves(view):
+                return ""
+            return plain_tip(for_here(f"Close and go back to {_short(self.current_tab.opened_from.label)}  {keys}"))
+        item = there[0] if forward else there[-1]
+        url = item.url().toString()
+        name = _short(item.title() or display_host(url) or url)
+        return plain_tip(for_here(f"{'Forward' if forward else 'Back'} to {name}  {keys}")
+                         + ("\nRight-click for the pages " + ("after" if forward else "before") if len(there) > 1 else ""))
+
     def reload(self):
         if view := self._current_view():
             view.reload()
 
     def hard_reload(self):
         if view := self._current_view():
-            view.page().triggerAction(QWebEnginePage.WebAction.ReloadAndBypassCache)
+            webengine.reload_fresh(view.page())
 
     def zoom(self, direction, view=None):
         """⌘+ / ⌘- / ⌘0. The level is remembered for the site, so it opens that way from now on."""
-        view = view if isinstance(view, QWebEngineView) else self._current_view()
+        view = view if webengine.is_page(view) else self._current_view()
         if not view:
             return
         factor = step_zoom(view.zoomFactor(), direction)
@@ -117,15 +137,16 @@ class CurrentPage:
     def open_find(self):
         if self._current_view():
             self.content.find_bar.open()
+        elif hasattr(page := self.current_tab.view if self.current_tab else None, "find_here"):
+            page.find_here()  # (a page of Eclipse's own that has a search of its own: a Constellation's)
 
     def find_in_page(self, text, backward=False):
         if view := self._current_view():
-            flags = QWebEnginePage.FindFlag.FindBackward if backward else QWebEnginePage.FindFlag(0)
-            view.page().findText(text, flags)
+            webengine.find(view.page(), text, backward)
 
     def toggle_reader(self):
         if self.reader.isVisible():
-            self.reader.close_reader()
+            self.reader.close_gently()
             return
         view = self._current_view()
         if view is None:
@@ -144,8 +165,8 @@ class CurrentPage:
         view = self._current_view()
         if not view:
             return
-        dev = QWebEngineView()
-        dev.setPage(QWebEnginePage(self.profile, dev))
+        dev = webengine.new_view()
+        dev.setPage(webengine.new_page(self.profile, dev))
         dev.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dev.setWindowTitle(f"Developer Tools — {self.current_tab.label}")
         dev.resize(1000, 650)

@@ -6,9 +6,8 @@ import time
 
 from PyQt6 import sip
 from PyQt6.QtCore import QTimer, QUrl
-from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEnginePermission, QWebEngineScript
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 
+from . import memory, webengine
 from .permissions import origin_key
 from .settings import DEFAULT_SLEEP_MINUTES
 
@@ -17,13 +16,13 @@ class TabSleep:
     # The Spaces either side, ready: a tab's page is only made the first time it's shown, so the first switch to a
     # Space after opening Eclipse showed its page a second or two late, loading from scratch. Once you've settled on
     # a Space, the tab each Space beside it opens on is made (or woken) in the background; a swipe heading for a
-    # Space starts on its tab too (sidebar_native.py). Not in Low Power Mode.
+    # Space starts on its tab too (sidebar_native.py). Not in Low Power Mode, nor Low Memory Mode.
     PREPARE_AFTER_MS = 1500
 
     def is_sleeping(self, tab) -> bool:
-        view = tab.view
-        return (isinstance(view, QWebEngineView)
-                and view.page().lifecycleState() == QWebEnginePage.LifecycleState.Discarded)
+        view = tab.view  # (asleep, or on its way: letting_go.py)
+        return (webengine.is_page(view)
+                and (webengine.is_asleep(view.page()) or self.letting_go.holds(view)))
 
     def _prepare_soon(self):
         if getattr(self, "_preparing", None) is None:
@@ -43,9 +42,8 @@ class TabSleep:
     def prepare_space(self, space, make=True):
         """The tab `space` opens on, made or woken in the background, so a switch there shows it at once. `make`
         False: woken only, not made (a page made holds the window up a third of a second: not mid-swipe)."""
-        if self.saving_minutes or space is self.store.active_space or not space.active_tab_id:
+        if self.saving_minutes or memory.light or space is self.store.active_space or not space.active_tab_id:
             return
-        from . import memory
         if self.store.settings.get("memory_saver", True) and memory.pressure() != memory.NORMAL:
             return  # (memory short: a tab Memory Saver just put to sleep, woken again at every Space switch)
         tab = self.store.find_tab(space.active_tab_id)
@@ -61,22 +59,22 @@ class TabSleep:
             self.wake_ahead(tab)
 
     def wake_ahead(self, tab):
-        """The pointer's resting on a sleeping tab: wake it before the click (not in Low Power Mode, nor for a tab
-        that's gone or awake already). Looked at, it counts as used, so Memory Saver doesn't put it straight back."""
-        if self.saving_minutes or sip.isdeleted(tab) or not self.is_sleeping(tab):
+        """The pointer's resting on a sleeping tab: wake it before the click (not in Low Power or
+        Low Memory Mode, nor for a tab that's gone or awake already). Looked at, it counts as used, so Memory Saver doesn't put it straight back."""
+        if self.saving_minutes or memory.light or sip.isdeleted(tab) or not self.is_sleeping(tab):
             return
         tab.last_active = time.time()
         self._wake(tab)
         tab.changed.emit()  # (its row: no longer dimmed as asleep)
 
     def _wake(self, tab):
-        if self.is_sleeping(tab):
-            tab.view.page().setLifecycleState(QWebEnginePage.LifecycleState.Active)  # reloads the page
+        if self.is_sleeping(tab) and not self.letting_go.back(tab.view):  # (still on its way there: as it was)
+            webengine.wake(tab.view.page())  # reloads the page
 
     def resting_tabs(self):
         """Background pages that could be let go: never the current tab, visible split panes, a tab you asked to
         keep awake, or one playing audio, on a call, or allowed to notify you (asleep, it couldn't)."""
-        keep_awake = self.store.split_of(self.current_tab) or [self.current_tab] if self.current_tab else []
+        keep_awake = self.store.split_here(self.current_tab) or [self.current_tab] if self.current_tab else []
         # (and the one the Now Playing card plays, paused: frozen or asleep, the card's Play did nothing)
         playing = getattr(getattr(self.feature("now_playing"), "player", None), "tab", None)
         if playing is not None:
@@ -87,18 +85,18 @@ class TabSleep:
             keep_awake = [*keep_awake, paused]
         for tab in self.store.all_tabs():
             view = tab.view
-            if not isinstance(view, QWebEngineView) or any(tab is t for t in keep_awake) or view.isVisible():
+            if not webengine.is_page(view) or any(tab is t for t in keep_awake) or view.isVisible():
+                continue
+            if self.letting_go.holds(view):  # (on its way to sleep already)
                 continue
             if tab.awake:  # you asked for it to stay awake
                 continue
             page = view.page()
-            if page.lifecycleState() == QWebEnginePage.LifecycleState.Discarded or page.recentlyAudible():
+            if webengine.is_asleep(page) or page.recentlyAudible():
                 continue
             if self.permissions.is_capturing(view):  # on a call, or sharing the screen
                 continue
-            notifier = page.profile().queryPermission(QUrl(origin_key(QUrl(tab.url))),
-                                                       QWebEnginePermission.PermissionType.Notifications)
-            if notifier.state() == QWebEnginePermission.State.Granted:
+            if webengine.may_notify(page.profile(), QUrl(origin_key(QUrl(tab.url)))):
                 continue
             yield tab
 
@@ -127,7 +125,7 @@ class TabSleep:
         from .window import TYPED_IN  # (window imports this module)
         view = tab.view
         page = view.page()
-        if page.lifecycleState() == QWebEnginePage.LifecycleState.Frozen:
+        if webengine.is_frozen(page):
             # (frozen by Low Power Mode, it can't answer: what it said before it was frozen)
             if not getattr(tab, "typed_when_frozen", False):
                 self.put_to_sleep(tab)
@@ -140,15 +138,25 @@ class TabSleep:
             if typed is True or sip.isdeleted(view) or tab.view is not view:
                 done and done(False)  # (done: whether it went to sleep, for Memory Saver)
                 return
-            if page.lifecycleState() != QWebEnginePage.LifecycleState.Discarded and not view.isVisible():
+            if not self.is_sleeping(tab) and not view.isVisible():
                 self.put_to_sleep(tab)
                 done and done(True)
-        page.runJavaScript(TYPED_IN, QWebEngineScript.ScriptWorldId.ApplicationWorld, answered)
+        page.runJavaScript(TYPED_IN, webengine.OURS, answered)
 
     def put_to_sleep(self, tab):
         """Let a background page go, freeing its memory; it reloads, where you'd scrolled to, when you click it."""
         self._note_scroll(tab)
-        tab.view.page().setLifecycleState(QWebEnginePage.LifecycleState.Discarded)
+        view = tab.view
+
+        def discard():
+            if tab.view is not view:
+                return
+            webengine.put_to_sleep(view.page())
+            view.drawn = False
+            if self.content.stack.indexOf(view) < 0:
+                self.letting_go.put_back(view)
+        if self.letting_go.sleep(view, discard):  # (a second or so on: till then it's as good as asleep)
+            tab.changed.emit()
 
     def sleep_other_tabs(self):
         slept = self.sleep_idle_tabs(force=True)

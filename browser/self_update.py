@@ -57,11 +57,21 @@ def release_bundle() -> Path | None:
     return None if (REPO / ".git").exists() else verified.app_bundle(REPO)
 
 
+def by_hand() -> bool:
+    """A copy put on a Linux computer without its Git history: there's nothing to update it from."""
+    return sys.platform == "linux" and release_bundle() is None and not (REPO / ".git").exists()
+
+
+BY_HAND = "This copy was put here by hand: for a newer one, copy it over this one."
+
+
 def inspect(fetch=True) -> dict:
     """Where this checkout stands: {"state": …, "behind": n, "subjects": […], "reason": …}.
     state: "current", "available", "blocked" (an update exists but can't be applied) or "unavailable"."""
     if (bundle := release_bundle()) is not None:
         return release_update.inspect(bundle) if fetch else {"state": "current", "behind": 0}
+    if by_hand():
+        return {"state": "unavailable", "reason": BY_HAND}
     if not (REPO / ".git").exists():
         return {"state": "unavailable", "reason": f"{brand.NAME} isn't running from a git checkout."}
     code, upstream = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")

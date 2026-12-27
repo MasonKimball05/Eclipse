@@ -284,7 +284,7 @@ def compile_launcher(contents: Path):
         source = Path(tmp) / "launcher.c"
         source.write_text(LAUNCHER)
         # (for the oldest macOS Qt runs on: clang would otherwise build it for this Mac's)
-        run("clang", "-O2", "-arch", "arm64", "-mmacosx-version-min=13.0", "-o", contents / "MacOS" / NAME, source, f"-I{sysconfig.get_paths()['include']}",
+        run("clang", "-O2", "-arch", "arm64", f"-mmacosx-version-min={build_native.MINIMUM_MACOS}", "-o", contents / "MacOS" / NAME, source, f"-I{sysconfig.get_paths()['include']}",
             f"-L{contents / 'Frameworks'}", f"-l{PY}", "-Wl,-rpath,@executable_path/../Frameworks")
 
 
@@ -327,11 +327,15 @@ app.exec()
 """
 
 
+LINUX_ONLY = {"linux_bus.py", "linux_system.py"}  # (never run in this app, so what it imports isn't carried in it)
+
+
 def qt_modules_used(source: Path = ROOT / "browser") -> set[str]:
     """Every PyQt6 module Eclipse's code imports, anywhere in it (inside a function too)."""
     import re
     pattern = re.compile(r"^\s*(?:from|import)\s+PyQt6\.(Qt\w+)", re.M)
-    return {name for path in source.rglob("*.py") for name in pattern.findall(path.read_text())}
+    return {name for path in source.rglob("*.py") if path.name not in LINUX_ONLY
+            for name in pattern.findall(path.read_text())}
 
 
 def check_runs(contents: Path):
@@ -390,8 +394,8 @@ def check_opens(command: list, env: dict, data: str, seconds: int = LAUNCH_SECON
 
 def minimum_macos(contents: Path) -> str:
     """The newest macOS any of its code was built for: the oldest it can run on. Built with python.org's Python
-    (tools/release_python.py) that's Qt's macOS 13; with Homebrew's, the macOS of the Mac it was built on."""
-    newest = (13, 0)
+    (tools/release_python.py) that's Qt's own (build_native.MINIMUM_MACOS); with Homebrew's, the macOS of the Mac it was built on."""
+    newest = tuple(map(int, build_native.MINIMUM_MACOS.split(".")))
     for path in contents.rglob("*"):
         if is_macho(path):
             loads = run("otool", "-l", path).splitlines()
@@ -743,20 +747,23 @@ def draft_of(tag: str) -> bool:
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 
-def publish(archive: Path, build: str, version: str, dmg: Path | None = None, commit: str | None = None):
+def publish(archive: Path, build: str, version: str, dmg: Path | None = None, commit: str | None = None,
+            minimum: str = ""):
     """The release on GitHub: the zip (what updates download) and the DMG (what people download)."""
     tag = f"release-{build}"
     commit = commit or git("rev-parse", "HEAD")  # (tagged at the commit it was built from)
+    # (unseen on the page: an Eclipse on an older Mac is told, rather than offered one it can't open: release_update.py)
+    told = release_notes() + (f"\n\n<!-- needs macOS {minimum} -->" if minimum else "")
     files = [archive, *([dmg] if dmg and dmg.exists() else [])]
     print(f"Publishing {tag} on GitHub…")
     if draft_of(tag):  # (an earlier try stopped partway, its upload cut off: that draft's finished, not doubled)
         print("Finishing the draft an earlier try left (uploading again)…")
         run("gh", "release", "upload", tag, *files, "--clobber")
         run("gh", "release", "edit", tag, "--draft=false", "--latest", "--tag", tag,
-            "--target", commit, "--title", f"{NAME} {version}", "--notes", release_notes())
+            "--target", commit, "--title", f"{NAME} {version}", "--notes", told)
     else:
         run("gh", "release", "create", tag, *files,
-            "--target", commit, "--title", f"{NAME} {version}", "--notes", release_notes())
+            "--target", commit, "--title", f"{NAME} {version}", "--notes", told)
     print(f"Published: every release copy of {NAME} will offer it within a day")
 
 
@@ -795,7 +802,8 @@ def publish_built(ignore_ci=False):
     dmg = DIST / f"{NAME}.dmg"
     if dmg.exists() and subprocess.run(["xcrun", "stapler", "validate", str(dmg)], capture_output=True).returncode:
         raise SystemExit("The DMG in dist/ isn't notarized: build it again with --notarize PROFILE")
-    publish(archive, info["CFBundleVersion"], info["CFBundleShortVersionString"], dmg)
+    publish(archive, info["CFBundleVersion"], info["CFBundleShortVersionString"], dmg,
+            minimum=info.get("LSMinimumSystemVersion", ""))
 
 
 BUILT_FROM = "built-from.txt"  # (in the app's code folder: the commit it was built from, and whether that was all)
@@ -921,7 +929,7 @@ def release(identity: str, notary_profile: str | None, install: bool, publishing
         if not ignore_ci and (why := ci_problem(head, wait=True)):
             raise SystemExit(f"Can't publish: {why} (the release in dist/ is kept: once they pass, "
                              "./run.sh --release --publish-built, or --ignore-ci to publish anyway)")
-        publish(archive, build, version, dmg, head)
+        publish(archive, build, version, dmg, head, minimum)
     print(f"\nShare {dmg}: it opens on Macs with Apple silicon and macOS {minimum} or later.")
     return app
 

@@ -1,6 +1,7 @@
 # Eclipse's AppleScript dictionary and its link scheme, as the apps carry them. The commands themselves run in the
 # real window: tests/live/test_live_features.py. (The focus ones here too, with a stand-in for the window.)
 
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from browser import macos
 from browser.external_links import OWN_SCHEME, is_external
 from browser.focus import DISTRACTIONS, LAST_SITES, SETTING, FocusFeature
 from browser.models import Space
-from browser.scripting import COMMANDS, IN_SPACE, MEDIA_RECORD, SUITE, TAB_RECORD, TO_POSITION, ScriptingFeature, sdef
+from browser.scripting import COMMANDS, IN_SPACE, MEDIA_RECORD, SUITE, TAB_RECORD, TO, TO_POSITION, ScriptingFeature, sdef
 from test_brand import _build_app_module
 
 
@@ -51,6 +52,25 @@ def test_the_dictionary_is_one_macos_accepts(tmp_path):
     subprocess.run(["xmllint", "--noout", "--dtdvalid", "/System/Library/DTDs/sdef.dtd", str(path)], check=True)
     if shutil.which("sdp"):  # (what turns it into AppleScript's words)
         subprocess.run(["sdp", "-fh", "--basename", "Eclipse", "-o", str(tmp_path), str(path)], check=True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("osacompile"), reason="macOS's AppleScript")
+def test_a_script_can_use_every_word(tmp_path):
+    """As Script Editor and Shortcuts read them: from an app with this Info.plist and dictionary."""
+    build_app = _build_app_module()
+    contents = tmp_path / "Words.app" / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Resources").mkdir()
+    plist = {**build_app.info_plist(dev=True), "CFBundleIdentifier": f"test.words.{time.time_ns()}",
+             "CFBundleExecutable": "Words", "CFBundleURLTypes": [], "CFBundleDocumentTypes": []}  # (nobody's to open)
+    (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
+    shutil.copy("/usr/bin/true", contents / "MacOS" / "Words")
+    build_app.write_scripting(contents / "Resources")
+    lines = [words + (' "a"' if direct else "") + (' to "b"' if code in TO else "") + (' in space "c"' if in_space else "")
+             for words, code, _says, direct, in_space, _kind in COMMANDS]
+    script = "\n".join([f'tell application "{contents.parent}"', *lines, "end tell"])
+    made = subprocess.run(["osacompile", "-o", str(tmp_path / "words.scpt"), "-e", script], capture_output=True, text=True)
+    assert made.returncode == 0, made.stderr
 
 
 def test_both_apps_carry_the_dictionary_and_the_link_scheme(tmp_path):

@@ -9,10 +9,12 @@
 # and without control characters, colors that are colors, a known look.
 
 import json
+import math
 import re
 import unicodedata
 from pathlib import Path
 
+from . import textures
 from .models import Folder, Space, Tab, walk_tabs
 from .page_actions import not_reserved
 from .theme import DEFAULT_SPACE_THEME
@@ -106,19 +108,23 @@ def color_of(value) -> str | None:
 
 
 def look_of(theme) -> dict:
-    """A Space's look (theme.py's colors, intensity, light or dark, grain), only what makes sense."""
+    """A Space's look (theme.py's colors, intensity, light or dark, texture), only what makes sense."""
     theme = theme if isinstance(theme, dict) else {}
     look = {}
     colors = [c for c in theme.get("colors", []) if isinstance(c, str) and COLOR.fullmatch(c)][:4] \
         if isinstance(theme.get("colors"), list) else []
     if colors:
         look["colors"] = colors
-    if isinstance(theme.get("intensity"), (int, float)) and not isinstance(theme["intensity"], bool):
+    if isinstance(theme.get("intensity"), (int, float)) and math.isfinite(theme["intensity"]) and not isinstance(theme["intensity"], bool):
         look["intensity"] = min(max(float(theme["intensity"]), 0.0), 1.0)
     if theme.get("mode") in ("auto", "light", "dark"):
         look["mode"] = theme["mode"]
     if isinstance(theme.get("grain"), bool):
         look["grain"] = theme["grain"]
+    if isinstance(theme.get("texture"), str) and theme["texture"] in ("", *textures.KINDS):
+        look["texture"] = theme["texture"]
+    if isinstance(amount := theme.get("texture_amount"), (int, float)) and math.isfinite(amount) and not isinstance(amount, bool):
+        look["texture_amount"] = min(max(float(amount), 0.0), 1.0)
     return look
 
 

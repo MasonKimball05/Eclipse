@@ -1,0 +1,27 @@
+# Once a week: is there a newer Qt web engine than the one Eclipse is kept to? If so, an issue says so (one, kept up
+# to date). It never fails for there being one, and a release never waits for it.
+#
+# release-check: no
+name: Engine updates
+
+on:
+  schedule:
+    - cron: "17 14 * * 1"  # (Mondays)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python tools/engine_check.py --issue
+        env:
+          GH_TOKEN: ${{ github.token }}

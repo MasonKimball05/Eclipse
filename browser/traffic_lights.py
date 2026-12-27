@@ -11,11 +11,11 @@
 #
 # Whether the pointer's near is checked a few times a second while they're showing.
 
-from PyQt6.QtCore import QObject, QPointF, QRect, QRectF, Qt, QTimer
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QCursor, QPainter, QPen
 from PyQt6.QtWidgets import QWidget
 
-from . import macos
+from . import linux_frame, macos
 
 DROP = 5  # points lower than macOS puts them (with the sidebar's top row, centered on them): about as far from the
           # top as the bottom bar's buttons are from the bottom (23), where macOS's 16 left the top row looking jammed
@@ -27,7 +27,7 @@ KEEP_AFTER_MS = 250  # after they're placed, a look to see macOS hasn't laid the
 # macOS's own colors: (fill, edge, the symbol drawn on it as you point at them)
 COLORS = [("#ff5f57", "#e14640", "#4d0000"), ("#febc2e", "#dfa023", "#995700"), ("#28c840", "#1dad2b", "#006500")]
 ACTIONS = ["close", "minimize", "full_screen"]
-NAMES = ["Close", "Minimize", "Full Screen"]
+NAMES = ["Close", "Minimize", "Maximize" if linux_frame.HERE else "Full Screen"]
 
 
 class LightsOverlay(QWidget):
@@ -140,6 +140,16 @@ class TrafficLights(QObject):
         self._lit = None
         self.overlay = LightsOverlay(window)
         self.timer = QTimer(self, interval=CHECK_MS, timeout=self._check)
+        # The window laid out again with another smallest size (Ask opening beside the page): macOS lays its title bar
+        # out again too, and shows its own buttons, so there were two sets, one a little off the other
+        self._laid_out = QTimer(self, singleShot=True, interval=0, timeout=self.keep)
+        if not linux_frame.HERE:
+            window.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.LayoutRequest and obj is self.window:
+            self._laid_out.start()
+        return False
 
     def _native(self) -> bool:
         """Full screen: macOS's own buttons, in its menu bar."""
@@ -190,7 +200,9 @@ class TrafficLights(QObject):
     def keep(self):
         """Put them back where they belong if macOS has laid them out again (it does when the window's
         title changes, say): a no-op when they're where they should be. The sidebar's top row, centered on them,
-        comes back with them."""
+        comes back with them. And hidden again, if it's shown them."""
+        if not self._native() and macos.own_lights_showing(self.window):  # (left alone otherwise: see style_traffic_lights)
+            macos.style_traffic_lights(self.window, True)
         if self.offset != (0, 0):
             before = macos.traffic_lights(self.window)
             macos.shift_traffic_lights(self.window, *self.offset)

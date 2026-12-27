@@ -45,10 +45,14 @@ def test_rejects_other_zips_and_tricks(data_dir, tmp_path):
         z.writestr("backup.json", json.dumps({"format": backup.FORMAT}))
         z.writestr("notes/../../escape.txt", "x")
         z.writestr("profile/Cookies", "planted")
+        z.writestr("notes/../userscripts/evil.js", "x")
+        z.writestr("notes//../extensions/evil/manifest.json", "{}")
+    assert not backup.describe(sneaky)["userscripts"]
     backup.stage(sneaky)
     backup.apply_pending()
     assert not (data_dir.parent / "escape.txt").exists()
     assert not (data_dir / "profile" / "Cookies").exists()
+    assert not (data_dir / "userscripts").exists() and not (data_dir / "extensions").exists()  # (it had said there were none)
 
 
 def test_a_backups_extensions_are_counted_and_can_be_left_out(data_dir, tmp_path):
@@ -189,3 +193,25 @@ def test_passkeys_made_since_a_backup_stay_after_restoring_it(data_dir, tmp_path
     backup.apply_pending()
     kept = json.loads((data_dir / "passkeys" / "passkeys.json").read_text())["passkeys"]
     assert [p["id"] for p in kept] == ["old", "new"] and "last_used" not in kept[0]  # (the backup's own, then the new)
+
+
+def test_the_numbers_moons_remember_come_back_and_their_pictures_stay_out(data_dir, tmp_path):
+    data_dir.mkdir(exist_ok=True)
+    (data_dir / "session.json").write_text("{}")
+    moons = data_dir / "moons"
+    moons.mkdir()
+    (moons / "a.json").write_text('{"seen": [[1, 250]]}')
+    (moons / "a.png").write_bytes(b"a picture of a page")
+    backup.create(tmp_path / "b.zip")
+    assert [n for n in zipfile.ZipFile(tmp_path / "b.zip").namelist() if n.startswith("moons")] == ["moons/a.json"]
+    (moons / "a.json").unlink()
+    backup.stage(tmp_path / "b.zip")
+    backup.apply_pending()
+    assert "250" in (moons / "a.json").read_text()
+    # An older backup has none: what's remembered now stays
+    (data_dir / "moons").rename(data_dir / "aside")
+    backup.create(tmp_path / "old.zip")
+    (data_dir / "aside").rename(data_dir / "moons")
+    backup.stage(tmp_path / "old.zip")
+    backup.apply_pending()
+    assert "250" in (moons / "a.json").read_text()

@@ -9,11 +9,10 @@ from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QUrl
 from PyQt6.QtGui import QCursor, QFont
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QLabel, QLineEdit,
                              QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
-from . import keychain
+from . import keychain, webengine
 from . import integrations
 from .features import Feature
 from .integrations import (GENERAL, ISSUE_TEXT, SETTING, STATE_DOTS, away_task_text, base, config, daybook_url,
@@ -22,6 +21,7 @@ from .integrations import (GENERAL, ISSUE_TEXT, SETTING, STATE_DOTS, away_task_t
 from .live_folders import token_account
 from .models import display_host
 from .page_menu import menu_item, rounded
+from .shortcuts import for_here
 from .theme import FittedLabel, dot_icon, mono_font, stylesheet
 
 
@@ -175,7 +175,7 @@ class AppsUI(QObject):
                 self.browser.toast("homebase has no projects")
                 return
             view = tab.view
-            if not isinstance(view, QWebEngineView):
+            if not webengine.is_page(view):
                 self.browser.toast("The issue's tab was closed")  # (closed while homebase answered)
                 return
 
@@ -473,7 +473,7 @@ class IntegrationsFeature(Feature):
             editor = self.config()["editor"]
             self.window._act(menu, "ph.code", f"Open Repo in {editor}", lambda: integrations.open_in_app(editor, clone))
         if clone:
-            self.window._act(menu, "ph.folder-open", "Show Repo in Finder",
+            self.window._act(menu, "ph.folder-open", for_here("Show Repo in Finder"),
                              lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(clone)))
 
     def commands(self):

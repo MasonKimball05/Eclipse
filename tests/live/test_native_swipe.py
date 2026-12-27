@@ -200,7 +200,7 @@ def test_a_spaces_unopened_tab_waits_till_youve_stopped_there(window, site, monk
         pytest.skip("the native sidebar needs macOS 14 and the native pages built")
     _no_app_nap()
     monkeypatch.setattr(window, "_prepare_soon", lambda: None)  # (the Spaces either side made ahead, once idle: not this)
-    from browser import window as window_module
+    from browser import window_switching as window_module
     monkeypatch.setattr(window_module, "UNLOADED_TAB_WAIT_MS", 1500)  # (the next swipe made here can be slow to start)
     spaces = _spaces(window)
     tab = Tab(f"{site}/article.html?unopened", "Never opened")
@@ -661,6 +661,55 @@ def test_the_page_left_is_held_and_faded_by_core_animation(window, monkeypatch, 
     wait_until(lambda: False, (VEIL_FADE_MS + 600) / 1000)
     gone = at(picture("gone"), area.center())
     assert (gone.red(), gone.green(), gone.blue()) != (255, 0, 255)  # …and faded away
+
+
+def test_the_page_left_isnt_held_over_a_floating_sidebar(window, site, monkeypatch):
+    """The sidebar hidden and out over the page, a swipe landing: the old page's picture, drawn over all Qt draws, covered
+    its card and Favorites till it had faded. And the start page left for a tab is held too (the page area went dark)."""
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QColor, QPixmap
+    from browser import motion
+    from live_helpers import open_page
+    held = []
+    monkeypatch.setattr(motion, "reduced", lambda: False)
+    monkeypatch.setattr(motion, "hold_picture", lambda w, rect, picture, *a, **k: held.append((rect, picture)) or 7)
+    monkeypatch.setattr(motion, "fade_held", lambda *a: None)
+    window.resize(1000, 700)
+    window.show()
+    tab = open_page(window, f"{site}/links.html")
+    floating = window.floating_sidebar
+    window.toggle_sidebar()
+    try:
+        floating.keep(True)
+        assert wait_until(lambda: floating.active and floating.at_rest, 3)
+        content = window.content
+        page = QPixmap(content.stack.size())
+        page.fill(QColor(255, 0, 255))
+        held.clear()
+        content.veil(page, None)
+        rect, picture = held[-1]
+        image = picture.toImage()
+        middle = floating.card().center() - rect.topLeft()
+        assert image.pixelColor(middle).alpha() == 0  # (clear: the sidebar shows)
+        assert image.pixelColor(image.width() - 40, 300) == QColor(255, 0, 255)
+        assert page.toImage().pixelColor(middle) == QColor(255, 0, 255)  # (the page's own picture, for its preview, whole)
+        beside = QPoint(floating.card().right() + 3, middle.y()) - QPoint(rect.x(), 0)
+        assert 0 < image.pixelColor(beside).red() < 255  # (its shadow on the page still)
+        faded = []
+        monkeypatch.setattr(motion, "fade_held", lambda *a: faded.append(a))
+        content.veil(page, tab.view)
+        faded.clear()
+        content.unveil()  # (as when the sidebar slides away: no patch where it was)
+        assert len(faded) == 1
+        window._show_nothing()
+        window.store.active_space.active_tab_id = tab.id
+        assert wait_until(lambda: content.empty.isVisible(), 2)
+        held.clear()
+        window._restore_space_tab()
+        assert window.current_tab is tab and len(held) == 1
+    finally:
+        floating.keep(False)
+        window.toggle_sidebar()
 
 
 def test_spaces_swiped_past_arent_landed_on(window, monkeypatch):

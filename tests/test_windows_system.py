@@ -135,3 +135,15 @@ def test_a_link_handed_over_while_eclipse_quits_isnt_lost(qapp, monkeypatch):
     assert module._hand_off(["https://a.example/"])  # (listening: taken)
     receiver.stop()  # (quitting)
     assert not module._hand_off(["https://b.example/"])
+
+
+def test_windows_opens_shared_files_with_eclipse():
+    registry, command = FakeRegistry(), r'"C:\Python\pythonw.exe" "C:\Eclipse\main.py" "%1"'
+    for _ in range(2):
+        assert windows_system.register_file_type(".eclipse-constellation", "Eclipse Constellation", command, registry)
+    root = "Software\\Classes\\"
+    assert registry.keys[("HKCU", root + ".eclipse-constellation")] == {"": "EclipseConstellation"}
+    assert registry.keys[("HKCU", root + "EclipseConstellation")] == {"": "Eclipse Constellation"}
+    assert registry.keys[("HKCU", root + r"EclipseConstellation\shell\open\command")] == {"": command} and registry.writes == 3
+    if sys.platform != "win32":
+        assert not windows_system.register_file_type(".x", "X")

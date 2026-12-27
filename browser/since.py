@@ -17,9 +17,9 @@ import zlib
 from array import array
 
 from PyQt6.QtCore import QPoint, Qt, QTimer
-from PyQt6.QtWebEngineCore import QWebEngineScript
 from PyQt6.QtWidgets import QApplication
 
+from . import webengine
 from .features import Feature
 from .highlights import page_key
 from .models import display_host
@@ -37,7 +37,7 @@ CHANGING = [*NOISE, re.compile(r"\b\d+\s?(?:s|m|h|d|w|y|mo|min|hr)s?\b(?: ago\b)
 LEAST = 12  # letters a paragraph has to have
 STILL_THERE = 0.6  # how much of what you saw last time has to be there yet
 MOST_NEW = 0.7  # of the page
-WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+WORLD = webengine.OURS
 
 # The page's paragraphs, in order: {texts: [text, …], hidden: [the numbers of those not shown], cut: whether it's so
 # long that its end was left off, or nearly}, or null if nothing's changed since the last look. Kept (__eclipseSince) as

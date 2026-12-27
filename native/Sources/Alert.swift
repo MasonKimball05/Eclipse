@@ -136,10 +136,11 @@ enum EditKeys {
             guard let window = event.window, !(window is PageNSWindow) else { return event }
             let alert = AlertSheet.alerts.values.first { $0.alert.window === window }
             let popover = EmbeddedView.views.values.first { $0.popover != nil && $0.model.window === window }
-            guard alert != nil || popover != nil else { return event }
+            let overlay = EmbeddedView.views.values.first { $0.overlay?.panel === window }
+            guard alert != nil || popover != nil || overlay != nil else { return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-            if flags == .command && key == "w" {
+            if flags == .command && key == "w" && overlay == nil {
                 if let alert { alert.close() } else { popover?.close() }
                 return nil
             }

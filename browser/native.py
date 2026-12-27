@@ -86,6 +86,11 @@ def _load():
     return lib
 
 
+def library():
+    """The library itself, or None (last_picture.py asks it for something of its own)."""
+    return _load()
+
+
 def available() -> bool:
     if sys.platform != "darwin" or os.environ.get("ECLIPSE_NATIVE", "1") == "0":
         return False
@@ -130,8 +135,9 @@ def png(pixmap) -> str:
 
 
 def theme_state(theme) -> dict:
-    """What a page needs of the Space's look: light or dark, and its color (SwiftUI's tint)."""
-    return {"dark": bool(theme.dark), "accent": theme.accent.name()}
+    """What a page needs of the Space's look: light or dark, its color (SwiftUI's tint), and "mark", that color where it's
+    drawn on the page itself (a symbol, a dot): deepened or lightened till it can be seen."""
+    return {"dark": bool(theme.dark), "accent": theme.accent.name(), "mark": theme.accent_text.name()}
 
 
 def retheme(owner, theme):
@@ -180,7 +186,7 @@ class NativePage(QObject):
         """`embed`: a page inside a Qt window (its view(), for QWindow.fromWinId), not a window of its own."""
         super().__init__(parent)
         lib = _load()
-        if KEEP_BEHIND and not embed:
+        if KEEP_BEHIND and (not embed or "over_view" in spec):  # (a panel over a window takes the keyboard, else)
             spec = {**spec, "behind": True}
         opener = (lib.eclipse_native_embed if embed else lib.eclipse_native_open) if lib else None
         self.id = opener(json.dumps(spec).encode()) if opener else 0

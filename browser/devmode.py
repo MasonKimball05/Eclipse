@@ -156,9 +156,11 @@ class ConsoleDrawer(QFrame):
         tools = QPushButton("DevTools")
         tools.setObjectName("DevButton")
         tools.clicked.connect(devmode.browser.open_devtools)
-        close = QToolButton()
+        close = self.close_btn = QToolButton()
         close.setObjectName("BannerClose")
-        close.setIcon(qta.icon("ph.x", color=devmode.browser.theme.panel_text))
+        close.setToolTip("Close the Console")
+        close.setAccessibleName("Close the Console")
+        self.theme_changed()
         close.clicked.connect(devmode.toggle_drawer)
         top.addWidget(title)
         top.addStretch(1)
@@ -177,6 +179,13 @@ class ConsoleDrawer(QFrame):
         self.input.installEventFilter(self)
         self._history, self._at = [], 0
         layout.addWidget(self.input)
+
+    def theme_changed(self):
+        self.close_btn.setIcon(qta.icon("ph.x", color=self.devmode.browser.theme.panel_text))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._name_folder()
 
     def _run(self):
         source = self.input.text().strip()
@@ -211,8 +220,23 @@ class ConsoleDrawer(QFrame):
         style = f' style="color:{color}"' if color else ""
         self.log.append(f'<span{style}>{html.escape(prefix + message)}</span>{where}')
 
+    def _name_folder(self):
+        """The button's words, the folder's name shortened to the room there is (cut at both ends, it said neither)."""
+        folder = getattr(self, "_folder", "")
+        measure = self.watch_btn.fontMetrics()
+        row = self.layout().itemAt(0).layout()  # (what the title and the other buttons leave it)
+        others = sum(row.itemAt(i).widget().sizeHint().width() for i in range(row.count())
+                     if row.itemAt(i).widget() not in (None, self.watch_btn))
+        room = self.width() - 18 - 6 * 5 - others - 24
+        said = "Reloading on save · "
+        if room - measure.horizontalAdvance(said) < 80:
+            said = "Reloading · "
+        name = measure.elidedText(folder, Qt.TextElideMode.ElideMiddle, max(room - measure.horizontalAdvance(said), 30))
+        self.watch_btn.setText(said + name if folder else "Reload on Save…")
+
     def set_watching(self, folder):
-        self.watch_btn.setText(f"Reloading on save · {Path(folder).name}" if folder else "Reload on Save…")
+        self._folder = Path(folder).name if folder else ""
+        self._name_folder()
         self.watch_btn.setToolTip(f"Watching {folder} — click to stop" if folder else
                                   "Pick your project folder: the page reloads whenever a file in it changes")
 
@@ -314,6 +338,12 @@ class DevMode(QObject):
             return
         self.drawer.show_entries(self._logs.get(id(view), ()))
         self.drawer.set_watching(self.watching(view.url().toString()))
+
+    def theme_changed(self):
+        if self.drawer is not None:
+            self.drawer.theme_changed()
+            if self.drawer.isVisible():
+                self._refresh_drawer()  # (what's in it is written in the theme's colors)
 
     def clear(self):
         view = self.browser._current_view()

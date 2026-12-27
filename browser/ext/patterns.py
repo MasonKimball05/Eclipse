@@ -35,7 +35,15 @@ def match_pattern(pattern: str) -> str | None:
     else:
         host_re = _escape(host)
     path_re = ".*".join(_escape(part) for part in path.split("*"))
-    return f"^{scheme_re}://{host_re}(:\\d+)?{path_re}$"
+    # (a page's "#part" isn't what a pattern is about: https://example.com/page is that page at any of its parts)
+    return f"^{scheme_re}://{host_re}(:\\d+)?{path_re}(#.*)?$"
+
+
+def host_permission(pattern: str) -> str | None:
+    """A host permission → regex source. Only its scheme and host count, as in Chrome: "https://*/" is every page of
+    every site (read as their front pages only, Proton VPN couldn't reach Proton to sign in)."""
+    m = _MATCH.match(pattern)
+    return match_pattern(f"{m.group(1)}://{m.group(2)}/*" if m else pattern)
 
 
 def glob_pattern(glob: str) -> str:

@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ROOT / "native" / "Sources"
 LIBRARY = ROOT / "native" / "build" / "libEclipseNative.dylib"
-MINIMUM_MACOS = "13.0"  # (as Qt 6.11's own minimum: nothing here should raise what the app needs)
+MINIMUM_MACOS = "14.4"  # (as Qt WebEngine 6.140's own minimum: nothing here should raise what the app needs)
 
 
 def sources() -> list[Path]:

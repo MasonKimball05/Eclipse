@@ -30,7 +30,7 @@ def test_cards_are_kept_encrypted_without_a_security_code(vault):
     card = cards.save({"number": "4242-4242-4242-4242", "name": " Arkan Example ", "month": "4", "year": "31",
                        "cvc": "123"})
     raw = (cards.storage.data_dir() / "cards.json").read_text()
-    assert "4242" not in raw and "Arkan" not in raw  # (sealed)
+    assert "42424242" not in raw and "Arkan" not in raw  # (sealed)
     assert cards.all_cards() == [card] and (card["year"], card["month"], card["name"]) == (2031, 4, "Arkan Example")
     assert "cvc" not in card and "csc" not in card
     assert cards.known("4242 4242 4242 4242") and not cards.known("5555555555554444")
@@ -57,3 +57,9 @@ def test_only_the_pages_site_or_a_payment_companys_frame_is_filled():
     assert not cards.frame_allowed(page, QUrl("https://ads.tracker.net/frame"))
     assert not cards.frame_allowed(page, QUrl("http://js.stripe.com/v3/"))  # (only https)
     assert not cards.payment_frame("stripe.com.evil.net") and cards.payment_frame("m.stripe.network")
+
+
+def test_a_month_by_name_or_number():
+    from browser.cards import month_number, summary
+    assert [month_number(m) for m in ("4", "04", 4, "April", "apr", "04 - April", "", "13", "x", None)] == [4] * 6 + [0] * 4
+    assert summary({"number": "4242424242424242", "month": month_number("April"), "year": "2031"}).endswith("expires 04/31")

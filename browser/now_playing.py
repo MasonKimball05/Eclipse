@@ -7,16 +7,15 @@
 # (Spotify, SoundCloud, a podcast, YouTube Music), and for videos when the mini player is off.
 
 from PyQt6.QtCore import QObject, QSize, Qt, QTimer
-from PyQt6.QtWebEngineCore import QWebEngineScript
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout
 
 import qtawesome as qta
 
-from .mini_player import NEXT_BUTTON
+from . import motion, webengine
 from .models import display_host
 from .features import Feature
-from .theme import plain_tip
+from .sites import FIND
+from .theme import set_plain_tip
 
 WORLD = 1  # the application world: the page's DOM, not its JavaScript
 POLL_MS = 1500
@@ -69,44 +68,6 @@ TRACK_DETACHED = """
   });
 })();
 """
-# On YouTube, never one of the ads and previews that play in its lists (hidden by the ad blocker, they still play). `ad`:
-# what plays is an ad, in the player or in a list. `said`: what the page says is playing. YouTube says it of its ads too, and
-# can leave an ad's words up over the video after it, so there the player's own title is what counts.
-FIND = """
-  const youtube = /(^|\\.)youtube\\.com$/.test(location.hostname);
-  const player = youtube && document.querySelector('#movie_player, #shorts-player');
-  const listed = (m) => youtube && !!m.closest('ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ' +
-    'ytd-promoted-video-renderer, ytd-promoted-sparkles-web-renderer, ytd-video-preview, #inline-preview-player');
-  const everything = [...document.querySelectorAll('video, audio')];
-  const media = everything.filter((m) => !listed(m));
-  const goes = (m) => !m.paused && !m.ended;
-  const last = window.__pbNowPlaying;
-  const el = media.find((m) => player && player.contains(m) && goes(m)) || media.find(goes) ||
-             (last && !listed(last) ? last : null) || media.find((m) => m.currentTime > 0);
-  const ad = el ? !!player && player.contains(el) && /(^|\\s)ad-(showing|interrupting)(\\s|$)/.test(player.className)
-                : everything.some((m) => listed(m) && goes(m));
-  const words = (s) => { const found = document.querySelector(s); return found ? found.textContent.trim() : ''; };
-  const meta = navigator.mediaSession && navigator.mediaSession.metadata;
-  const covers = [...((meta && meta.artwork) || [])].map((a) => a.src).filter((s) => s.startsWith('https://'));
-  let said = {title: (meta && meta.title) || '', artist: (meta && meta.artist) || '', album: (meta && meta.album) || '',
-              artwork: covers.pop() || ''};
-  const watching = youtube && location.pathname === '/watch' ? new URLSearchParams(location.search).get('v') : null;
-  if (player && el && player.contains(el) && said.title) {
-    const named = words('#movie_player .ytp-title-link');
-    const page = document.title.replace(/^\\(\\d+\\) /, '').replace(/ - YouTube$/, '');
-    if (named && named !== said.title && (!watching || named === page))
-      said = {title: named, artist: watching ? words('ytd-watch-metadata ytd-channel-name a') : '', album: '',
-              artwork: watching ? `https://i.ytimg.com/vi/${encodeURIComponent(watching)}/hqdefault.jpg` : ''};
-  }
-  const root = document.documentElement;
-  const detached = !el && root.getAttribute('data-pb-media');
-  const send = (command) => {
-    root.setAttribute('data-pb-media-command', command);
-    document.dispatchEvent(new Event('pb-media'));
-    return root.getAttribute('data-pb-media') === 'paused';
-  };
-  const next = """ + NEXT_BUTTON + """;
-"""
 INFO = "(() => {" + FIND + """
   return {title: said.title, artist: said.artist || said.album, ad,
           paused: el ? el.paused : detached ? detached === 'paused' : null, next: !!next};
@@ -137,13 +98,8 @@ PAUSE = "(() => {" + FIND + " if (detached) send('pause'); else if (el) el.pause
 def track_scripts():
     scripts = []
     for name, source, world in (("pb-now-playing", TRACK, WORLD),
-                                ("pb-now-playing-page", TRACK_DETACHED, QWebEngineScript.ScriptWorldId.MainWorld)):
-        script = QWebEngineScript()
-        script.setName(name)
-        script.setSourceCode(source)
-        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
-        script.setWorldId(world)
-        script.setRunsOnSubFrames(False)
+                                ("pb-now-playing-page", TRACK_DETACHED, webengine.THEIRS)):
+        script = webengine.script(name, source, world=world)
         scripts.append(script)
     return scripts
 
@@ -202,7 +158,7 @@ class NowPlayingCard(QFrame):
         self.next_btn.setIcon(qta.icon("ph.skip-forward-fill", color=color))
         self.close_btn.setIcon(qta.icon("ph.x", color=color))
         self.next_btn.setVisible(has_next)
-        self.setToolTip(plain_tip(f"{title} — {subtitle}\nClick to go to the tab; right-click for more"))
+        set_plain_tip(self, f"{title} — {subtitle}\nClick to go to the tab; right-click for more")
         self._elide()
 
     def _elide(self):
@@ -296,7 +252,7 @@ class NowPlaying(QObject):
         self._poll.stop()
         self.tab = None
         if self.card is not None:
-            self.card.hide()
+            self._in_or_out(False)
 
     def refresh(self):
         tab = self.tab
@@ -322,7 +278,13 @@ class NowPlaying(QObject):
         paused = info.get("paused") is True or (info.get("paused") is None and not self.browser.tab_audio(tab)[0])
         self._paused, self._has_next = paused, bool(info.get("next"))
         self.card.set_state(title, subtitle, tab_icon(tab, theme), paused, self._has_next, theme.text)
-        self.card.show()
+        self._in_or_out(True)
+
+    def _in_or_out(self, showing):
+        """The sidebar crossfades round it coming or going, as Up Next's card does (what's above it jumped)."""
+        if showing != self.card.isHidden():
+            return
+        motion.crossfade(self.browser.centralWidget(), self.browser.sidebar, lambda: self.card.setVisible(showing))
 
     def toggle(self):
         if self.tab is not None:
@@ -417,6 +379,10 @@ class NowPlayingFeature(Feature):
     def profile_ready(self, profile):
         self.player.attach_profile(profile)
 
+    def theme_changed(self):
+        if self.player.tab is not None:
+            self.player.refresh()  # (its buttons are in the theme's color)
+
     def view_destroyed(self, tab):
         self.player.forget(tab)
 
@@ -433,7 +399,7 @@ class NowPlayingFeature(Feature):
     def put_away(self):
         """(The window pauses the players in its pages itself: this is for the music that isn't in them)"""
         for tab in self.window.store.all_tabs():
-            if isinstance(tab.view, QWebEngineView):
+            if webengine.is_page(tab.view):
                 tab.view.page().runJavaScript(PAUSE_ALL)
 
 

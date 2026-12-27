@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from live_helpers import pause, wait_until
+from live_helpers import open_page, pause, wait_until
 
 # Two pages of text and a form with one field, "name" (written by hand: nothing here makes PDF forms)
 def make_pdf(path: Path):
@@ -136,11 +136,37 @@ def test_a_pdf_opens_its_own_window_and_links_go_to_tabs(markup, window, site, t
 def test_a_downloaded_pdf_offers_mark_up(markup, window, site, site_root):
     feature, source = markup
     window.store.settings["tidy_downloads"] = False
+    window.store.settings["pdfs_in_tabs"] = False
+    window.apply_pdfs()
     (Path(site_root) / "paper.pdf").write_bytes(source.read_bytes())
     window.open_url(f"{site}/paper.pdf")
     assert wait_until(lambda: any(t.startswith("Downloaded paper") for t in window.toasts), 10)
     window.toast_action()
     assert wait_until(lambda: any(Path(p).name.startswith("paper") for p in feature.pages), 3)
+    item = next(i for i in window._downloads.items if Path(i.path or "").name.startswith("paper"))
+    assert [label.split(" ")[0] for label, _ in window._downloads.file_actions(item)] == ["Mark", "Add"]
+    window.store.settings.pop("pdfs_in_tabs")
+    window.apply_pdfs()
+
+
+def test_one_open_in_a_tab_is_marked_up_from_there(markup, window, site, site_root, tmp_path, monkeypatch):
+    from browser import pdf_markup
+    feature, source = markup
+    (Path(site_root) / "shown.pdf").write_bytes(source.read_bytes())
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    monkeypatch.setattr(pdf_markup, "ytdlp_settings", lambda _store: {"folder": str(saved)})
+    names = lambda: [name for name, *_more in feature.commands()]  # noqa: E731
+    tab = open_page(window, f"{site}/index.html")
+    pause(0.3)
+    assert "Mark Up This PDF" not in names()
+    tab = open_page(window, f"{site}/shown.pdf")
+    assert wait_until(lambda: "Mark Up This PDF" in names(), 5)
+    menu = window._menu()
+    feature.tab_menu(menu, tab, "today")
+    menu.actions()[0].trigger()
+    assert wait_until(lambda: str((saved / "shown.pdf").resolve()) in feature.pages, 10)
+    assert (saved / "shown.pdf").read_bytes() == source.read_bytes()
 
 
 def test_the_mouse_draws_places_moves_and_picks(markup, tmp_path):

@@ -16,7 +16,7 @@ from .theme_editor import edit_theme
 class SpaceEditing:
     def share_space(self, space=None):
         """The Space as a file, in macOS's share menu (AirDrop, Messages, Mail…), or saved where you choose."""
-        space = space or self.store.active_space
+        space = space or self.store.outer_space
         if not list(walk_tabs(space.pinned)) and not any(f.live for f in walk_folders(space.pinned)):
             self.toast(f"“{space.name}” has no pinned tabs to share")
             return
@@ -82,17 +82,18 @@ class SpaceEditing:
             if not picked.isValid():
                 return
             color = picked.name()
+        space = self.store.home_of(space)
         space.color = color
         if space.theme.get("colors"):
             space.theme["colors"][0] = color
         self.store.schedule_save()
-        if space is self.store.active_space:
+        if space is self.store.outer_space:  # (a Constellation in it wears its colors too)
             self.apply_theme()
         else:
             self.sidebar.rebuild()
 
     def edit_space_theme(self, space=None):
-        space = space or self.store.active_space
+        space = space or self.store.outer_space
         if space is not self.store.active_space:
             self.switch_space(space)  # so the editor previews on the real window
         edit_theme(self, space)
@@ -101,8 +102,10 @@ class SpaceEditing:
         if len(self.store.spaces) == 1:
             self.toast("You need at least one Space")
             return
+        kept = len(self.store.rooms_in(space))
         prompts.confirm(self, "Delete Space",
-                        f"Delete “{space.name}” and its {len(list(walk_tabs(space.pinned + space.today)))} tabs?",
+                        f"Delete “{space.name}” and its {len(list(walk_tabs(space.pinned + space.today)))} tabs?"
+                        + (f" Its Constellation{'s move' if kept > 1 else ' moves'} to another Space." if kept else ""),
                         lambda: self._delete_space_now(space) if space in self.store.spaces else None,
                         action="Delete", destructive=True)
 
@@ -110,6 +113,13 @@ class SpaceEditing:
         if len(self.store.spaces) == 1:
             return
         was_active = space is self.store.active_space
+        rooms = self.store.rooms_in(space)
+        other = next(s for s in self.store.spaces if s is not space)
+        for room in rooms:  # (your projects outlast the Space)
+            if (feature := self.feature("constellations")) is not None:
+                feature.move(room, other)
+            else:
+                room.home_id = other.id
         for tab in list(walk_tabs(space.pinned + space.today)):
             self.store.remove_from_split(tab)
             self._remove_view(tab)
@@ -126,16 +136,28 @@ class SpaceEditing:
         if native_space_editor(self, space, pos, beside) is None:
             SpaceEditor(self, space).popup(pos)
 
+    def choose_space(self):
+        """The Space's name, clicked: a list of them to go to (space_name.py)."""
+        names = self.feature("space_name")
+        names.open_menu() if names is not None else self.edit_space()
+
+    def space_icon_clicked(self, space):
+        """Its icon at the bottom of the sidebar: to it, or, there already, its start page and back."""
+        if space is self.store.active_space:
+            self.show_start_page()
+        else:
+            self.switch_space(space)
+
     def edit_space(self, space=None):
         """Open the Space editor next to the Space's name in the sidebar."""
-        space = space or self.store.active_space
+        space = space or self.store.outer_space
         if space is not self.store.active_space:
             self.switch_space(space)
         self.show_space_menu(space, self.sidebar.space_title_anchor(), self.sidebar.space_title_rect())
 
     def space_edited(self, space, retheme=False):
         self.store.schedule_save()
-        if retheme and space is self.store.active_space:
+        if retheme and space is self.store.outer_space:
             self.apply_theme()
         else:
             self.sidebar.rebuild()

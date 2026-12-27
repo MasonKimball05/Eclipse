@@ -159,7 +159,7 @@ def test_downloads(window, moons, listed, monkeypatch, tmp_path):  # noqa: F811
     one.fraction = 0.5
     one.changed.emit()
     assert wait_until(lambda: face()["rows"] == [("busy", "Report.pdf", "50%")], 2)
-    two.fraction, two.status = 0.4, "3.0 MB of 7.5 MB"
+    two.fraction, two.status = 0.4, "3 MB of 7.5 MB · 2 minutes left"
     two.changed.emit()
     assert wait_until(lambda: face()["done"] == 0.4, 2)
     picture(made, "downloads")
@@ -270,3 +270,47 @@ def test_offered_where_they_work(window, moons, day):  # noqa: F811
     assert rows("next event") == ["New Next Event Moon"] and rows("downloads moon") == ["New Downloads Moon"]
     assert rows("note") == ["New Note Moon"] and rows("note buy milk") == ["Note: buy milk"]
     assert not any(map(rows, ("release notes", "notes", "downloads", "event", "notebook")))
+
+
+def test_a_countdown_and_one_that_follows_a_papers_due_date(window, moons, monkeypatch):  # noqa: F811
+    import datetime
+    from browser import days
+    on = lambda n: (datetime.date.today() + datetime.timedelta(days=n)).isoformat()  # noqa: E731
+    window.feature("moons").make("countdown", {"day": on(23), "of": "Trip"})
+    made = only(moons)
+    assert made.body.face["title"] == "Trip" and made.body.face["big"] == "23 Days" and made.moon["title"] == "Trip"
+    picture(made, "countdown")
+    said = []
+    made.kind.says.connect(lambda how, line: said.append((how, line)))
+    made.kind.tell(True)
+    assert not said
+    made.kind.set_day(days.day_words(on(1)))
+    assert made.body.face["big"] == "Tomorrow" and said[-1] == ("soon", "Trip: tomorrow") and len(said) == 2
+    made.kind.start()
+    assert len(said) == 2  # (once)
+    made.kind.set_day("whenever")
+    assert made.body.face["big"] == "Tomorrow"
+    moons.remove(made.moon["id"])
+    # A paper's
+    feature = window.feature("constellations")
+    one = feature.store.new("Biology paper", "mla", {"due": on(9)})
+    window.store.add_room(one["id"], one["name"], window.store.outer_space)
+    feature.open(one)
+    page, menu = window.current_tab.view, window._menu()
+    page.fill_more(menu)
+    next(a for a in menu.actions() if a.text() == "Count Down in a Moon").trigger()
+    made = only(moons)
+    assert made.body.face["title"] == "Biology paper" and made.body.face["big"] == "9 Days" and made.body.face["small"].startswith("Due ")
+    one["assignment"]["due"] = on(2)
+    made.kind.start()
+    assert made.body.face["big"] == "2 Days"
+    menu = window._menu()
+    page.fill_more(menu)
+    assert "Count Down in a Moon" not in [a.text() for a in menu.actions()]  # (there's one)
+    opened = []
+    monkeypatch.setattr(feature, "open", opened.append)
+    made.kind.open()
+    assert opened == [one]
+    monkeypatch.setattr(feature.store, "get", lambda _id: None)  # (it's deleted: the day it had stays)
+    made.kind.start()
+    assert made.body.face["big"] == "2 Days" and window.store.settings["moons"][0]["what"]["day"] == on(2)

@@ -16,7 +16,9 @@
 import errno
 import json
 import os
+import platform
 import plistlib
+import re
 import shutil
 import ssl
 import subprocess
@@ -79,6 +81,23 @@ def notes(body: str, limit=8) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")][:limit]
 
 
+NEEDS = re.compile(r"\s*<!-- needs macOS ([\d.]+) -->")  # (in a release's notes, unseen: tools/release.py puts it there)
+
+
+def needs_macos(body: str) -> str:
+    """The oldest macOS a release runs on, as its notes say ("" if they don't), before it's downloaded."""
+    found = NEEDS.search(body or "")
+    return found.group(1) if found else ""
+
+
+def runs_on(needs: str, have: str | None = None) -> bool:
+    """Whether this Mac's macOS is new enough (yes, when that can't be told)."""
+    def number(version):
+        return tuple(int(n) for n in re.findall(r"\d+", version))
+    have = number(platform.mac_ver()[0] if have is None else have)
+    return not have or have + (0,) * 3 >= number(needs)
+
+
 def inspect(bundle: Path, fetch=_fetch_json) -> dict:
     """Like self_update.inspect, for a release: {"state": …, "build": n, "url": …, "subjects": […], …}."""
     if TRANSLOCATED in bundle.as_posix():
@@ -94,7 +113,10 @@ def inspect(bundle: Path, fetch=_fetch_json) -> dict:
         return {"state": "current", "behind": 0}
     found = {"behind": 1, "build": build, "url": asset["browser_download_url"], "size": asset.get("size", 0),
              "version": release.get("name") or tag, "subjects": notes(release.get("body", "")),
-             "notes": (release.get("body") or "")[:6000]}  # (the whole of them, for the update window)
+             "notes": NEEDS.sub("", release.get("body") or "").strip()[:6000]}  # (the whole of them, for the update window)
+    if (needs := needs_macos(release.get("body", ""))) and not runs_on(needs):
+        return {**found, "state": "blocked", "reason": f"This version of {brand.NAME} needs macOS {needs} or later. "
+                                                       "Yours keeps working, but gets no more updates."}
     if on_installer(bundle):
         return {**found, "state": "blocked", "reason": f"Move {brand.NAME} to the Applications folder to get updates."}
     if not (os.access(bundle, os.W_OK) and os.access(bundle.parent, os.W_OK)):
@@ -335,6 +357,9 @@ def problem(app: Path, newer_than: int, team=verified.TEAM_ID, run=_run) -> str 
         return f"It isn't {brand.NAME}."
     if build_of(app) <= newer_than:
         return "It isn't newer than this copy."
+    needs = str(info.get("LSMinimumSystemVersion") or "")
+    if needs and not runs_on(needs):
+        return f"It needs macOS {needs} or later."
     code, output = run("/usr/bin/codesign", "--verify", "--deep", "--strict",
                        f"-R={verified.REQUIREMENT.format(team=team)}", str(app))
     if code != 0:

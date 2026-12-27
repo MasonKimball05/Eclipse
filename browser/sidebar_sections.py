@@ -9,7 +9,6 @@ from PyQt6.QtWidgets import QFrame, QGraphicsOpacityEffect, QGridLayout, QLabel,
 from .models import FAVORITES, Folder, walk_folders
 from .sidebar_common import FAVORITE_COLUMNS, FAVORITE_WIDE, INDENT, TAB_MIME, row_height, _with_alpha, compact
 from .sidebar_rows import FavoriteTile, FolderRow, TabRow, dragged_tabs
-from .theme import noise_pixmap
 
 
 class DropZone(QWidget):
@@ -96,6 +95,9 @@ def _runs(indices) -> int:
     return sum(1 for n, i in enumerate(indices) if n == 0 or i != indices[n - 1] + 1)
 
 
+CARD_GAP = 2  # (above and below an open folder's card, on top of the list's own spacing)
+
+
 class RowReveal(QWidget):
     """A row growing into the list (a new tab, a folder opening) or shrinking out of it (closed,
     archived, picked up to drag): the row keeps its full size inside, clipped, while this box's height
@@ -118,7 +120,7 @@ class RowReveal(QWidget):
         self.gap = section.layout_.spacing() if len(self.rows) > 1 else 0
         self.full = sum(r.height() or 34 for r in self.rows) + self.gap * (len(self.rows) - 1)
         self.shown = 0.0 if growing else 1.0
-        self.growing = growing
+        self.growing = self.opens = growing  # (opens: it came to let its rows in)
         y = 0
         for each in self.rows:
             each.setParent(self)
@@ -235,17 +237,86 @@ class DropGap(QWidget):
         p.end()
 
 
+class RowList(QVBoxLayout):
+    """The list's rows, with a little room above and below each open folder's card (two of them, one above the other,
+    touched). The room comes and goes with the folder's tabs as it opens and closes."""
+
+    def __init__(self, section):
+        self._stale, self._laid, self._bare = True, None, False
+        super().__init__(section)
+        self.section = section
+
+    def invalidate(self):
+        self._stale = True
+        super().invalidate()
+
+    def _room(self):
+        """[(item, the room above it)], and the room there is in all."""
+        out, total, owed, inside = [], 0.0, 0.0, False
+        entries = {id(row): (node, depth) for row, node, _parent, depth in self.section.entries}
+        shut = compact(self.section.browser)
+        items = [w for i in range(self.count()) if (w := self.itemAt(i).widget()) is not None
+                 and (isinstance(w, RowReveal) or not w.isHidden())]  # (a box is hidden for its first moment)
+        for i, widget in enumerate(items):
+            reveal = isinstance(widget, RowReveal)
+            first = widget.rows[0] if reveal else widget
+            depth = getattr(first, "depth", 0) if not sip.isdeleted(first) else 0
+            above = 0.0
+            if inside and depth == 0 and not isinstance(widget, DropGap):
+                above, owed, inside = owed, 0.0, False
+            node = entries.get(id(widget), (None, 0))[0]
+            if not shut and not reveal and depth == 0 and isinstance(node, Folder):
+                share = self._open(node, items[i + 1] if i + 1 < len(items) else None)
+                if share:
+                    above, owed, inside = above + CARD_GAP * share, CARD_GAP * share, True
+            total += above
+            out.append((widget, total))
+        return out, total + owed
+
+    def _open(self, folder, after) -> float:
+        """How far open `folder`'s card is, 0 to 1: its tabs may be on their way in or out, in the box after it."""
+        if isinstance(after, RowReveal) and not after.keep and getattr(after.rows[0], "depth", 0) > 0:
+            if not folder.expanded:
+                return after.shown
+            if after.opens and len(after.rows) >= sum(1 for _ in folder.children):
+                return after.shown
+        return 1.0 if folder.expanded and folder.children else 0.0
+
+    def _taller(self, size):
+        return size if self._bare else QSize(size.width(), size.height() + round(self._room()[1]))
+
+    def sizeHint(self):
+        return self._taller(super().sizeHint())
+
+    def minimumSize(self):
+        return self._taller(super().minimumSize())
+
+    def setGeometry(self, rect):
+        if not self._stale and rect == self._laid:
+            return  # (Qt leaves the rows where they are then: the room was added to them again)
+        self._stale, self._laid = False, QRect(rect)
+        rooms, total = self._room()
+        self._bare = True  # (laid out as if there were no room: Qt spread it between all the rows)
+        try:
+            super().setGeometry(rect.adjusted(0, 0, 0, -round(total)))
+        finally:
+            self._bare = False
+        for widget, room in rooms:
+            if room:
+                widget.move(widget.x(), widget.y() + round(room))
+
+
 class TabSection(DropZone):
     def __init__(self, browser, kind, empty_hint="", parent=None):
         super().__init__(browser, kind, parent)
-        self.layout_ = QVBoxLayout(self)
+        self.entries: list[tuple] = []  # (row widget, node, parent folder, depth), in display order
+        self.layout_ = RowList(self)
         self.layout_.setContentsMargins(0, 0, 0, 0)
         self.layout_.setSpacing(2)
         # Rows packed at the top: while a folder closes, the list is for a moment taller than its rows (its own
         # height catches up a frame later), and spread over that room the rows bounced up and down
         self.layout_.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.nodes: list = []
-        self.entries: list[tuple] = []  # (row widget, node, parent folder, depth), in display order
         self.hint = QLabel(empty_hint)
         self.hint.setProperty("dim", True)
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -442,7 +513,7 @@ class TabSection(DropZone):
         p.setPen(QPen(_with_alpha(theme.text, 0.10 if theme.dark else 0.08), 1))
         p.setBrush(_with_alpha(theme.text, 0.05 if theme.dark else 0.04))
         for card in cards:
-            p.drawRoundedRect(QRectF(card).adjusted(0.5, -1.5, -0.5, 1.5), 11, 11)
+            p.drawRoundedRect(QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5), 11, 11)
         p.end()
 
     def _line(self, y, depth):
@@ -723,8 +794,6 @@ class ListFade(QWidget):
         image.fill(Qt.GlobalColor.transparent)
         p = QPainter(image)
         theme.paint(p, self.rect(), surface.width(), surface.height(), offset.x(), offset.y())
-        if theme.grain and not floating:
-            p.drawTiledPixmap(self.rect(), noise_pixmap(), QPoint(offset.x() % 128, offset.y() % 128))
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
         ramp = QLinearGradient(0, 0, 0, self.height())
         ramp.setColorAt(0, QColor(0, 0, 0, 0))

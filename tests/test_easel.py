@@ -417,3 +417,54 @@ def test_an_image_that_cant_be_kept_isnt_added_and_deleted_ones_leave_no_file(da
     again._drop(mime, QPointF(0, 0))
     card = next(i for i in again.scene.items() if isinstance(i, QGraphicsTextItem) and "javascript" in i.toPlainText())
     assert not card.data(1)  # (SOURCE: nothing to open on a double-click)
+
+
+def test_captures_far_down_can_be_scrolled_to(data_dir):
+    url = new_easel_url()
+    easel = EaselView(url)
+    image = QImage(800, 1500, QImage.Format.Format_ARGB32)
+    image.fill(QColor("teal"))
+    for _ in range(5):
+        easel.add_image(image)
+    everything = easel.scene.itemsBoundingRect()
+    assert everything.bottom() > 5000 and easel.scene.sceneRect().contains(everything)
+    assert EaselView(url).scene.sceneRect().bottom() > 5000
+
+
+def test_redo_keeps_whats_been_drawn_since(data_dir):
+    easel = EaselView(new_easel_url())
+    at = lambda x: easel.scene.addItem(_movable(QGraphicsRectItem(QRectF(x, 0, 10, 10)), "rect"))  # noqa: E731
+    for x in (0, 100):
+        at(x)
+        easel.save()
+    easel.undo()
+    at(300)
+    easel.redo()
+    assert sorted(i["rx"] for i in easel.to_dict()["items"]) == [0, 300]
+
+
+def test_an_empty_text_isnt_there(data_dir):
+    easel = EaselView(new_easel_url())
+    easel.scene.addItem(_movable(QGraphicsTextItem("  "), "text"))
+    assert easel.is_empty() and easel.to_dict()["items"] == [] and easel.render_image() is None
+
+
+def test_pictures_dropped_together_dont_land_on_each_other(data_dir, tmp_path):
+    from PyQt6.QtCore import QMimeData, QPointF, QUrl
+    from PyQt6.QtGui import QImage
+    easel_view, paths = EaselView(new_easel_url()), []
+    for n in range(6):
+        picture = QImage(100 + n * 10, 80, QImage.Format.Format_RGB32)
+        picture.fill(0x336699)
+        paths.append(tmp_path / f"{n}.png")
+        assert picture.save(str(paths[-1]))
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+    mime.setImageData(QImage(16, 16, QImage.Format.Format_RGB32))  # (the little picture of them that can come along)
+    easel_view._drop(mime, QPointF(50, 60))
+    items = [i for i in easel_view.scene.items() if hasattr(i, "pixmap")]
+    items.sort(key=lambda i: (i.y(), i.x()))
+    boxes = [i.sceneBoundingRect() for i in items]
+    assert len(boxes) == 6 and not any(a.intersects(b) for n, a in enumerate(boxes) for b in boxes[n + 1:])
+    assert (items[0].x(), items[0].y(), items[3].y(), items[4].x()) == (50, 60, 60, 50)
+    assert all(i.isSelected() for i in items)

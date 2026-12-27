@@ -11,11 +11,37 @@ from .shortcuts import for_here
 from .motion import FadesIn
 from .theme import quiet_scrollbars, stylesheet
 
-EDITION = 38
+EDITION = 39
 SETTING = "whats_new_seen"
 
 NOTES = """
 ## This week
+
+- **Constellations**: a paper or a project kept whole. Its sources, quotations and tabs live in a place of their own inside
+  a Space, with a star sign you pick. *New Constellation* in the sidebar starts one, and ⌥⌘K adds the page you're on.
+- **Citations that write themselves**: copy one, a quotation with its page, or the whole Works Cited or References, in MLA,
+  APA, ACS, AMA or CSE. Pages and PDFs fill in what they say about themselves, and what's missing is marked for you.
+- **See how your sources fit together**: a Constellation's *Star Map* draws each one as a star, nearer to those it's most like.
+  *Ask Claude* works from your sources alone, and checks its quotations against them.
+- **Constellations for code**: find code on GitHub or your computer, keep the lines you need with where they came from, and put
+  them in a Git repo of your own.
+- **Constellations for biochemistry**: look up a molecule or draw it, turn it in 3D, build a peptide or DNA from its letters,
+  write a reaction and see whether it balances, and see what a pH does to the charges.
+- **Send a Constellation to someone**: *Share…* makes one file of it, and opening that in Eclipse adds the whole thing.
+  It also saves the star map, the molecules or the sources as a PDF, for anyone else.
+- **Rename any tab**: double-click it in the sidebar.
+- **Texture for a Space's background**: right-click a Space → *Edit Theme…* for static, paper, linen and more, with a slider
+  from barely there to a sheet of paper.
+- **PDFs open in a tab**, with search, zoom and printing, instead of being downloaded.
+- **Buttons where you'd look for them**: a house and your extensions at the top of the sidebar, and Downloads at the bottom,
+  with a ring that fills as a file comes in.
+- **More for Moons**: count down to a day, draw a price or score as a line, pick a piece again when its site changes, and
+  have your Moons on your other computers.
+- **History keeps more**: videos and pages a site shows without loading a new one, and what you read in a Little window or
+  a Peek.
+- **Low Memory Mode**: Settings → Tabs, for a computer that's short of it.
+
+## Lately
 
 - **Moons**: pull a piece off any page (a score, a build's status, a price) and it floats over your other apps in a tiny
   window, still live. There are timers, clocks, weather, notes and the next eclipse too. View → *New Moon…* shows every
@@ -54,7 +80,7 @@ NOTES = """
 - **The start page, whenever you want it**: ⇧⌘H goes to it with your tabs left open, and again goes back. Right-click it
   (or Settings → Tabs) to hide its parts: the Space's name, the search box, most visited, recently closed.
 - **A cleaner top of the sidebar**: your Space's name sits beside the window's buttons, and when it's narrow, what
-  there's no room for is in a ⋯. Click the name to edit the Space, or go to another profile.
+  there's no room for is in a ⋯. Click the name for a list of your Spaces, or right-click it to edit this one.
 - **A wider sidebar**: drag it out further than before. More Spaces, Favorites and buttons show as there's room.
 - **A quickly flicked link no longer sticks to the pointer**: on a busy page, a drag could begin after you'd let go, and
   hold the window until you clicked.
@@ -70,9 +96,6 @@ NOTES = """
   Passwords & Passkeys, on each computer. They're locked with your PIN before they leave.
 - **Passkeys work in more places**: in sign-in forms embedded in a page, on a company's other domains, with sites
   that lock your data with a passkey, and on Windows with Windows Hello.
-
-## Lately
-
 - **Focus sessions keep away tabs you already had open**: go to a distracting tab from before the session, or have one
   beside you in Split View, and it's kept away too. Starting a session over another no longer leaves pages stuck on
   "You're focusing".
@@ -172,7 +195,7 @@ NOTES = """
   sidebar turns it off for the classic one.
 - **Collapse the sidebar to icons** (⌥⌘S), like Zen's: rest on the strip and the whole sidebar spreads out over the
   page. The sidebar can go on the right too (Settings → General).
-- **Pick a Space's colors on a field of color**: click the Space's name, then Edit Theme…, and drag each color's dot
+- **Pick a Space's colors on a field of color**: right-click the Space's name, then Edit Theme…, and drag each color's dot
   across hues; double-click the field for a gradient of two or three.
 - **Drop a tab on a Space's button** to move it there, as in Arc. With more Spaces than fit, an arrow shows which
   side the hidden ones are on.
@@ -243,7 +266,7 @@ NOTES = """
   or switching Space.
 - **Your own keyboard shortcuts** in Settings → Keyboard Shortcuts.
 - **Updates** check every few hours and come in a window of their own; macOS checks each is signed by Eclipse's maker
-  and notarized by Apple. It runs on macOS 13 and later.
+  and notarized by Apple. It runs on macOS 14.4 and later.
 - **App icon** (Settings → General): twelve looks of the eclipse.
 
 ## Your things, everywhere
@@ -317,6 +340,7 @@ class WhatsNew(FadesIn, QWidget):
         self.setStyleSheet(stylesheet(browser.theme))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(620, 640)
+        self.setMinimumSize(420, 360)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 18, 22, 14)
         text = QTextBrowser()

@@ -12,11 +12,13 @@ import sys
 
 from PyQt6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer
 from PyQt6.QtGui import QGuiApplication
-from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QToolButton, QVBoxLayout, QWidget
 
 import qtawesome as qta
 
 from . import macos, motion
+from .sidebar_common import ElidedLabel
+from .sites import NEXT_BUTTON
 from .theme import stylesheet
 
 DEFAULT_SIZE = QSize(400, 225)
@@ -61,10 +63,6 @@ TOGGLE_PLAY = """(() => {
 })()"""
 IS_PAUSED = "document.querySelector('video[data-pb-mini]')?.paused ?? null"
 PAUSE = "document.querySelector('video[data-pb-mini]')?.pause()"
-# The site's own next button (YouTube, Spotify, SoundCloud, YouTube Music…), shown: Now Playing's next track too
-NEXT_BUTTON = """['.ytp-next-button', '[data-testid="control-button-skip-forward"]', '.skipControl__next',
-   'button[aria-label="Next"]', 'button[aria-label="Next track"]', 'ytmusic-player-bar .next-button']
-  .map((s) => document.querySelector(s)).find((b) => b && b.offsetParent !== null)"""
 HAS_NEXT = f"!!({NEXT_BUTTON})"
 NEXT_VIDEO = f"(() => {{ const next = {NEXT_BUTTON}; if (next) next.click(); return !!next; }})()"
 
@@ -129,9 +127,8 @@ class MiniPlayerWindow(QFrame):
         self.controls.setObjectName("MiniControls")
         row = QHBoxLayout(self.controls)
         row.setContentsMargins(10, 6, 6, 6)
-        self.title = QLabel()
+        self.title = ElidedLabel()
         self.title.setObjectName("MiniTitle")
-        self.title.setTextFormat(Qt.TextFormat.PlainText)
         row.addWidget(self.title, 1)
         row.addWidget(self._button("ph.arrow-square-out", "Back to Tab", player.back_to_tab))
         row.addWidget(self._button("ph.x", "Close", player.close))
@@ -245,7 +242,9 @@ class MiniPlayerWindow(QFrame):
     # Drag anywhere on the control strip to move the player
     def mousePressEvent(self, event):
         motion.stop(self)  # (grabbed again mid-glide: the drag has it, not the glide)
-        self._drag_from = event.globalPosition().toPoint() - self.pos()
+        # (where in the window it's held, as the event says it: Linux tells pos() a moment late, so mid-glide it hopped
+        # back a step as you dragged)
+        self._drag_from = event.position().toPoint()
 
     def mouseMoveEvent(self, event):
         if self._drag_from is not None:
@@ -272,7 +271,7 @@ class MiniPlayer:
     def _on_screen(self, tab) -> bool:
         """The current tab, or a pane next to it in Split View: still visible, so not floated."""
         current = self.browser.current_tab
-        return tab is current or (current is not None and any(tab is t for t in self.browser.store.split_of(current) or []))
+        return tab is current or (current is not None and any(tab is t for t in self.browser.store.split_here(current) or []))
 
     def left_tab(self, tab):
         """The user switched away from `tab`: if it's playing a video, float it."""
@@ -345,7 +344,7 @@ class MiniPlayer:
         view = tab.view
         self.window.view_layout.addWidget(view)  # takes it out of the main window's page stack
         view.show()
-        self.window.title.setText(tab.label)
+        self.window.title.set_full_text(tab.label)
         self.window.set_playing(True)
         self.window.show()
         macos.round_window(self.window, RADIUS, BORDER)  # (the page in it too, which its style can't round)
@@ -415,7 +414,7 @@ class MiniPlayer:
         tab = self.tab
         if tab is None or self.window is None:
             return
-        self.window.title.setText(tab.label)
+        self.window.title.set_full_text(tab.label)
         tab.view.page().runJavaScript(HAS_NEXT, WORLD, lambda has: tab is self.tab and self.window is not None
                                       and self.window.next_btn.setVisible(bool(has)))
 

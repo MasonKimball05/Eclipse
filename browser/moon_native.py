@@ -6,6 +6,7 @@
 #   Weather        a place's, from Open-Meteo (free for apps that are, with credit: it's in the Moon's menu)
 #   Timer, Clock   worked out here
 #   Eclipse        the next solar eclipse, from the list in eclipse_days.py
+#   Countdown      the days till one you say, or till a Constellation's due
 #
 # Each is a Kind (moon_kinds.py) that says what it shows as a `face`, a few words and rows, and Drawn draws every one of
 # them the same way, at any size. To add one: subclass Asking (it asks something now and then) or Native (it doesn't),
@@ -26,12 +27,13 @@ from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QTextCharFormat,
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import QApplication, QWidget
 
-from . import eclipse_days, moon_sky
+from . import days, eclipse_days, moon_sky
 from .answers import find_zone
 from .downloads import find_tool
 from .github_status import FIELDS, GH_TIMEOUT_MS, checks, github_pull
 from .live_folders import github_repo
 from .moon_kinds import SAVING, Kind
+from .prompts import ask_text
 from .timefmt import portable
 
 WIDE = 230  # (at full size)
@@ -43,6 +45,7 @@ TONES = {"good": "#3ecf7a", "bad": "#ff6b6e", "busy": "#f7b955", "plain": "#ffff
 MARKS = {"good": "ph.check-circle-fill", "bad": "ph.x-circle-fill", "busy": "ph.circle-dashed", "quiet": "ph.dots-three-circle"}
 SAID = {"good": "passed", "bad": "failed", "busy": "running", "quiet": ""}  # (a row with only its mark, said aloud)
 MOST_BYTES = 4_000_000
+BOUNCE_MS = 1000  # (the Dock icon, once: with no end to it, it bounces till you come back)
 MOST_BACKOFF = 4  # (failing: 2, 4, 8, 16 times as long between tries)
 
 
@@ -56,6 +59,12 @@ class Drawn(QWidget):
     def __init__(self):
         super().__init__()
         self.face = {}
+        self.bare = False  # (without its title: there's something over it)
+
+    def set_bare(self, on):
+        if on != self.bare:
+            self.bare = on
+            self.update()
 
     def set_face(self, face):
         if face == self.face:
@@ -63,7 +72,7 @@ class Drawn(QWidget):
         self.face = face
         said = [face.get("title", ""), face.get("big", ""), face.get("small", ""), face.get("where", ""),
                 face.get("text", "")]
-        said += [": ".join(part for part in (name, value or SAID[tone]) if part) for tone, name, value in face.get("rows", [])]
+        said += [": ".join(part for part in (name, value or SAID.get(tone)) if part) for tone, name, value in face.get("rows", [])]
         self.setAccessibleName(". ".join(part for part in said if part))
         self.update()
         return True
@@ -122,8 +131,9 @@ class Drawn(QWidget):
         if "sky" in face:
             room -= PICTURE
             moon_sky.paint(painter, QPointF(WIDE - PAD - 21, PAD + 25), 16, *face["sky"])
-        qta.icon(face["icon"], color=TONES["quiet"]).paint(painter, QRect(PAD, y, 16, 16))
-        self._text(painter, PAD + 22, y, room - 22, 16, face["title"], 12, "#c9c9d1", QFont.Weight.DemiBold)
+        if not self.bare:
+            qta.icon(face["icon"], color=TONES["quiet"]).paint(painter, QRect(PAD, y, 16, 16))
+            self._text(painter, PAD + 22, y, room - 22, 16, face["title"], 12, "#c9c9d1", QFont.Weight.DemiBold)
         if "text" in face:
             words = self._lines(face["text"])
             room = self.height() * WIDE / self.width()  # (a Moon's only so tall, whatever's in it)
@@ -154,9 +164,11 @@ class Drawn(QWidget):
         if face.get("rows"):
             y += 6
         for tone, name, value in face.get("rows", []):
-            qta.icon(MARKS[tone], color=TONES[tone]).paint(painter, QRect(PAD, y + 2, 14, 14))
+            mark = 20 if tone in MARKS else 0  # (a plain line has none)
+            if mark:
+                qta.icon(MARKS[tone], color=TONES[tone]).paint(painter, QRect(PAD, y + 2, 14, 14))
             used = self._text(painter, PAD + 100, y, wide - 100, 19, value, 11, TONES["quiet"], right=True) if value else 0
-            self._text(painter, PAD + 20, y, wide - 20 - (used + 8 if used else 0), 19, name, 12, "#ececf0")
+            self._text(painter, PAD + mark, y, wide - mark - (used + 8 if used else 0), 19, name, 12, "#ececf0")
             y += 19
         if "done" in face:
             painter.setPen(Qt.PenStyle.NoPen)
@@ -175,6 +187,7 @@ class Native(Kind):
     OFFER = ""  # (what the button says that swaps a piece of a page for one of these)
     SAME = False  # it shows what the piece did (so it's offered as soon as that's picked)
     drawn = pyqtSignal()  # (it looks different)
+    on_card = False  # it's drawn on the start page's card, being hidden: a click there brings it out
     SURE = True   # offers() can tell by the address alone (or else prepare() has to have managed it once)
 
     def __init__(self, browser, what, parent):
@@ -370,6 +383,9 @@ class Asking(Native):
         if not self._fails or not self.asked:
             return small
         return "As of " + time.strftime(portable("%-I:%M %p"), time.localtime(self.asked)) + " · can't check now"
+
+    def main(self):
+        return "ph.arrow-clockwise-bold", "Check Now", self.poll
 
     def fill_menu(self, menu, act):
         act(menu, "ph.arrow-square-out", "Open Page", self.open)
@@ -754,10 +770,14 @@ def length_text(seconds) -> str:
     return " ".join(f"{n} {unit}" for n, unit in parts if n)
 
 
-def ring(browser, what):
+def ring(browser, what, more=None):
+    """`more`: what gives it another five minutes, from the notice."""
     QApplication.beep()
+    if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+        QApplication.alert(browser, BOUNCE_MS)  # (what it says is in Eclipse's window)
     name = what.get("name")
-    browser.toast(f"{name}: time's up" if name else f"Your {length_text(what['seconds'])} timer is up")
+    browser.toast(f"{name}: time's up" if name else f"Your {length_text(what['seconds'])} timer is up",
+                  *((more, "5 More Minutes") if more is not None else ()))
 
 
 class Timer(Native):
@@ -790,9 +810,10 @@ class Timer(Native):
         left, whole = self.left(), self.what["seconds"]
         face = {"icon": "ph.timer", "title": f"{length_text(whole)} timer", "done": 1 - left / whole}
         if left <= 0:
-            return {**face, "big": "Time's Up", "tone": "busy", "small": "Double-click to start it again", "done": 1}
+            return {**face, "big": "Time's Up", "tone": "busy", "done": 1,
+                    "small": "" if self.on_card else "Double-click to start it again"}
         if self.what["until"] is None:
-            return {**face, "big": clock_text(left), "tone": "quiet", "small": "Paused · double-click to go on"}
+            return {**face, "big": clock_text(left), "tone": "quiet", "small": "Paused" if self.on_card else "Paused · double-click to go on"}
         ends = time.strftime(portable("%-I:%M %p"), time.localtime(self.what["until"]))
         return {**face, "big": clock_text(left), "small": f"Ends at {ends}"}
 
@@ -811,14 +832,21 @@ class Timer(Native):
             self._timer.start(max(math.ceil((left % 1 or 1) * 1000), 20))  # (as the second changes)
         elif not self._rung:
             self._rung = True
+            self._call(True)
             self.ring()
 
+    def _call(self, on):
+        if on != self.calling:
+            self.calling = on
+            self.calls.emit()
+
     def ring(self):
-        ring(self.browser, {**self.what, "name": self.name})
+        ring(self.browser, {**self.what, "name": self.name}, lambda: sip.isdeleted(self) or self._more())
 
     def _run(self, left, going=True):
         self.what.update(until=time.time() + left if going else None, left=0.0 if going else left)
         self._rung = False
+        self._call(False)
         self._timer.stop()
         self.kept.emit()
         self._tick()
@@ -831,6 +859,11 @@ class Timer(Native):
         else:
             self._run(left, going=self.what["until"] is None)
 
+    def main(self):
+        if self.left() <= 0:
+            return "ph.arrow-counter-clockwise-bold", "Start Again", self.open
+        return ("ph.play-fill", "Go On", self.open) if self.what["until"] is None else ("ph.pause-fill", "Pause", self.open)
+
     def fill_menu(self, menu, act):
         left = self.left()
         if left > 0:
@@ -838,6 +871,21 @@ class Timer(Native):
             act(menu, "ph.play" if paused else "ph.pause", "Go On" if paused else "Pause", self.open)
         act(menu, "ph.arrow-counter-clockwise", "Start Over", lambda: self._run(self.what["seconds"]))
         act(menu, "ph.plus", "Add 5 Minutes", self._more)
+        act(menu, "ph.timer", "Change How Long…", self._ask)
+
+    def _ask(self):
+        self.browser.bring_to_front()
+        ask_text(self.browser, "How Long", "10 min, 1h 30m or 1:30", self.set_length, text=length_text(self.what["seconds"]), action="Set")
+
+    def set_length(self, typed):
+        """From the start, that long: running, unless it was paused."""
+        seconds = timer_seconds(typed)
+        if seconds is None:
+            self.browser.toast("Type how long as 10 min, 1h 30m or 1:30")
+            return
+        paused = self.left() > 0 and self.what["until"] is None
+        self.what["seconds"] = seconds
+        self._run(seconds, going=not paused)
 
     def _more(self):
         left = max(self.left(), 0) + 300
@@ -866,9 +914,10 @@ class Clock(Native):
 
     def face(self, now=None):
         now = (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(ZoneInfo(self.what["zone"]))
-        hours = (now.utcoffset() - now.astimezone().utcoffset()).total_seconds() / 3600
-        apart = "same time as here" if not hours else \
-            f"{abs(hours):g} hour{'s' if abs(hours) != 1 else ''} {'ahead' if hours > 0 else 'behind'}"
+        minutes = round((now.utcoffset() - now.astimezone().utcoffset()).total_seconds() / 60)
+        hours, rest = divmod(abs(minutes), 60)
+        by = length_text(abs(minutes) * 60) if rest else f"{hours} hour{'s' if hours != 1 else ''}"  # ("5 hr 45 min")
+        apart = f"{by} {'ahead' if minutes > 0 else 'behind'}" if minutes else "same time as here"
         return {"icon": "ph.clock", "title": self.what["place"], "big": now.strftime(portable("%-I:%M %p")),
                 "small": f"{now.strftime('%A')} · {apart}"}
 
@@ -979,14 +1028,114 @@ class Eclipse(Native):
         self._say()
 
 
+# --- The days till something -----------------------------------------------------------------------------------------
+
+class Countdown(Native):
+    """what: {"day": as 2027-01-15, "of": what's then, "paper": the Constellation it's when it's due, if it is (then the day
+    is as that says), "told": the last you were told of it}"""
+
+    TELLS = EVERY_TIME = True
+    TELL = ("Tell Me the Day Before, and on the Day", "it's a day away, and on the day")
+
+    @staticmethod
+    def clean(what):
+        if not isinstance(what, dict) or not isinstance(what.get("day"), str) or days.date_of(what["day"]) is None:
+            return None
+        return {"day": what["day"], "of": _words(what.get("of"), 80), "paper": _words(what.get("paper"), 40), "told": _words(what.get("told"), 40)}
+
+    @staticmethod
+    def title(what):
+        return what["of"] or "Countdown"
+
+    def __init__(self, browser, what, parent):
+        self.telling = False
+        super().__init__(browser, what, parent)
+        self._timer = QTimer(self, singleShot=True, timeout=self.start)
+
+    def _paper(self):
+        feature = self.browser.feature("constellations") if self.what["paper"] else None
+        return feature.store.get(self.what["paper"]) if feature is not None else None
+
+    def day(self) -> datetime.date:
+        paper = self._paper()
+        now = {"day": paper["assignment"]["due"] or self.what["day"], "of": _words(paper["name"], 80)} if paper is not None else {}
+        if any(self.what[k] != v for k, v in now.items()):  # (kept here as well: the paper may be deleted, or on another computer)
+            self.what.update(now)
+            self.kept.emit()
+        return days.date_of(self.what["day"])
+
+    def face(self, today=None):
+        today, day = today or datetime.date.today(), self.day()
+        left = (day - today).days
+        big = {0: "Today", 1: "Tomorrow", -1: "Yesterday"}.get(left) or (f"{left:,} Days" if left > 0 else f"{-left:,} Days Ago")
+        return {"icon": "ph.calendar-check", "title": self.title(self.what), "big": big,
+                "tone": "quiet" if left < 0 else "busy" if left < 2 else "plain",
+                "small": f"{'Due ' if self.what['paper'] else ''}{days.DAYS[day.weekday()]}, {days.day_words(day.isoformat(), today)}"}
+
+    def start(self):
+        self.show_face()
+        self._say()
+        self._timer.start(round((60 - time.time() % 60) * 1000) + 30)  # (as the minute changes: the day may have, asleep)
+
+    def stop(self):
+        self._timer.stop()
+
+    def tell(self, on):
+        self.telling = on
+        self._say()
+
+    def _say(self, today=None):
+        day = self.day()
+        left = (day - (today or datetime.date.today())).days
+        told = f"{day.isoformat()} {left}"
+        if not self.telling or left not in (0, 1) or told == self.what["told"]:
+            return
+        self.what["told"] = told
+        self.kept.emit()
+        self.says.emit("ahead", None)
+        self.says.emit("soon", f"{self.name or self.title(self.what)}: {'today' if not left else 'tomorrow'}")
+
+    def open(self):
+        """Double-clicked: its Constellation, or another day."""
+        paper = self._paper()
+        if paper is not None:
+            self.browser.feature("constellations").open(paper)
+            self.browser.bring_to_front()
+        else:
+            self._ask()
+
+    def _ask(self):
+        self.browser.bring_to_front()
+        ask_text(self.browser, "Count Down To", "Jan 15, 1/15 or 2027-01-15", self.set_day, text=days.day_words(self.what["day"]), action="Save")
+
+    def set_day(self, typed):
+        day = days.day_in(typed)
+        if not day:
+            self.browser.toast("Type the day as Jan 15, 1/15 or 2027-01-15")
+            return
+        self.what["day"] = day
+        self.kept.emit()
+        self.show_face()
+        self._say()
+
+    def fill_menu(self, menu, act):
+        if self._paper() is not None:
+            act(menu, "ph.arrow-square-out", "Open Its Constellation", self.open)
+        else:
+            act(menu, "ph.calendar-blank", "Change the Day…", self._ask)
+
+
 NATIVE = {"status": StatusPage, "github": GitHubChecks, "weather": Weather, "timer": Timer, "clock": Clock,
-          "eclipse": Eclipse}
+          "eclipse": Eclipse, "countdown": Countdown}
 
 
 def typed_moon(text: str) -> tuple[str, dict, str, str] | None:
     """What's typed in ⌘T that asks for one of these: (its kind, its `what`, a title, an icon)."""
     if note := re.fullmatch(r"\s*note(?::\s*|\s+)(\S.{0,999}?)\s*", text, re.IGNORECASE):  # ("release notes" isn't one)
         return "note", {"text": note[1]}, f"Note: {note[1]}", "ph.note-pencil"
+    if counts := re.fullmatch(r"\s*(?:countdown|days\s+(?:to|until|till))\s+(.{1,120}?)\s*", text, re.IGNORECASE):
+        day, name = days.day_and_name(counts[1])
+        return ("countdown", {"day": day, "of": name}, f"Countdown to {name or days.day_words(day)}", "ph.calendar-check") if day else None
     m = re.fullmatch(r"\s*(?:(timer|weather|clock)\s+(?:for\s+|in\s+)?(.{1,80}?)|(.{1,80}?)\s+(timer|weather|clock)"
                      r"|time\s+in\s+(.{1,80}?))\s*", text, re.IGNORECASE)
     if not m:

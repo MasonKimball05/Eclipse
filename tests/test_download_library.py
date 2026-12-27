@@ -233,3 +233,36 @@ def test_when_and_size_said():
 def test_downloads_are_backed_up():
     from browser import backup
     assert "downloads.json" in backup.INCLUDED
+
+
+def test_a_file_youve_since_changed_is_no_twin(tmp_path):
+    history = library.DownloadHistory(tmp_path / "downloads.json")
+    hashed = []
+    history.hashed.connect(hashed.append)
+    old, new = tmp_path / "form.pdf", tmp_path / "form (1).pdf"
+    old.write_bytes(b"blank form")
+    history.record(str(old), "https://example.com/form.pdf")
+    assert wait_until(lambda: len(hashed) == 1)
+    old.write_bytes(b"filled in!")  # (the same size)
+    new.write_bytes(b"blank form")
+    copy = history.record(str(new), "https://example.com/form.pdf")
+    assert wait_until(lambda: len(hashed) == 2)
+    assert history.twin(copy) is None
+    old.write_bytes(b"filled in, and longer")
+    new.unlink()
+    assert history.earlier_copy("https://example.com/form.pdf") is None
+
+
+def test_a_cancelled_video_leaves_no_picture_or_half_merged_file(tmp_path):
+    from browser.downloads import THUMBNAIL, leftovers
+    for name in ("Film [x].f137.mp4", "Film [x].temp.mp4", "Film [x].webp", "Film [x].jpg", "Film [y].mp4", "mine.jpg"):
+        (tmp_path / name).write_text("x")
+    line = f"[info] Writing video thumbnail 41 to: {tmp_path / 'Film [x].webp'}"
+    gone = leftovers([str(tmp_path / "Film [x].f137.mp4")], [THUMBNAIL.match(line)[1]])
+    assert sorted(p.name for p in gone) == ["Film [x].f137.mp4", "Film [x].jpg", "Film [x].temp.mp4", "Film [x].webp"]
+
+
+def test_an_odd_answer_about_a_link_is_an_error_not_a_crash():
+    from browser.downloads import InfoFetch
+    said = InfoFetch._summarize({"_type": "playlist", "entries": [None, {"id": "a"}]})
+    assert said["count"] == 1

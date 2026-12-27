@@ -94,6 +94,7 @@ public func eclipseNativeUpdate(_ id: Int32, _ json: UnsafePointer<CChar>) {
         if let embedded = EmbeddedView.views[id] {
             embedded.model.merge(state)
             if state["dark"] != nil { embedded.applyLook() }
+            if state["shown"] != nil || state["at"] != nil { embedded.overlay?.apply() }
         }
         guard let page = PageWindow.pages[id] else { return }
         page.model.merge(state)

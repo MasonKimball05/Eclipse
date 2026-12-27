@@ -15,13 +15,14 @@ import hashlib
 import time
 import weakref
 
-from PyQt6.QtCore import QObject, QPoint, QRect, Qt, QTimer
+from PyQt6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QCursor, QPainter, QRegion, QWindow
 from PyQt6.QtWidgets import QWidget
 
 from . import macos, native
-from .models import PINNED, TODAY, Folder, Tab, walk_tabs
-from .sidebar_common import is_away, tab_icon, tab_scale
+from .models import PINNED, TODAY, Folder, Room, Tab, walk_tabs
+from .sidebar_common import folder_tip, is_away, tab_icon, tab_scale
+from .shortcuts import for_here, with_yours
 from .tab_titles import shown_title
 
 SETTING = "native_sidebar"
@@ -131,6 +132,7 @@ class NativeSidebarBody(QObject):
         self._timer = QTimer(self, singleShot=True, interval=PUSH_AFTER_MS, timeout=self.push)
         self._waking = QTimer(self, singleShot=True, interval=300, timeout=self._wake)  # (as a Qt row's WAKE_AHEAD_MS)
         self._resting = None
+        self._clicked = ""  # (the tab clicked last: a second click on it renames it)
         self._hovered = None  # (the row the pointer's on, for its tab preview: RowPlace)
         self._dragging = QTimer(self, interval=100, timeout=self._drag_check)
         self._shown = browser.store.active_space_id  # (the Space it was last told to show)
@@ -198,27 +200,52 @@ class NativeSidebarBody(QObject):
         side = self.sidebar
         self._watch_tabs()
         current = b.current_tab
-        self._split = {id(t) for t in (store.split_of(current) or []) if t is not current} if current else set()
+        self._split = {id(t) for t in (store.split_here(current) or []) if t is not current} if current else set()
         self._marked = {id(t) for t in side.marked}
         self._previews = store.settings.get("tab_previews", True)
         state = {
-            "spaces": [self._space(s) for s in store.spaces], "current": store.active_space_id,
+            "spaces": [self._space(s) for s in self._pages()], "current": store.active_space_id,
             "selected_id": current.id if current is not None else "",
             "colors": self._colors(theme),
             "compact": bool(side.compact),
             "name_at_top": bool((name := self.browser.feature("space_name")) is not None and name.there),
             "marked": [t.id for t in side.marked],
+            "close_tip": with_yours(for_here("Close Tab (⌘W)")),  # (the tab you're on)
             "tab_scale": tab_scale(),  # (Settings → Appearance → Tab size)
         }
         return state
 
+    def _pages(self) -> list:
+        """What there is to scroll between: your Spaces, or, inside a Constellation, only that."""
+        store = self.browser.store
+        here = store.active_space
+        return [here] if isinstance(here, Room) else store.spaces
+
+    def _constellations(self, space) -> dict:
+        """The Space's Constellations; or, inside one, its card and the way back out."""
+        feature = self.browser.feature("constellations")
+        if feature is None:
+            return {}
+        from . import star_signs
+
+        def drawn(room):
+            sign = feature.sign_of(room)
+            stars, lines = star_signs.shape(sign["sign"])
+            return {**sign, "stars": [list(s) for s in stars], "lines": [list(a) for a in lines],
+                    "sign_name": star_signs.SIGNS[sign["sign"]][0]}
+        if isinstance(space, Room):
+            return {"room": {**drawn(space), "offer": feature.offer(), "back": space.home.name, "back_tip": with_yours(f"Back to {space.home.name}  ({feature.leave_keys()})"),
+                             "lit": self.browser.current_tab is space.front}}
+        return {"constellations": [drawn(room) for room in feature.rooms_in(space)], "new_constellation": feature.has_button()}
+
     @staticmethod
     def _colors(theme) -> dict:
-        from .theme import hover_color
+        from .theme import hover_color, more_contrast
         selected = QColor("white")
         selected.setAlphaF(0.14 if theme.dark else 0.82)
         return {"text": _rgba(theme.text), "accent": _rgba(theme.accent), "accent_text": _rgba(theme.accent_text),
-                "hover": _rgba(hover_color(theme)), "selected": _rgba(selected)}
+                "hover": _rgba(hover_color(theme)), "selected": _rgba(selected),
+                "contrast": more_contrast()}
 
     def _theme(self, space):
         """The Space's own look (each page is drawn in its own Space's colors, so one sliding in looks as it will)."""
@@ -252,6 +279,7 @@ class NativeSidebarBody(QObject):
                 "selected": space.active_tab_id or "",  # (its own tab, in view as it slides in)
                 "tidy": {"label": tidy.text() if active and not tidy.isHidden() else "",
                          "enabled": tidy.isEnabled(), "tip": tidy.toolTip()},
+                **self._constellations(space),
                 "pinned": [self._node(n, PINNED, theme) for n in space.pinned],
                 "today": [self._node(n, TODAY, theme) for n in space.today]})
 
@@ -273,13 +301,12 @@ class NativeSidebarBody(QObject):
         b = self.browser
         if isinstance(node, Folder):
             icon, count = self._folder_look(node, theme, live)
-            tabs = sum(1 for _ in walk_tabs(node.children))
             return self._numbered({"id": node.id, "kind": "folder", "name": node.name, "icon": icon, "count": count,
                     "expanded": node.expanded, "fixed": live is not None,
                     # (a Live Folder's contents are its feed's: nothing's dropped in)
                     "locked": bool(node.live or live), "size": len(node.children),
                     "live": bool(node.live), "live_tip": _live_tip(node),
-                    "tip": "" if node.expanded else f"{tabs} tab{'s' if tabs != 1 else ''}",
+                    "tip": folder_tip(node),
                     "children": [self._node(c, kind, theme, node if node.live else live)
                                  for c in node.children] if node.expanded else []})
         current = b.current_tab
@@ -347,7 +374,7 @@ class NativeSidebarBody(QObject):
 
     def _watch_tabs(self):
         """Each tab's own changes (its title, icon, sound) redraw it, as they do a Qt row."""
-        for space in self.browser.store.spaces:
+        for space in self.browser.store.everywhere:
             for tab in walk_tabs(space.pinned + space.today):
                 if tab not in self._watched:
                     self._watched.add(tab)
@@ -399,7 +426,7 @@ class NativeSidebarBody(QObject):
 
     def _scrolled(self, at):
         """The Spaces scrolled (every frame of it): the window's colors part way between the two it's between."""
-        b, spaces = self.browser, self.browser.store.spaces
+        b, spaces = self.browser, self._pages()
         if not spaces or not b.isVisible():
             return
         from .space_slide import _smooth
@@ -440,8 +467,8 @@ class NativeSidebarBody(QObject):
         b, store = self.browser, self.browser.store
         first = str(event.get("id", "")).split(",")[0]
         node = store.find_node(first) if first else None
-        if name in ("activate", "middle", "close", "audio", "home", "menu", "folder", "new_tab", "space_title",
-                    "clear", "tidy", "drag"):
+        if name in ("activate", "middle", "close", "audio", "home", "menu", "folder", "new_tab", "space_title", "space_edit",
+                    "clear", "tidy", "drag", "constellation", "new_constellation", "leave", "constellation_offer"):
             spread = getattr(b, "spread_sidebar", None)
             if spread is not None:
                 spread.pressed()  # (a click on the collapsed strip: it's being used as it is, as Qt's sees)
@@ -451,6 +478,11 @@ class NativeSidebarBody(QObject):
                 self.sidebar.mark(node, extend=event["mark"] == "extend")
                 return
             self.sidebar.clear_marks()
+            # (the second click of two on the same row, as macOS counts them)
+            again, self._clicked = event.get("clicks") == 2 and self._clicked == node.id, node.id
+            if again:
+                self._rename(node, event)
+                return
             b.activate_tab(node)
         elif name == "middle" and isinstance(node, Tab):
             b.ask_close_tab(node)
@@ -472,7 +504,26 @@ class NativeSidebarBody(QObject):
             b.toggle_folder(node)
         elif name == "new_tab":
             b.open_command_bar("new")
+        elif name in ("constellation", "constellation_menu", "leave"):
+            feature = b.feature("constellations")
+            if name == "leave":
+                feature.leave()
+            elif name == "constellation":
+                feature.enter(str(event.get("id", "")))
+            else:
+                feature.sign_menu(str(event.get("id", "")), QCursor.pos())
+        elif name == "constellation_offer":
+            b.feature("constellations").take_offer()
+        elif name == "new_constellation":
+            b.feature("constellations").new()
+        elif name == "new_constellation_menu":
+            b.feature("constellations").button_menu(QCursor.pos())
+        elif name == "constellation_drop":
+            tabs = [store.find_tab(i) for i in str(event.get("ids", "")).split(",")]
+            QTimer.singleShot(0, lambda: b.feature("constellations").drop(tabs, str(event.get("into", ""))))  # (once the drag's over)
         elif name == "space_title":
+            b.choose_space()
+        elif name == "space_edit":
             b.edit_space()
         elif name == "clear":
             b.clear_today()
@@ -569,6 +620,16 @@ class NativeSidebarBody(QObject):
             b.move_tabs(list(self.sidebar.marked), kind, index, folder)
         else:
             b.move_tab(node, kind, index, folder)
+
+    def _rename(self, tab, event):
+        if self.sidebar.compact or not event.get("width"):
+            self.browser.rename_tab(tab)
+            return
+        from .tab_rename import rename_at
+        corner = self.container.mapToGlobal(QPoint(round(event["x"]), round(event["y"])))
+        kind = self.browser.store.locate(tab)[0]
+        rename_at(self.browser, tab, QRect(corner, QSize(round(event["width"]), round(event["height"]))),
+                  int(event.get("depth", 0)), kind != TODAY and is_away(tab))
 
     def anchor(self) -> QPoint:
         """Where the Space editor opens: under the Space's name, at the top of this view."""

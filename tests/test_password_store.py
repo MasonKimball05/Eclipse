@@ -310,3 +310,49 @@ def test_passwords_saved_before_the_pin_was_entered_on_a_restored_mac_are_covere
     assert recovery.unlock("correct horse battery") == 0
     no_real_keychain.clear()  # (and on to the next Mac)
     assert recovery.unlock("correct horse battery") == 1 and pw.logins()[0]["password"] == "made-here"
+
+
+def test_an_import_never_puts_an_older_password_back():
+    import time
+    now = time.time()
+    chrome = lambda password, changed: [{"url": "https://a.example/login", "username": "me", "password": password,  # noqa: E731
+                                         "note": "", "changed": changed}]
+    pw.import_rows(chrome("first", now - 1000), "Chrome")
+    login = pw.logins()[0]
+    pw.update(login["id"], last_used=now)
+    assert pw.logins()[0]["changed"] == login["changed"]  # (used isn't changed)
+    pw.update(login["id"], password="changed here")
+    brought = pw.import_rows(chrome("first", now - 1000), "Chrome")
+    assert brought == (0, 0, 0) and brought.kept == 1 and pw.logins()[0]["password"] == "changed here"
+    brought = pw.import_rows([{**chrome("from a file", 0)[0], "changed": 0}], "a file")  # (it can't say when)
+    assert brought.kept == 1 and pw.logins()[0]["password"] == "changed here"
+    assert pw.import_rows(chrome("newer", now + 1000), "Chrome") == (0, 1, 0) and pw.logins()[0]["password"] == "newer"
+
+
+def test_two_rows_for_one_login_keep_the_newer():
+    row = lambda path, password, changed: {"url": f"https://a.example/{path}", "username": "me",  # noqa: E731
+                                           "password": password, "note": "", "changed": changed}
+    assert pw.import_rows([row("login", "current", 20.0), row("signup", "ancient", 10.0)], "Chrome") == (1, 0, 0)
+    assert pw.logins()[0]["password"] == "current"
+
+
+def test_a_login_with_several_websites_is_each_of_them_and_whats_left_out_is_counted():
+    text = ("name,login_uri,login_username,login_password,notes\n"
+            '"Shop","https://shop.example,https://shop.example.org/a,b",me,one,\n'
+            "Dev,http://localhost:3000,me,two,\nRouter,localhost:8080,me,three,\n"
+            f"App,androidapp://com.x,me,four,\nNothing,,me,five,\nLong,https://long.example,me,six,{'n' * 200_000}\n")
+    rows = pw.parse_csv(text)
+    assert [r["url"] for r in rows] == ["https://shop.example", "https://shop.example.org/a,b", "http://localhost:3000",
+                                        "https://localhost:8080", "https://long.example"]
+    assert rows.left_out == 2 and pw.import_rows(rows, "a file") == (5, 0, 0)
+
+
+def test_when_a_browser_last_changed_a_password_is_read(tmp_path):
+    folder = tmp_path / "Default"
+    folder.mkdir()
+    with sqlite3.connect(folder / "Login Data") as db:
+        db.execute("CREATE TABLE logins (origin_url TEXT, username_value TEXT, password_value BLOB, "
+                   "blacklisted_by_user INTEGER, date_created INTEGER, date_password_modified INTEGER)")
+        db.execute("INSERT INTO logins VALUES ('https://a.example/', 'me', ?, 0, 1, ?)",
+                   (_arc_encrypt("x", b"k"), (1_700_000_000 + 11_644_473_600) * 1_000_000))
+    assert pw.read_browser("Arc", b"k", tmp_path)[0]["changed"] == 1_700_000_000

@@ -2,6 +2,7 @@
 # tab wherever it's chosen.
 
 import os
+import sys
 
 import pytest
 from PyQt6 import sip
@@ -70,8 +71,8 @@ def links(window, site):
 
 
 def test_whats_in_it_and_in_what_order(window, links):
-    for name, at in (("page", [500, 400]), ("word", run_js(links.view, MIDDLE % ("h1", "false"))), ("link", run_js(links.view, MIDDLE % ("a", "false"))),
-                     ("text", run_js(links.view, MIDDLE % ("h1", "true")))):
+    for name, where in (("page", None), ("word", ("h1", "false")), ("link", ("a", "false")), ("text", ("h1", "true"))):
+        at = run_js(links.view, MIDDLE % where) if where else [500, 400]  # (as it's its turn: a click elsewhere deselects)
         menu = right_click(links.view, *at)
         said = words(menu)
         if PICTURES:
@@ -85,7 +86,8 @@ def test_whats_in_it_and_in_what_order(window, links):
             assert said[:2] == ["Reload", "—"] and {"Save Page As…", "Make a Moon…"} <= set(said)  # (nowhere to go back)
             assert said[-1] in ("View Page Source", "Inspect")
         elif name == "word":  # (a Mac selects the word you click: the page's own are still there)
-            assert said[0] == "Copy" and {"Highlight", "Reload", "Save Page As…", "Make a Moon…"} <= set(said)
+            assert {"Reload", "Save Page As…", "Make a Moon…"} <= set(said)
+            assert sys.platform != "darwin" or said[0] == "Copy" and "Highlight" in said
         elif name == "link":
             assert said[:4] == ["Open Link in New Tab", "Open Link in Little Window", "Open Link in Private Window", "—"]
             assert {"Copy Link", "Save Link As…", "Read Link Later"} <= set(said[4:])

@@ -19,6 +19,7 @@ import hmac
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -131,7 +132,7 @@ class Unreadable(Locked):
 
 def _read_logins() -> dict | None:
     try:
-        return json.loads(_logins_path().read_text())
+        return json.loads(_logins_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as error:
@@ -196,7 +197,10 @@ def update(login_id: str, **changes):
                                                                        "otp")})
             if changes.get("url"):
                 entry["origin"] = _origin(changes["url"])
-            entry["changed"] = time.time()
+            if "password" in changes:
+                entry["source"] = "Eclipse"  # (changed here: an import mustn't put an older one back)
+            if set(changes) - {"last_used"}:  # (used isn't changed)
+                entry["changed"] = time.time()
     _save(entries)
 
 
@@ -458,9 +462,33 @@ def write_export(path: str, entries: list[dict]):
         f.write(export_csv(entries))
 
 
+class Rows(list):
+    left_out = 0  # (passwords that aren't a website's)
+
+
+class Brought(tuple):
+    kept = 0  # (passwords here that are newer than the ones being brought over)
+
+
+def _read(reader):
+    try:
+        yield from reader
+    except csv.Error as error:
+        raise ValueError(f"That file couldn't be read ({error})") from error
+
+
+def _website(url: str) -> str:
+    if "://" not in url:
+        host = url.split("/")[0].split(":")[0]
+        return "https://" + url if "." in host or host == "localhost" else ""  # (a bare "example.com")
+    host = QUrl(url).host()
+    return url if url.lower().startswith(("https://", "http://")) and ("." in host or host == "localhost" or ":" in host) else ""
+
+
 def parse_csv(text: str) -> list[dict]:
     """Logins from an exported CSV (Apple Passwords, Chrome, Arc, Firefox, Bitwarden): url, username, password,
     note. Rows that aren't a website's login (apps, cards, notes) are left out."""
+    csv.field_size_limit(16_000_000)  # (a long note, a key pasted in one: the usual limit is 128 K, and nothing came)
     reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
     if not reader.fieldnames:
         return []
@@ -468,22 +496,33 @@ def parse_csv(text: str) -> list[dict]:
     pick = {field: next((names[c] for c in choices if c in names), None) for field, choices in COLUMNS.items()}
     if not pick["url"] or not pick["password"]:
         raise ValueError("That file doesn't look like a passwords export (it needs URL and Password columns)")
-    rows = []
-    for row in reader:
-        url = (row.get(pick["url"]) or "").strip()
+    rows = Rows()
+    for row in _read(reader):
         password = row.get(pick["password"]) or ""
-        if not password or ("://" in url and not url.startswith(("https://", "http://"))) or "." not in url:
-            continue  # (no password, an app's link like android://, or not an address at all)
-        if not url.startswith(("https://", "http://")):
-            url = "https://" + url  # (a bare "example.com")
-        rows.append({"url": url, "username": (row.get(pick["username"]) or "").strip() if pick["username"] else "",
+        if not password:
+            continue  # (a note, a card: no login)
+        # (Bitwarden's has every website of a login in one box, with commas between: each is a login here)
+        said = [u.strip() for u in re.split(r",(?=\s*[a-z][a-z0-9+.-]*://)", (row.get(pick["url"]) or "").strip(), flags=re.IGNORECASE)]
+        urls = [u for u in map(_website, said) if u]
+        if not urls:
+            rows.left_out += 1  # (an app's, android://, or no address at all)
+        rows += [{"url": url, "username": (row.get(pick["username"]) or "").strip() if pick["username"] else "",
                      "password": password, "note": (row.get(pick["note"]) or "").strip() if pick["note"] else "",
-                     "otp": otp_link(row.get(pick["otp"]) or "") if pick["otp"] else None})
+                     "otp": otp_link(row.get(pick["otp"]) or "") if pick["otp"] else None} for url in urls]
     return rows
 
 
 def import_rows(rows: list[dict], source: str) -> tuple[int, int, int]:
-    """Save imported logins: (added, changed, already the same)."""
+    """Save imported logins: (added, changed, already the same), its `kept` how many were left as they are here. A
+    password never takes the place of a newer one: one saved or changed in Eclipse since, by a row's "changed" (a
+    browser's database has it), or at all by a row that can't say when (a file)."""
+    latest = {}
+    for row in rows:  # (one site's /login and /signup, say: the one changed last)
+        key = (_origin(row["url"]), row["username"])
+        if key not in latest or row.get("changed", 0) >= latest[key].get("changed", 0):
+            latest[key] = row
+    rows = latest.values()
+    kept = 0
     entries = logins()
     by_key = {(e["origin"], e["username"]): e for e in entries}
     added = changed = same = 0
@@ -502,6 +541,9 @@ def import_rows(rows: list[dict], source: str) -> tuple[int, int, int]:
                 found["otp"] = row["otp"]
             entries.append(found)
             added += 1
+        elif found["password"] != row["password"] and (
+                row["changed"] < found.get("changed", 0) if row.get("changed") else found.get("source") == "Eclipse"):
+            kept += 1
         elif found["password"] != row["password"] or (row.get("otp") and found.get("otp") != row["otp"]):
             found.update(password=row["password"], changed=now, source=source)
             if row.get("otp"):
@@ -510,7 +552,9 @@ def import_rows(rows: list[dict], source: str) -> tuple[int, int, int]:
         else:
             same += 1
     _save(entries)
-    return added, changed, same
+    brought = Brought((added, changed, same))
+    brought.kept = kept
+    return brought
 
 
 def browsers_installed() -> list[str]:
@@ -552,6 +596,11 @@ def chromium_decrypt(value: bytes, secret: bytes) -> str | None:
         return None
 
 
+def _chrome_time(value) -> float:
+    """A Chromium time (microseconds since 1601) as time.time()'s; 0 for none."""
+    return max(value / 1e6 - 11_644_473_600, 0.0) if isinstance(value, int) else 0.0
+
+
 def read_browser(name: str, secret: bytes, folder: Path | None = None) -> list[dict]:
     """Every login a browser saved, in every profile (read from a copy: it may have them open)."""
     folder = folder or CHROMIUM_BROWSERS[name][0]
@@ -564,11 +613,14 @@ def read_browser(name: str, secret: bytes, folder: Path | None = None) -> list[d
                 copy = Path(scratch) / f"{profile.name}-{name}"
                 shutil.copy2(profile / name, copy)
                 with closing(sqlite3.connect(copy)) as db:  # (closed: Windows can't delete an open copy)
-                    found = db.execute("SELECT origin_url, username_value, password_value FROM logins "
+                    has = {column[1] for column in db.execute("PRAGMA table_info(logins)")}
+                    when = next((c for c in ("date_password_modified", "date_created") if c in has), "0")
+                    found = db.execute(f"SELECT origin_url, username_value, password_value, {when} FROM logins "
                                        "WHERE blacklisted_by_user = 0").fetchall()
-                for url, username, value in found:
+                for url, username, value, when in found:
                     password = chromium_decrypt(bytes(value or b""), secret)
                     if password and url.startswith(("https://", "http://")) and (url, username) not in seen:
                         seen.add((url, username))
-                        rows.append({"url": url, "username": username or "", "password": password, "note": ""})
+                        rows.append({"url": url, "username": username or "", "password": password, "note": "",
+                                     "changed": _chrome_time(when)})
     return rows

@@ -204,7 +204,7 @@ def _read_list() -> dict | None:
     every passkey went from Eclipse at once, the next one made wrote a list of just itself, and a PIN change then
     dropped every other passkey's key from the recovery copy): ValueError."""
     try:
-        return json.loads(_list_path().read_text())
+        return json.loads(_list_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as error:

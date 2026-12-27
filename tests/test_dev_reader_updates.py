@@ -116,6 +116,7 @@ def test_reader_leaves_no_article_on_the_disk_and_takes_any_theme(qapp, monkeypa
                          view=SimpleNamespace(load=lambda url: None, setHtml=lambda *a: None),
                          isVisible=lambda: False, page_url=reader.QUrl("https://example.com/long"))
     me.file_path = lambda: reader.ReaderView.file_path(me)
+    me._look = lambda: reader.ReaderView._look(me)
     monkeypatch.setattr(reader, "reader_document", lambda article, size, theme: "x" * (reader.SETHTML_LIMIT + 10))
     reader.ReaderView.render(me)
     written = me._file

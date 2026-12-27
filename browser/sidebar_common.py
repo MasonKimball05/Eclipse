@@ -6,12 +6,12 @@ import re
 import qtawesome as qta
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, QUrl, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QLabel, QSizePolicy, QToolButton
+from PyQt6.QtWidgets import QLabel, QPushButton, QSizePolicy, QToolButton
 
 from .icons import icon, symbol
-from .models import display_host
+from .models import display_host, walk_tabs
 from .storage import remembered
-from .theme import legible, letter_icon
+from .theme import ink, legible, letter_icon, set_plain_tip
 
 
 TAB_MIME = "application/x-eclipse-tab"
@@ -98,6 +98,8 @@ def tab_icon(tab, theme):
         return symbol("ph.chalkboard-simple", theme.accent_text)
     if tab.url.startswith("article:"):
         return symbol("ph.bookmark-simple", theme.accent_text)
+    if tab.url.startswith(("constellation:", "source:")):
+        return symbol("ph.star-four", theme.accent_text)
     if is_answer_page(tab.url):
         return symbol("ph.compass", theme.accent_text)
     if tab.icon:
@@ -159,7 +161,28 @@ def spoken(text: str) -> str:
     return re.sub(r"\s*\((?:[⌘⌥⇧⌃]+.*?|.*?⌘.*?)\)\s*$", "", text).strip()
 
 
+FOLDER_NAMED = 6  # (tabs a closed folder's tooltip names)
 PILL_PLACEHOLDER = "Search or Enter URL…"
+
+
+def folder_tip(folder) -> str:
+    """What's in a closed folder: how many tabs, and the first few by name ("" for an open one: they're under it)."""
+    if folder.expanded:
+        return ""
+    tabs = list(walk_tabs(folder.children))
+    some = [name if len(name) <= 60 else name[:59] + "…" for name in (tab.label for tab in tabs[:FOLDER_NAMED])]
+    more = [f"and {len(tabs) - len(some)} more"] if len(tabs) > len(some) else []
+    return "\n".join([f"{len(tabs)} tab{'' if len(tabs) == 1 else 's'}{':' if tabs else ''}", *some, *more])
+
+
+def unsafe(browser, url: str) -> str:
+    """What an address's icon means when it isn't the padlock, as another line of its tooltip ("" when it is)."""
+    if url.startswith("https:"):
+        return "\nIts certificate has a problem: you chose to visit it anyway" if browser.certificates.overridden(url) else ""
+    from .devmode import is_dev_url
+    if url.startswith("http:") and not is_dev_url(url):  # (your own computer's go nowhere)
+        return "\nNot encrypted: what you send and see here can be read on the way"
+    return ""
 
 
 SPACE_BUTTON = 26  # (a Space's button in the bottom bar, when there's room)
@@ -295,7 +318,35 @@ def sidebar_toggle_icon(color, side=16) -> QIcon:
     return icon
 
 
-class IconButton(HoverFade, QToolButton):
+class Tipped:
+    """Mixin: a button whose tooltip has the shortcut you've given it, or is worked out as it's shown (shortcuts.py)."""
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ToolTip:
+            from . import shortcuts
+            if shortcuts.show_tip(self, event):
+                return True
+        return super().event(event)
+
+
+def allow(button, can, why):
+    """setEnabled(), with why not as its tooltip while it's gray (its own comes back with it)."""
+    if button.property("own_tip") is None or button.toolTip() != button.property("why_not"):
+        button.setProperty("own_tip", button.toolTip())
+    button.setEnabled(bool(can))
+    button.setProperty("why_not", "" if can else why)
+    button.setToolTip(button.property("own_tip") if can else why)
+
+
+class TipButton(Tipped, QPushButton):
+    pass
+
+
+class TipToolButton(Tipped, QToolButton):
+    pass
+
+
+class IconButton(Tipped, HoverFade, QToolButton):
     _hover_radius, _hover_under = 6, True
 
     def __init__(self, icon_name, tooltip="", size=26, icon_size=16, parent=None):
@@ -320,15 +371,18 @@ class IconButton(HoverFade, QToolButton):
 
 def _with_alpha(color, alpha):
     c = color.__class__(color)
-    c.setAlphaF(alpha)
+    c.setAlphaF(ink(color, alpha))
     return c
 
 
 class ElidedLabel(QLabel):
-    # A QLabel that shrinks with "…" instead of forcing the sidebar wider
-    def __init__(self, text="", parent=None):
+    # A QLabel that shrinks with "…" instead of forcing the sidebar wider. Cut short, its tooltip has all of it
+    tells = True  # (False: what it's in has a tooltip that says it all)
+
+    def __init__(self, text="", parent=None, mode=Qt.TextElideMode.ElideRight):
         super().__init__(parent)
-        self._full = text
+        self._full, self._tipped = text, ""
+        self._mode = mode  # (a site's name gives way at its start: its end says whose it is)
         # Page and feed titles are text: "<img>: The Image Embed element" mustn't be drawn as HTML
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -343,7 +397,16 @@ class ElidedLabel(QLabel):
         self._refresh()
 
     def _refresh(self):
-        self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(self.width(), 10)))
+        shown = self.fontMetrics().elidedText(self._full, self._mode, max(self.width(), 10))
+        self.setText(shown)
+        if shown != self._full and self.tells:
+            if self._tipped != self._full and (self._tipped or not self.toolTip()):  # (not over one of its own)
+                self._tipped = self._full
+                set_plain_tip(self, self._full)
+        elif self._tipped:
+            self._tipped = ""
+            self.setToolTip("")
+            self.setAccessibleDescription("")
 
 
 ROW_HEIGHT = 34  # (at the Default tab size: row_height() is what's drawn)

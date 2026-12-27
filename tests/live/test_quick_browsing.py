@@ -3,6 +3,7 @@
 # rows it changes. (How long each takes: tests/live/test_browsing_benchmark.py.)
 
 import pytest
+from PyQt6.QtCore import QUrl
 
 from live_helpers import open_page, pause, wait_until
 
@@ -149,12 +150,39 @@ def test_rows_not_drawn_again_still_take_drops_where_they_are_now(window, monkey
     row = _ask(body, {"spots": True})["spots"][key][1]
     changes = [(lambda: space.pinned.insert(0, Tab("https://example.com/new", "New", home_url="https://example.com/new")), 1),
                (lambda: space.today.insert(0, Tab("https://example.com/x", "X")), 1),
-               (lambda: space.pinned.insert(0, Folder("F", [Tab("about:blank#a", "a"), Tab("about:blank#b", "b")])), 3),
-               (lambda: setattr(space.pinned[0], "expanded", False), -2)]
-    for change, rows in changes:
+               (lambda: space.pinned.insert(0, Folder("F", [Tab("about:blank#a", "a"), Tab("about:blank#b", "b")])), 3, 6),
+               (lambda: setattr(space.pinned[0], "expanded", False), -2, -6)]  # (and the room round its card: 3 each side)
+    for change, rows, *room in changes:
         change()
         store._changed()
         pause(0.8)
         now = _ask(body, {"spots": True})["spots"][key][1]
-        assert abs(now - row - rows * 34) < 1, (rows, row, now)
+        assert abs(now - row - rows * 34 - sum(room)) < 1, (rows, row, now)
         row = now
+
+
+def test_a_tab_left_open_doesnt_keep_something_for_every_page_it_went_to(window, site):
+    """Each page's connection to the extensions goes with the page: kept, one more stayed for every page, till the tab closed."""
+    from browser.ext.host import PageBridge
+    page = open_page(window, f"{site}/index.html").view.page()
+    for i in range(5):
+        for name in ("article", "links"):
+            page.load(QUrl(f"{site}/{name}.html?{i}"))
+            assert wait_until(lambda: page.url().toString().endswith(f"{name}.html?{i}"), 5)
+    assert wait_until(lambda: len(page.findChildren(PageBridge)) == 1, 3), len(page.findChildren(PageBridge))
+
+
+def test_an_open_tab_is_found_by_its_words_in_any_order(window, site):
+    from PyQt6.QtCore import Qt
+    tab = open_page(window, f"{site}/index.html?words")
+    open_page(window, f"{site}/index.html?front")
+    was, tab.custom_title = tab.custom_title, "Zebra Crossing Notes"
+    bar = window.command_bar
+    try:
+        bar.open("new")
+        bar.input.setText("notes zebra")
+        rows = [bar.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(bar.list.count())]
+        assert any(r.badge == "Switch to Tab" and r.title == "Zebra Crossing Notes" for r in rows)
+    finally:
+        bar.close_bar()
+        tab.custom_title = was

@@ -6,6 +6,8 @@ import ctypes.util
 import sys
 import threading
 
+from . import linux_frame, linux_system
+
 NS_WINDOW_TITLE_HIDDEN = 1
 APP_BUNDLE_ID = "com.masonkimball.eclipse"  # must match tools/build_app.py
 DEV_BUNDLE_ID = APP_BUNDLE_ID + ".dev"  # (Eclipse Dev, the copy that runs from the checkout: ./run.sh --build-app)
@@ -107,8 +109,8 @@ def is_built_app() -> bool:
 
 
 def is_ours(bundle_id) -> bool:
-    """Eclipse, or Eclipse Dev."""
-    return (bundle_id or "").lower() in (APP_BUNDLE_ID, DEV_BUNDLE_ID)
+    """Eclipse, or Eclipse Dev (or, on Linux, its .desktop file)."""
+    return (bundle_id or "").lower() in (APP_BUNDLE_ID, DEV_BUNDLE_ID, f"{linux_system.APP_ID}.desktop".lower())
 
 
 def haptic():
@@ -157,6 +159,8 @@ def start_dictation() -> bool:
 
 
 def default_browser() -> str | None:
+    if linux_frame.HERE:
+        return linux_system.default_browser()
     if _ls is None:
         return None
     scheme = _cfstr("https")
@@ -268,6 +272,8 @@ class _NSPoint(ctypes.Structure):
 def traffic_lights(widget) -> tuple[float, float] | None:
     """(right edge, vertical center) of the window's traffic lights, in points from the window's
     top-left, so our own buttons can line up with them. None off macOS or before the window exists."""
+    if linux_frame.HERE:
+        return linux_frame.lights(widget)
     if not _cocoa():
         return None
     window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")
@@ -283,6 +289,8 @@ def traffic_lights(widget) -> tuple[float, float] | None:
 def traffic_light_frames(widget) -> list[tuple[float, float, float, float]]:
     """Where the window's three buttons are (close, minimize, zoom): (x, y, width, height) in points from the
     window's top-left, hidden or not. [] off macOS or before the window exists."""
+    if linux_frame.HERE:
+        return linux_frame.frames(widget)
     if not _cocoa():
         return []
     window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")
@@ -304,6 +312,8 @@ _WINDOW_ACTIONS = {"close": "performClose:", "minimize": "performMiniaturize:", 
 def window_button_action(widget, action: str) -> bool:
     """Do what one of the window's buttons does, as macOS does it (the close as if its red button were clicked,
     so a window that keeps running on close hides). action: close, minimize, zoom or full_screen."""
+    if linux_frame.HERE:
+        return linux_frame.button(widget, action)
     if not _cocoa():
         return False
     window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")
@@ -323,6 +333,8 @@ def shift_traffic_lights(widget, dx: float, dy: float) -> bool:
 
     macOS lays them out again now and then (a resize, full screen): calling this again afterwards
     puts them right, telling its own layout from ours by where they are."""
+    if linux_frame.HERE:
+        return linux_frame.shift(widget, dx, dy)
     if not _cocoa():
         return False
     window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")
@@ -344,6 +356,15 @@ def shift_traffic_lights(widget, dx: float, dy: float) -> bool:
         _send(button, "setFrameOrigin:", _NSPoint(hx + move[0], hy + move[1]), restype=None, argtypes=(_NSPoint,))
     _lights_shift[key] = move
     return True
+
+
+def own_lights_showing(widget) -> bool:
+    """Whether macOS is showing any of the window's own traffic lights."""
+    if not _cocoa():
+        return False
+    window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")
+    buttons = [_send(window, "standardWindowButton:", i, argtypes=(ctypes.c_long,)) for i in range(3)] if window else []
+    return any(b and not _send(b, "isHidden", restype=ctypes.c_bool) for b in buttons)
 
 
 def style_traffic_lights(widget, hidden: bool, alpha: float = 1.0) -> bool:
@@ -440,11 +461,30 @@ def collection_behavior(widget) -> int:
     return _send(window, "collectionBehavior", restype=ctypes.c_ulong) if window else 0
 
 
+def keep_out_of_pictures(widget, on: bool) -> bool:
+    """Leave a window out of what's shared of the screen, recorded or pictured (by this Mac's own tools too), or not."""
+    if not _cocoa():
+        return False
+    window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")
+    if not window:
+        return False
+    _send(window, "setSharingType:", 0 if on else 1, restype=None, argtypes=(ctypes.c_ulong,))  # (none; or read only)
+    return True
+
+
+def in_pictures(widget) -> bool:
+    window = _send(ctypes.c_void_p(int(widget.window().winId())), "window") if _cocoa() else None
+    return not window or _send(window, "sharingType", restype=ctypes.c_ulong) != 0
+
+
 def round_window(widget, radius: float, border: float = 0.0) -> bool:
     """Round a borderless window's corners (the mini player, like Arc's): its content clipped to the rounded shape by
     Core Animation, so a web page inside is rounded too (a stylesheet's border-radius can't clip one), the window
     see-through outside them, and its shadow following the shape. `border`: a 1pt white edge just inside, at that
     opacity. Again after each show: Qt may set it back."""
+    if sys.platform == "linux":
+        from . import linux_frame
+        return linux_frame.round_card(widget.window(), radius, border)
     if not _cocoa():
         return False
     window = _send(ctypes.c_void_p(int(widget.window().winId())), "window")

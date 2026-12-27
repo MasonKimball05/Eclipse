@@ -155,8 +155,8 @@ def test_open_can_put_it_in_split_view(window, site, little):
 
 
 def test_a_download_from_a_little_window_is_said_there(window, little):
-    assert window._little_showing(little.view.page()) is little
-    assert window._little_showing(window.current_tab.view.page()) is None and window._little_showing(None) is None
+    assert window._window_showing(little.view.page()) is little
+    assert window._window_showing(window.current_tab.view.page()) is None and window._window_showing(None) is None
     little._say("Downloading " + "a-very-long-name" * 20 + ".zip…", 4000)
     assert little.toast.width() <= little.card.width()
 

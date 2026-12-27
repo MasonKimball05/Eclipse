@@ -24,31 +24,33 @@ import time
 from datetime import datetime, timezone
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QLineF, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
-from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QToolButton, QWidget
+from PyQt6.QtCore import QEvent, QLineF, QObject, QPoint, QPointF, QRect, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen
+from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton, QWidget
 
 from . import icons, macos, motion, prompts, screens
 from .features import Feature
 from .moon_cards import PART, HiddenMoons, MoonCard, about, called
 from .mini_player import Grip
 from .moon_kinds import KINDS as PAGE_KINDS
-from .moon_kinds import PagePiece
+from .moon_kinds import WHERE, PagePiece
+from .moon_numbers import STRIP, Numbers, Trail
 from .moon_pick import PICK_HELD, PICK_OVER, PICKED, PickCard, held_piece, pick_script, picked_piece
 from . import eclipse_days, moon_names, moon_native, moon_offer, moon_rules
-from .moon_alerts import Alerts, Mark
+from .moon_alerts import ROOM_FOR_IT, Alerts, Mark
 from .moon_glances import Glances
 from .moon_looks import Looks
-from .moon_native import NATIVE as ASKED, typed_moon
+from .moon_native import NATIVE as ASKED, PAD, WIDE, typed_moon
 from .page_menu import menu_item
 from .start_view import hidden_parts, shown_in
+from .moon_script import Script, Written
 from .moon_yours import YOURS, NextEvent
 from .theme import stylesheet
 from .webview import DEFAULT_PROFILE
 
 SETTING = "moons"
 OLD_HIDDEN = "moons_hidden"  # (all of them hidden, before each could be: read once)
-NATIVE = {**ASKED, **YOURS}
+NATIVE = {**ASKED, **YOURS, "script": Script}
 KINDS = {**PAGE_KINDS, **NATIVE}
 MOST = 12  # with a page in them (each takes about a tab's memory)
 MOST_NATIVE = 24
@@ -71,26 +73,38 @@ PIN_SETTING = "moon_pin"  # (a new one's)
 CLEAR_SETTING = "moon_clear"  # (whether a new one's see-through)
 FADED = 0.4  # (how solid a see-through one is while you aren't pointing at it)
 STEP = 1.25  # Bigger, Smaller
+MAIN_ROOM = 170  # (as wide as this, its bar has the button it's most used for)
+ARROWS = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}
+NUDGE_FAR = 20
 SNAP, APART = 8, 10  # dragged this near a line, it's on it; and how far apart Moons beside each other are
 KEYS = "Ctrl+Shift+M"
 SHORTEST = 40
 TALLEST = 0.7  # of the screen
-TYPED = {"timer": "ph.timer", "weather": "ph.cloud-sun", "clock": "ph.clock", "note": "ph.note-pencil"}  # (in ⌘T, with what comes after it)
+TYPED = {"timer": "ph.timer", "weather": "ph.cloud-sun", "clock": "ph.clock", "note": "ph.note-pencil",
+         "countdown": "ph.calendar-check"}  # (in ⌘T, with what comes after it)
 HINTS = {"timer": "Say how long: timer 10, timer 1h 30m", "weather": "Say where: weather Boston",
-         "clock": "Say where: clock Tokyo", "note": "Write it here, or right in the Moon"}
+         "clock": "Say where: clock Tokyo", "countdown": "Say what and when: countdown Trip Jan 15",
+         "note": "Write it here, or right in the Moon"}
 DOWNLOADS = re.compile(r"downloads? moon")  # (in ⌘T, and the next)
 NEXT_EVENT = re.compile(r"(?:(?:next|calendar) )?event moon|(?:my )?next event|up next(?: moon)?")
 ECLIPSE = re.compile(r"(?:(?:when(?:'s| is) )?(?:the )?next )?(?:solar |total )?eclipse(?: moon| countdown)?\??")  # (in ⌘T)
 ONE_PART = 220  # (as tall as one part of a status page is, with its days of history)
 ASK_AGAIN = 600  # seconds, before a site that had no status to read is asked again
+UNSHARED_SETTING = "moon_unshared"  # (left out when you share your screen: macos.keep_out_of_pictures)
+AGAIN = (112, 28, 96)  # (the button on one whose piece is gone: how big; and how tall the Moon has to be for it)
+PICK_WAIT_S = 30  # (for its page to load, to pick it again on)
 ROOM = 180  # (as tall as one with rows gets)
 MARGIN, RADIUS, BORDER = 20, 12, 0.22
 STYLE = """
 #Moon { background: #1c1c1f; border-radius: 12px; }  /* (RADIUS) */
 #MoonBar { background: rgba(20, 20, 24, 215); }
 #MoonBar[short="true"] { background: rgba(20, 20, 24, 235); border-radius: 8px; }
+#MoonBar[drawn="true"] { background: #141418; }  /* (its own title's right under it, and showed through) */
 #MoonTitle { color: white; font-size: 11px; font-weight: 600; }
 #MoonNote { color: rgba(255, 255, 255, 190); font-size: 12px; background: #1c1c1f; padding: 8px; }
+#MoonNote[small="true"] { font-size: 10px; padding: 3px; }
+#MoonAgain { background: #7c6cf0; color: white; border: none; border-radius: 8px; font-size: 12px; font-weight: 600; }
+#MoonAgain:hover { background: #8b7cf6; }
 QToolButton#MoonButton { background: transparent; border: none; border-radius: 6px; padding: 4px; }
 QToolButton#MoonButton:hover { background: rgba(255, 255, 255, 40); }
 """
@@ -105,7 +119,10 @@ def clean_moon(data) -> dict | None:
     if what is None:
         return None
     place, width = data.get("place"), data.get("width")
-    number = lambda n: isinstance(n, (int, float)) and not isinstance(n, bool)
+    number = lambda n: isinstance(n, (int, float)) and not isinstance(n, bool) and abs(n) < 1e7  # (nor "not a number")
+    rule = moon_rules.clean(data.get("rule")) if KINDS[data["kind"]].RULES else None
+    track = moon_rules.clean_track(data.get("track")) if KINDS[data["kind"]].RULES else None
+    lost = track is None and rule is not None and rule["when"] in moon_rules.YET  # (the lowest of nothing)
     return {
         "id": data["id"][:40] if isinstance(data.get("id"), str) and data["id"] else secrets.token_hex(6),
         "kind": data["kind"],
@@ -120,8 +137,9 @@ def clean_moon(data) -> dict | None:
         "space": data["space"][:80] if isinstance(data.get("space"), str) and data["space"] else None,  # (only there)
         "clear": data.get("clear") is True,  # (see-through till you point at it)
         "group": data["group"][:40] if isinstance(data.get("group"), str) and data["group"] else None,  # (Moons.mates)
-        "alert": data.get("alert") is True,  # (you're told when it changes: moon_alerts.py)
-        "rule": moon_rules.clean(data.get("rule")) if KINDS[data["kind"]].RULES else None,  # (…or when this is so)
+        "alert": data.get("alert") is True and not lost,  # (you're told when it changes: moon_alerts.py)
+        "rule": None if lost else rule,  # (…or when this is so)
+        "track": track,  # (the number it remembers: moon_numbers.py)
         "what": what,
     }
 
@@ -159,6 +177,11 @@ class Handle(Grip):
     """An edge or corner to resize it by. It always works; while the pointer's over the Moon it's drawn, too: the
     corners, or the ends of a short one."""
 
+    def mouseMoveEvent(self, event):
+        if self._from is not None:
+            self.window_.kind.hold()
+        super().mouseMoveEvent(event)
+
     def paintEvent(self, _event):
         moon = self.window_
         if not moon.over or (len(self.edges) == 1) != moon.short or self.edges == "b":
@@ -192,7 +215,8 @@ class Glass(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             motion.stop(self.window_)
-            self._from = event.globalPosition().toPoint() - self.window_.pos()
+            # (where in it it's held: Linux tells pos() a moment late, so one caught mid-glide hopped back)
+            self._from = self.mapTo(self.window_, event.position().toPoint())
 
     def mouseMoveEvent(self, event):
         if self._from is not None:
@@ -212,6 +236,7 @@ class Glass(QWidget):
     def event(self, event):
         if event.type() == QEvent.Type.NativeGesture:  # (pinched, on a trackpad)
             if event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
+                self.window_.kind.hold()
                 self.window_.scale_by(1 + event.value())
                 return True
             if event.gestureType() == Qt.NativeGestureType.EndNativeGesture:
@@ -239,9 +264,10 @@ class MoonWindow(QFrame):
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # (macos.round_window)
         self.kind = KINDS[moon["kind"]](moons.window, moon["what"], self)
         self.kind.set_name(moon["name"])
-        self.kind.changed.connect(self.fit)
+        self.kind.changed.connect(lambda: self.fit())
         self.kind.noted.connect(self._note)
-        self.kind.kept.connect(moons.save)
+        self.kind.kept.connect(self._kept)
+        self.kind.calls.connect(self.show_through)
         self.kind.pictured.connect(lambda picture: moons.looks.save(moon["id"], picture))
         moons.alerts.connect(moon, self.kind)
         self.body = self.kind.widget
@@ -252,10 +278,17 @@ class MoonWindow(QFrame):
         self.note.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.note.setTextFormat(Qt.TextFormat.PlainText)
         self.note.hide()
+        self.again = QPushButton("Pick It Again…", self)
+        self.again.setObjectName("MoonAgain")
+        self.again.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.again.clicked.connect(lambda: moons.window.feature("moons").pick_again(self.kind.what))
+        self.again.hide()
+        self.trail = Trail(self, moons.numbers, moon)
         self.mark = Mark(self)
         self.glass = Glass(self)
         self.bar = Glass(self)
         self.bar.setObjectName("MoonBar")
+        self.bar.setProperty("drawn", not self.kind.PAGE)
         self.bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         row = QHBoxLayout(self.bar)
         row.setContentsMargins(10, 2, 2, 2)
@@ -270,14 +303,70 @@ class MoonWindow(QFrame):
         self.close_btn = self._button("ph.x-bold", "Remove This Moon", lambda: moons.take_away(moon["id"]))
         self.hide_btn = self._button("ph.minus-bold", "Hide This Moon (it's on the start page)",
                                      lambda: moons.put_away(moon["id"]))
+        self.main_btn = self._button("ph.moon", "", self._main)
+        self._main_is = None  # (what it shows)
+        row.addWidget(self.main_btn)
         row.addWidget(self.more_btn)
         row.addWidget(self.hide_btn)
         row.addWidget(self.close_btn)
         self.bar.hide()
         self.grips = [Handle(self, edges) for edges in ("l", "r", "b", "bl", "br")]
+        if not self.kind.PAGE:
+            self.kind.drawn.connect(self.show_main)
         self.player = self  # (Grip's word for whom to tell it's let go)
         self.restyle()
         self.fit()
+
+    # --- What it's most used for, on its bar, and its keys ------------------------------------------------------
+
+    def _main(self):
+        if (main := self.kind.main()) is not None:
+            main[2]()
+            self.show_main()
+
+    def show_main(self):
+        """(A timer's is Pause, then Go On.)"""
+        main = self.kind.main()
+        is_now = main and main[:2]
+        if is_now != self._main_is:
+            self._main_is = is_now
+            if main is not None:
+                self.main_btn.setIcon(icons.icon(main[0], "white"))
+                self.main_btn.setToolTip(main[1])
+                self.main_btn.setAccessibleName(main[1])
+        self.main_btn.setVisible(main is not None and self.width() >= MAIN_ROOM)
+
+    def _kept(self):
+        if self.moon["kind"] == "timer":  # (it can be another length by now)
+            self.moon["title"] = self.kind.title(self.kind.what)
+        self.moons.save()
+
+    def keyPressEvent(self, event):
+        """Once you've clicked it: Return opens it, Space does what it's most used for, the arrows move it (⇧, further), + and
+        − make it bigger and smaller, and Delete removes it (which can be undone)."""
+        key, mods = event.key(), event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        far = mods == Qt.KeyboardModifier.ShiftModifier
+        if self.kind.lets_clicks_in() or mods and not far:
+            super().keyPressEvent(event)  # (they're for what's in it)
+        elif key in ARROWS:
+            x, y = ARROWS[key]
+            by = QPoint(x, y) * (NUDGE_FAR if far else 1)
+            motion.stop(self)
+            self.move(self.pos() + by)
+            self.moons.bring_along(self, by)
+            self.moons.set_down(self)
+        elif key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus):
+            self.set_scale(1 / STEP if key == Qt.Key.Key_Minus else STEP)
+        elif event.isAutoRepeat():
+            event.accept()
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.kind.open()
+        elif key == Qt.Key.Key_Space:
+            self._main()
+        elif key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+            self.moons.take_away(self.moon["id"])
+        else:
+            super().keyPressEvent(event)
 
     def _button(self, icon, tip, slot):
         button = QToolButton()
@@ -295,16 +384,32 @@ class MoonWindow(QFrame):
 
     # --- Its size: as wide as you made it, as tall as what's in it is then ---------------------------------------
 
-    def fit(self):
-        """What's in it changed size, or its width did."""
-        self.resize(self.moons.size_for(self.kind, self.moon, self))
+    def fit(self, place=None):
+        """What's in it changed size, or its width did. place(its new size): where that goes, if it moves too (in one
+        go: made bigger and then moved, it was seen in between)."""
+        size = self.moons.size_for(self.kind, self.moon, self) + QSize(0, self.strip())
+        if place is None:
+            self.resize(size)
+        else:
+            self.setGeometry(QRect(place(size), size))
         self._lay_out()
+
+    def strip(self) -> int:
+        """What its number's line takes, under what's in it."""
+        return STRIP if self.moon["track"] else 0
 
     def _lay_out(self):
         width, height = self.width(), self.height()
-        self.kind.lay_out(QSize(width, height))
+        inside = height - self.strip()
+        self.kind.lay_out(QSize(width, inside))
+        self.trail.setGeometry(0, inside, width, self.strip())
+        self.trail.setVisible(inside < height)
         self.glass.setGeometry(0, 0, width, height)
-        self.note.setGeometry(0, 0, width, height)
+        wide, tall, least = AGAIN
+        again = getattr(self.kind, "missing", False) and inside >= least and width >= wide + 16 and not self.note.isHidden()
+        self.again.setVisible(again)
+        self.again.setGeometry((width - wide) // 2, inside - tall - 12, wide, tall)
+        self._fit_note(width, inside - (tall + 12 if again else 0))
         self.mark.setGeometry(0, 0, width, height)
         short = self.short = height < SHORT  # (over all of one this short, they hid what's in it)
         if self.bar.property("short") != short:
@@ -314,6 +419,7 @@ class MoonWindow(QFrame):
             self.row.setContentsMargins(2 if short else 10, 2, 2, 2)
         self.title.setVisible(width >= 190 and not short)
         self.hide_btn.setVisible(width >= 130)  # (it's in the menu too)
+        self.show_main()
         if short:
             self.bar.adjustSize()
             wide = self.bar.sizeHint().width()
@@ -323,7 +429,7 @@ class MoonWindow(QFrame):
             self.bar.setGeometry(0, 0, width, BAR)
         self.title.setToolTip(about(self.moon))
         self.title.setText(self.title.fontMetrics().elidedText(called(self.moon), Qt.TextElideMode.ElideRight,
-                                                               max(width - 112, 0)))
+                                                               max(width - (142 if self._main_is and width >= MAIN_ROOM else 112), 0)))
         corner, edge = (SLIM_HANDLE, SLIM_EDGE) if self.kind.lets_clicks_in() else (HANDLE, EDGE)
         if short:
             places = {"l": (0, 0, min(END, self.bar.x()), height), "r": (width - END, 0, END, height)}
@@ -339,26 +445,53 @@ class MoonWindow(QFrame):
                 grip.update()
         self._stack()
 
+    def _fit_note(self, width, height):
+        """Smaller, if it has to be; and all of it when it's pointed at."""
+        note = self.note
+        note.setGeometry(0, 0, width, height)
+        if note.isHidden():
+            small = False
+        else:
+            font = QFont(note.font())
+            font.setPixelSize(12)
+            words = QFontMetrics(font).boundingRect(QRect(0, 0, max(width - 16, 1), 10_000),
+                                                    Qt.TextFlag.TextWordWrap, note.text())
+            small = words.height() + 16 > height
+        if bool(note.property("small")) != small:
+            note.setProperty("small", small)
+            note.style().unpolish(note)
+            note.style().polish(note)
+        self.hint()
+        self._bare()
+
+    def hint(self):
+        """What it has no room to say, when it's pointed at."""
+        news = self.moons.alerts.news.get(self.moon["id"], "")
+        self.glass.setToolTip(news if news and self.height() < ROOM_FOR_IT else
+                              self.note.text() if self.note.property("small") else "")
+
+    def _bare(self):
+        """The title of one with no page is left out while the bar's over it: it was cut in half."""
+        if not self.kind.PAGE:
+            self.body.set_bare(self.over and not self.short and PAD * self.width() / WIDE < BAR)
+
     def _stack(self):
         self.glass.setVisible(not self.kind.lets_clicks_in())
-        for part in (self.note, self.mark, self.glass, self.bar, *self.grips):
+        for part in (self.trail, self.note, self.mark, self.glass, self.again, self.bar, *self.grips):
             part.raise_()
 
     def resize_from(self, edges, start: QRect, delta: QPoint):
         """(Grip: dragged by `edges`, `delta` from `start`.) Its width is yours; its height follows what's in it."""
-        width = round(start.width() * (1 + delta.y() / start.height())) if edges == "b" else \
+        width = round(start.width() * (1 + delta.y() / max(start.height() - self.strip(), 1))) if edges == "b" else \
             start.width() + (delta.x() if "r" in edges else -delta.x())
         self.moon["width"] = min(max(width, NARROWEST), WIDEST)
-        self.fit()
-        if "l" in edges:
-            self.move(start.right() + 1 - self.width(), start.y())
+        self.fit((lambda size: QPoint(start.right() + 1 - size.width(), start.y())) if "l" in edges else None)
 
     def scale_by(self, times):
         """Bigger or smaller, about its middle."""
         middle = self.geometry().center()
         self.moon["width"] = min(max(round(self.width() * times), NARROWEST), WIDEST)
-        self.fit()
-        self.move(middle - self.rect().center())
+        self.fit(lambda size: middle - QRect(QPoint(0, 0), size).center())
 
     def set_scale(self, times=None):
         """(Its menu.) That much bigger, or its full size."""
@@ -379,7 +512,7 @@ class MoonWindow(QFrame):
         """What it says in place of its piece ("" once that's there)."""
         self.note.setText(text)
         self.note.setVisible(bool(text))
-        self._stack()
+        self._lay_out()
         self.moons.came(self)
 
     def event(self, event):
@@ -387,9 +520,13 @@ class MoonWindow(QFrame):
         # made bigger under the pointer)
         if event.type() in (QEvent.Type.Enter, QEvent.Type.HoverMove):
             self._pointed(event.position().x())
+            self._point_trail(event.position())
         elif event.type() == QEvent.Type.Show:
             QTimer.singleShot(0, self._dress)  # (its page was put in it while it's up: Qt made the window again)
         return super().event(event)
+
+    def _point_trail(self, at):
+        self.trail.point(at.x() if self.trail.geometry().contains(at.toPoint()) else None)
 
     def _pointed(self, x):
         self._left.stop()
@@ -405,10 +542,12 @@ class MoonWindow(QFrame):
     def _controls(self, shown):
         self.over = shown
         if shown:
+            self.show_main()
             several = len(self.moons.mates(self.moon)) > 1
             self.hide_btn.setToolTip("Hide This Group (it's on the start page)" if several else
                                      "Hide This Moon (it's on the start page)")
         self.show_through()
+        self._bare()
         motion.fade(self.bar, shown)
         for grip in self.grips:
             grip.update()
@@ -416,6 +555,8 @@ class MoonWindow(QFrame):
             self._stack()
 
     def leaveEvent(self, event):
+        self.trail.point(None)
+        self.kind.calling = False  # (you've seen it)
         self._left.start()  # (not at once: what you resize it by is at its very edge, easily overshot)
         self.moons.alerts.looked(self.moon)
         super().leaveEvent(event)
@@ -431,7 +572,7 @@ class MoonWindow(QFrame):
 
     def show_through(self, now=False):
         """As solid as it should be: a see-through one's faded, unless you're pointing at it or it has news."""
-        faded = self.moon["clear"] and not self.over and self.moon["id"] not in self.moons.alerts.news
+        faded = self.moon["clear"] and not self.over and not self.kind.calling and self.moon["id"] not in self.moons.alerts.news
         motion.animate(self._air, self.windowOpacity(), FADED if faded else 1.0, self.setWindowOpacity,
                        ms=0 if now else motion.NORMAL)
 
@@ -536,6 +677,7 @@ class MoonWindow(QFrame):
         self.show_through(now=True)
         macos.round_window(self, RADIUS, BORDER)
         macos.follow_spaces(self, self.moon["pin"] != "off")
+        macos.keep_out_of_pictures(self, self.moons.window.store.settings.get(UNSHARED_SETTING) is True)
         macos.hide_with_app(self, self.moon["pin"] == "app")  # (Qt says so only as it makes a window)
 
 
@@ -552,6 +694,8 @@ class Moons(QObject):
         self.alerts = Alerts(self)
         self.glances = Glances(self)
         self.looks = Looks()
+        self.numbers = Numbers(self)
+        self.written = Written(self)  # (by scripts)
         self._turns = []     # (ids of the ones whose page is still to be loaded, in turn; and the one whose is now)
         self._turn = None
         self._late = QTimer(self, singleShot=True, interval=TURN_MS, timeout=self._next)
@@ -568,7 +712,9 @@ class Moons(QObject):
         kept, seen = settings.get(SETTING), set()
         self.kept = []
         for moon in map(clean_moon, kept if isinstance(kept, list) else []):
-            if moon is not None and moon["id"] not in seen and not full(self.kept, moon["kind"]):
+            if moon is not None and moon["id"] not in seen:
+                # (more than can be made here: from your other computers, moon_sync.py. Left out, one would look removed)
+                moon["away"] = moon["away"] or full(self.kept, moon["kind"])
                 seen.add(moon["id"])
                 self.kept.append(moon)
         if settings.pop(OLD_HIDDEN, False) is True:
@@ -629,13 +775,26 @@ class Moons(QObject):
 
     def _watch_timers(self):
         now = time.time()
-        going = [{**m["what"], "name": m["name"]} for m in self.away() if m["kind"] == "timer" and m["what"]["until"]]
-        for what in going:
+        timers = [m for m in self.away() if m["kind"] == "timer" and m["what"]["until"]]
+        going = [{**m["what"], "name": m["name"]} for m in timers]
+        for entry, what in zip(timers, going):
             if self._watched < what["until"] <= now:
-                moon_native.ring(self.window, what)
+                moon_native.ring(self.window, what, lambda entry=entry: self._more(entry))
         self._watched = now
         ahead = [what["until"] - now for what in going if what["until"] > now]
         self._alarm.start(round(min(min(ahead), 30) * 1000) + 20) if ahead else self._alarm.stop()
+
+    def _more(self, entry):
+        """Five more minutes for a hidden timer that's up. (Shown since, it does so itself.)"""
+        if (made := self.windows.get(entry["id"])) is not None:
+            made.kind._more()
+        elif entry in self.kept:
+            entry["what"].update(until=time.time() + 300, left=0.0)
+            if (live := self._live.get(entry["id"])) is not None:  # (its card had stopped at "Time's Up")
+                live.start()
+            self.save()
+            self._watched = time.time()
+            self._watch_timers()
 
     def away(self) -> list[dict]:
         """The hidden ones."""
@@ -735,7 +894,7 @@ class Moons(QObject):
 
     def elsewhere(self, moon) -> bool:
         """It's in another Space. (One whose Space is gone is in them all.)"""
-        return not self.belongs(moon, self.window.store.active_space_id)
+        return not self.belongs(moon, self.window.store.outer_space.id)
 
     def belongs(self, moon, space_id) -> bool:
         return moon["space"] in (None, space_id) or self.window.store.space(moon["space"]) is None
@@ -872,6 +1031,15 @@ class Moons(QObject):
             made.show_through()
         self.save()
 
+    def set_unshared(self, on):
+        """Every Moon left out of what's shared or pictured of the screen, or not."""
+        self.window.store.settings[UNSHARED_SETTING] = on
+        self.window.store.schedule_save()
+        for made in self.windows.values():
+            if not made.isHidden():  # (one that's hidden is told as it comes up)
+                macos.keep_out_of_pictures(made, on)
+        self.redraw_cards()  # (they're in Eclipse's own window: they show no picture)
+
     def bring_forward(self):
         for made in self.shown():
             made.raise_()
@@ -899,6 +1067,7 @@ class Moons(QObject):
             seen = True
             if made.geometry().contains(at):
                 made._pointed(at.x() - made.x())
+                made._point_trail(QPointF(at - made.pos()))
             elif made.over and not made._left.isActive():
                 made._left.start()
         if not seen:
@@ -907,9 +1076,10 @@ class Moons(QObject):
     def _new_name(self) -> str:
         return moon_names.next_name(self.window.store.settings, {m["given"] for m in self.kept})
 
-    def add(self, kind, title, what, width=None, near: QPoint | None = None, named=None) -> MoonWindow | None:
-        """`named`: the Moon whose name (and Space, and so on) it takes on."""
-        moon = clean_moon({"kind": kind, "title": title, "what": what, "width": width,
+    def add(self, kind, title, what, width=None, near: QPoint | None = None, named=None,
+            named_for="") -> MoonWindow | None:
+        """`named`: the Moon whose name (and Space, and so on) it takes on. `named_for`: or what to call it."""
+        moon = clean_moon({"kind": kind, "name": named_for, "title": title, "what": what, "width": width,
                            "pin": self.window.store.settings.get(PIN_SETTING),
                            "clear": self.window.store.settings.get(CLEAR_SETTING),
                            **({key: named[key] for key in ("name", "given", "alert", "rule", "pin", "clear", "group", "space")} if named else {})})
@@ -969,6 +1139,14 @@ class Moons(QObject):
                 self.remove(old["id"])
             say("")
         NATIVE[kind].prepare(self.window, what, ready)
+
+    def make_script(self, what) -> str:
+        """One a script writes in. Why it couldn't be, or ""."""
+        if full(self.kept, "script"):
+            return f"There are {MOST_NATIVE} of these Moons already: remove one first."
+        self.add("script", what["name"], what, named_for=what["name"])
+        self.tell_start_page()
+        return ""
 
     def _show(self, moon, gently=False) -> MoonWindow:
         """`gently`: its page in its turn."""
@@ -1032,7 +1210,7 @@ class Moons(QObject):
         ids = self._watched_away()
         for moon in self.kept:
             if moon["id"] in ids:
-                self.live_one(moon)
+                self.live_one(moon).tell(True)  # (one made for its card, before you asked to be told)
         self.start_live(ids)
 
     def redraw_cards(self):
@@ -1042,6 +1220,13 @@ class Moons(QObject):
     # --- Hidden, and back ---------------------------------------------------------------------------------------
 
     def _hide(self, moons, hidden):
+        if not hidden:  # (there can be more in all, from your other computers: only so many pages at once)
+            room = MOST - sum(1 for m in self.kept if not m["away"] and KINDS[m["kind"]].PAGE)
+            pages = [m for m in moons if KINDS[m["kind"]].PAGE]
+            if len(pages) > max(room, 0):
+                left = pages[max(room, 0):]
+                moons = [m for m in moons if not any(m is one for one in left)]
+                self.window.toast(f"{MOST} Moons of pages can be out at once: hide one first")
         for moon in moons:
             moon["away"] = hidden
             if not hidden and moon is self.glances.moon:  # (its page let go before it's loaded again)
@@ -1081,10 +1266,10 @@ class Moons(QObject):
         going = self.mates(moon)
         self._hide(going, True)
         window, it = self.window, "they" if len(going) > 1 else "it"
-        space = window.store.active_space if not self.elsewhere(moon) else window.store.space(moon["space"])
+        space = window.store.outer_space if not self.elsewhere(moon) else window.store.space(moon["space"])
         there = shown_in(space) and PART not in hidden_parts(window.store)
         quiet = any(map(self._goes_quiet, going))
-        whose = "your" if space is window.store.active_space else f"{space.name}’s"
+        whose = "your" if space is window.store.outer_space else f"{space.name}’s"
         are = "'re" if it == "they" else "'s"
         where = f"{it}{are} on {whose} start page" if there else f"Show Moons in ⌘T has {'them' if it == 'they' else 'it'} back"
         window.toast(f"{self.all_called(moon)} hidden{f', and won’t tell you of changes till {it}’{are[1:]} out' if quiet else ''}"
@@ -1110,7 +1295,7 @@ class Moons(QObject):
             return None
         if moon["id"] not in self._live:
             kind = self._live[moon["id"]] = KINDS[moon["kind"]](self.window, moon["what"], self)
-            kind.going = False
+            kind.going, kind.on_card = False, True
             kind.set_name(moon["name"])
             kind.kept.connect(self.save)
             self.alerts.connect(moon, kind)
@@ -1169,6 +1354,17 @@ class Moons(QObject):
             return best if abs(best - at) <= SNAP else at
         return QPoint(nearest(rect.left(), across), nearest(rect.top(), down))
 
+    def move_to(self, moon, what):
+        """You picked its piece again."""
+        self.alerts.moved(moon)
+        made = self.windows.get(moon["id"])
+        if made is not None:
+            made.kind.move_to(what)
+        else:  # (put away meanwhile)
+            moon["what"].update({key: what[key] for key in WHERE}, moves=False)
+            self.looks.forget(moon["id"])
+        self.save()
+
     # --- Its name ------------------------------------------------------------------------------------------------
 
     def rename(self, moon, over=None):
@@ -1178,17 +1374,20 @@ class Moons(QObject):
             if moon not in self.kept:
                 return
             moon["name"] = name  # (none: it goes by what it's of again)
-            made = self.windows.get(moon["id"])
-            if made is not None:
-                made.setWindowTitle(called(moon))
-                made.kind.set_name(name)
-                made.fit()
+            self.named(moon)
             if (live := self._live.get(moon["id"])) is not None:
                 live.set_name(name)
             self.save()
             self.tell_start_page()
         prompts.ask_text(over or self.window, "Rename Moon", f"What to call it (nothing, for {moon['given']}):", named,
                          text=moon["name"], placeholder=moon["given"], action="Rename")
+
+    def named(self, moon):
+        made = self.windows.get(moon["id"])
+        if made is not None:
+            made.setWindowTitle(called(moon))
+            made.kind.set_name(moon["name"])
+            made.fit()
 
     def _let_go(self, made, now=False):
         if made.moon["id"] == self._turn:
@@ -1211,6 +1410,7 @@ class Moons(QObject):
         self.alerts.forget(moon_id)
         self.glances.follow()
         self.looks.forget(moon_id)
+        self.numbers.forget(moon_id)
         self._left.pop(moon_id, None)
         self._watch_timers()
         self.save()
@@ -1222,7 +1422,10 @@ class Moons(QObject):
         if at is None:
             return
         entry = (at, self.kept[at])
+        if entry[1]["track"]:
+            self.numbers.of(entry[1])  # (read from its file, which goes, should it be undone)
         self.remove(moon_id)
+        self.written.taken_away(entry[1])
         self.removed = [*self.removed[-9:], entry]
         self.changed.emit()
         self.window.toast(f"{called(entry[1])} is removed", lambda: self.bring_back(entry))
@@ -1238,6 +1441,9 @@ class Moons(QObject):
             return
         self.removed.remove(entry)
         self.kept.insert(min(at, len(self.kept)), moon)
+        self.numbers.back(moon)
+        if (syncing := self.window.feature("sync")) is not None:
+            syncing.sync.claim(f"moon:{moon['id']}")
         if len(mates := self.mates(moon)) > 1:  # (where its group is by now)
             first = next(m for m in mates if m is not moon)
             moon["space"], moon["away"] = first["space"], first["away"]
@@ -1267,6 +1473,8 @@ class MoonsFeature(Feature):
         self.moons = Moons(window)
         self.net = None  # (what the native ones ask with: moon_native.ask_json)
         self._back_yet = False  # (they're out: till then, being in a Space brings none)
+        self._again = None    # (the id of the Moon a piece is being picked for again)
+        self._looking = None  # (…and till its page has loaded: what's waited for)
         self._picking = None  # (the tab a piece is being picked on, and the word its script answers with)
         self._panel = None    # (New Moon…: moon_panel.py)
         self.card = None      # (beside the piece that's held: moon_pick.PickCard)
@@ -1278,11 +1486,13 @@ class MoonsFeature(Feature):
     def _back(self):
         if not sip.isdeleted(self.window):
             self.moons.looks.tidy({moon["id"] for moon in self.moons.kept})
+            self.moons.numbers.tidy(self.moons.kept)
             self.moons.show_all(gently=True)
             self._back_yet = True
 
     def history_cleared(self):
         self.moons.looks.tidy()
+        self.moons.numbers.clear()
         self.moons._left = {key: (at, None) for key, (at, _picture) in self.moons._left.items()}
         self.moons.redraw_cards()
 
@@ -1356,11 +1566,44 @@ class MoonsFeature(Feature):
         if full(self.moons.kept, "page"):
             window.toast(f"{MOST} Moons at most: remove one first")
             return
+        self._start_picking(tab)
+
+    def _start_picking(self, tab, again=None):
         token = secrets.token_hex(8)  # (the script's in a world of its own: the page can't know this, or answer for it)
         self._stop_picking()
-        self._picking = (tab, token)
+        self._picking, self._again = (tab, token), again and again["id"]
         tab.view.setFocus()
-        tab.view.page().runJavaScript(pick_script(token), PagePiece.WORLD)
+        tab.view.page().runJavaScript(pick_script(token, called(again) if again else ""), PagePiece.WORLD)
+
+    def pick_again(self, what):
+        """The page of the Moon that has `what` in it, to click where its piece is now. (A site's made over, say, and
+        it can't be found.) It's the same Moon after, but for that."""
+        window, moon = self.window, self._moon_of(what)
+        if moon is None:
+            return
+        PagePiece.open_page(window, what)
+        tab, until = window.current_tab, time.monotonic() + PICK_WAIT_S
+        if self._looking is not None:
+            self._looking.stop()
+        look = self._looking = QTimer(self.moons, interval=200)
+
+        def ready():
+            if self._looking is not look or tab is not window.current_tab or moon not in self.moons.kept or \
+                    time.monotonic() > until:
+                look.stop()  # (you've gone somewhere else)
+                look.deleteLater()
+                if self._looking is look:
+                    self._looking = None
+            elif self._can_pick(tab) and tab.view.url().host() and not tab.view.page().isLoading():
+                look.stop()
+                look.deleteLater()
+                self._looking = None
+                self._start_picking(tab, moon)
+        look.timeout.connect(ready)
+        look.start()
+
+    def _moon_of(self, what):
+        return next((m for m in self.moons.kept if m["what"] is what), None)
 
     def console_message(self, tab, message):
         if self._picking is None or tab is not self._picking[0]:
@@ -1374,11 +1617,16 @@ class MoonsFeature(Feature):
             return True
         if not message.startswith(PICKED + token):
             return False
+        again = next((m for m in self.moons.kept if m["id"] == self._again), None) if self._again else None
         self._stop_picking()
         view = tab.view
         what, rect = picked_piece(message[len(PICKED + token):], tab.url, self._profile_of(tab), view.zoomFactor())
         if what is None:
             self.window.toast("That piece can't be a Moon")
+            return True
+        if again is not None:
+            self.moons.move_to(again, what)
+            self.window.toast(f"{called(again)} shows this piece now")
             return True
         width = self._first_size(view, rect.size()).width()
         made = self.moons.add("page", tab.label, what, width, view.mapToGlobal(rect.topLeft() + QPoint(24, 24)))
@@ -1402,11 +1650,11 @@ class MoonsFeature(Feature):
             return
         if self.card is None or sip.isdeleted(self.card) or self.card.view is not view:
             self.card = PickCard(view, lambda piece: self._first_size(view, piece), lambda what: view.page().runJavaScript(
-                f"window.__eclipseMoon?.{what}()", PagePiece.WORLD))
+                f"window.__eclipseMoon?.{what}()", PagePiece.WORLD), again=self._again is not None)
         self.card.hold(*held)
 
     def _stop_picking(self):
-        tab, self._picking = self._picking[0] if self._picking else None, None
+        tab, self._picking, self._again = self._picking[0] if self._picking else None, None, None
         view = getattr(tab, "view", None)
         if view is not None and not sip.isdeleted(view):  # (still up there, if you've gone to pick on another tab)
             view.page().runJavaScript("window.__eclipseMoon?.()", PagePiece.WORLD)

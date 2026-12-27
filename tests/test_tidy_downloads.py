@@ -95,3 +95,23 @@ def test_a_new_name_differing_only_in_capitals_isnt_a_clash(tmp_path):
     path.write_bytes(b"%PDF")
     target = new_path(path, "Python Packaging Guide")
     assert target is not None and target.name == "Python Packaging Guide.pdf"
+
+
+def test_a_version_in_a_name_stays_and_a_new_name_can_be_undone(tmp_path):
+    from types import SimpleNamespace
+    from unittest import mock
+    from PyQt6.QtCore import QUrl
+    from browser import tidy_downloads
+    assert clean_name("Report v1.25") == "Report v1.25" and clean_name("Report v1.25.pdf") == "Report v1.25"
+    path = tmp_path / "IMG_1.pdf"
+    path.write_bytes(b"x")
+    said, answers, undo = [], [], []
+    claude = SimpleNamespace(available=True, ask=lambda _p: SimpleNamespace(finished=SimpleNamespace(connect=answers.append)))
+    browser = SimpleNamespace(feature=lambda _n: SimpleNamespace(claude=claude),
+                              toast=lambda text, action=None: (said.append(text), undo.append(action)))
+    item = SimpleNamespace(path=str(path), title=path.name, changed=mock.Mock())
+    tidy_downloads.tidy(browser, item, SimpleNamespace(url=lambda: QUrl("https://a.example/IMG_1.pdf")))
+    answers[0]("Acme Invoice")
+    assert (tmp_path / "Acme Invoice.pdf").exists() and item.title == "Acme Invoice.pdf"
+    undo[0]()
+    assert path.exists() and item.path == str(path) and item.title == "IMG_1.pdf"

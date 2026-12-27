@@ -86,7 +86,7 @@ def when_text(event: dict, now: datetime.datetime) -> str:
 
 def read_feed(path=FEED) -> dict | None:
     try:
-        return json.loads(Path(path).read_text())
+        return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
@@ -253,6 +253,10 @@ class UpNextFeature(Feature):
     def sidebar_cards(self):
         self.up_next.card = UpNextCard(self.up_next)
         return [self.up_next.card]
+
+    def theme_changed(self):
+        if self.up_next.event is not None:
+            self.up_next.refresh()  # (its icon's in the theme's color)
 
 
 FEATURE = UpNextFeature

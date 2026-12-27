@@ -9,7 +9,8 @@ from browser.tab_export import bookmarks_html
 def test_the_file_reads_back_with_its_folders():
     work = SimpleNamespace(name="Work & <Play>", pinned=[Folder("Docs", [Tab("https://a.example/?x=1&y=2", 'A "quoted"')])],
                            today=[Tab("https://b.example/", "B"), Tab("eclipse://note/1", "A note")])
-    store = SimpleNamespace(favorites=[Tab("https://moved.example/", "F", home_url="https://f.example/")], spaces=[work])
+    store = SimpleNamespace(favorites=[Tab("https://moved.example/", "F", home_url="https://f.example/")], spaces=[work],
+                            everywhere=[work])
     text, count = bookmarks_html(store)
     assert count == 3 and "eclipse://" not in text
     nodes = parse_bookmarks_html(text)

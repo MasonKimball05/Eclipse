@@ -362,7 +362,7 @@ struct FieldView: View {
                 HStack(spacing: 8) {
                     let colors = values.list[id] ?? []
                     ForEach(Array(colors.enumerated()), id: \.offset) { index, hex in
-                        ColorPicker("", selection: Binding(
+                        ColorPicker("Color \(index + 1)", selection: Binding(
                             get: { Color(hex: hex) ?? .gray },
                             set: { new in
                                 var now = values.list[id] ?? []
@@ -382,7 +382,7 @@ struct FieldView: View {
                         Button { values.list[id] = colors + [Self.nextColor(colors.last ?? "#8b7cf6")] } label: {
                             Image(systemName: "plus")
                         }
-                        .help("Add a color")
+                        .tipped("Add a color")
                     }
                 }
             }

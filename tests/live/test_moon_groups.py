@@ -1,6 +1,8 @@
 """See-through Moons, groups of them, and their page in Settings."""
 import os
 
+import sys
+
 import pytest
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtTest import QTest
@@ -276,7 +278,8 @@ def test_the_page_is_drawn_natively(window, moons, three):
     try:
         page = next(p for p in settings.describe() if p["key"] == "moons")
         assert page["symbol"] == "moon.stars"
-        assert [i["text"] for i in page["items"] if i["kind"] == "heading"] == ["New Moons", "Memory", "Your Moons"]
+        assert [i["text"] for i in page["items"] if i["kind"] == "heading"] == [
+            "New Moons", "Memory", *(["Sharing Your Screen"] if sys.platform == "darwin" else []), "Your Moons"]
         drawn = {r["title"]: r["control"] for c in page["items"] if c["kind"] == "card" for r in c["items"]}
         assert drawn["Keep on top"]["type"] == "menu" and drawn["Let Moons rest"]["checked"]
         name = module.called(three[0].moon)
@@ -287,3 +290,23 @@ def test_the_page_is_drawn_natively(window, moons, three):
     finally:
         settings.qt.deleteLater()
         settings.deleteLater()
+
+
+def test_a_group_keeps_its_shape_through_a_long_drag(window, three):
+    """At the pace of a real one. (Linux tells a window where it is a moment late, and the group went by that.)"""
+    first, second, _ = three
+    first.moons.put_together(first.moon, second.moon)
+    pause(0.3)
+    apart, began = second.pos() - first.pos(), first.pos()
+    from_ = first.glass.rect().center()
+    handle = first.glass.mapToGlobal(from_)
+    QTest.mousePress(first.glass, Qt.MouseButton.LeftButton, pos=from_)
+    for step in range(1, 61):
+        first.glass.mouseMoveEvent(moved(first.glass, handle + QPoint(step * 7, step * 3)))
+        pause(0.008)
+    pause(0.2)
+    assert second.pos() - first.pos() == apart
+    assert (first.pos() - began - QPoint(420, 180)).manhattanLength() <= 2 * module.SNAP  # (or lined up with an edge)
+    QTest.mouseRelease(first.glass, Qt.MouseButton.LeftButton, pos=from_)
+    pause(0.4)
+    assert second.pos() - first.pos() == apart

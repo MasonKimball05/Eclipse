@@ -9,9 +9,10 @@
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, QPointF, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage, QPainter
-from PyQt6.QtWebEngineCore import QWebEngineScript
 
-WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+from . import webengine
+
+WORLD = webengine.OURS
 MAX_PIXELS = 50_000_000  # about 200 MB of picture: a very long page is cut off there
 SETTLE_MS = 60           # after the page says it scrolled, for the new part to be painted
 RECHECK_MS = 50          # then pictures this far apart until two agree: a busy Mac paints late

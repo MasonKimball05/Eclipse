@@ -4,7 +4,7 @@
 import json
 
 from browser import sync
-from browser.models import FAVORITES
+from browser.models import FAVORITES, Tab
 
 
 class Mac:
@@ -17,6 +17,7 @@ class Mac:
         """What run() does, minus the window: note changes here, write them, take the others'."""
         remotes = sync.read_remotes(self.folder, self.state["device"])
         elsewhere = {k for r in remotes for k in [*(r.get("items") or {}), *(r.get("deleted") or {})]}
+        elsewhere -= set(self.state.pop("claim", []))
         sync.note_local(self.state, self.items, now, elsewhere)
         (self.folder / f"{self.state['device']}.json").write_text(
             json.dumps(sync.device_file(self.state, self.items, now)))
@@ -231,7 +232,7 @@ def _apply_window(qapp, spaces):
     from PyQt6.QtCore import QObject
     from browser.models import Space
     closed = []
-    store = SimpleNamespace(spaces=spaces, favorites=[], active_space_id=spaces[0].id, _changed=lambda: None,
+    store = SimpleNamespace(settings={}, spaces=spaces, rooms=[], favorites=[], active_space_id=spaces[0].id, _changed=lambda: None,
                             remove_from_split=lambda tab: None)
     store.space = lambda sid: next((s for s in store.spaces if s.id == sid), None)
     store.active_space = spaces[0]
@@ -297,7 +298,8 @@ def test_a_failed_backup_before_syncing_leaves_it_to_try_again(tmp_path, monkeyp
     monkeypatch.setattr(syncer, "_write", lambda *_: None, raising=False)
     monkeypatch.setattr(syncer, "_state_path", lambda: tmp_path / "state.json", raising=False)
     monkeypatch.setattr(sync, "snapshot", lambda store: {"space:w": _space("Work (old)", "old.example")})
-    syncer.store, syncer.window = None, None
+    from types import SimpleNamespace
+    syncer.store, syncer.window = SimpleNamespace(settings={}), None
 
     def fails():
         raise OSError("disk full")
@@ -327,3 +329,13 @@ def test_a_restored_backup_wins_over_the_other_macs_copies(tmp_path, monkeypatch
     elsewhere = {k for r in remotes for k in r.get("items") or {}} - set(state["claim"])
     sync.note_local(restored.state, restored.items, 900, elsewhere)
     assert not sync.merge(restored.state, remotes, set(restored.items))["apply"]
+
+
+def test_a_name_you_typed_is_known_as_one_elsewhere():
+    """Unpinned on the other Mac, its name went back to the page's title."""
+    mine = Tab("https://x.example/", "X", home_url="https://x.example/", custom_title="My name")
+    mine.named = True
+    node = sync._node(mine)
+    assert sync._clean_node(node)["named"] is True and sync.build_nodes([sync._clean_node(node)], {}, {})[0].named
+    mine.named = False
+    assert "named" not in sync._node(mine)  # (what's synced already isn't changed by this)

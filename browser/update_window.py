@@ -79,6 +79,8 @@ def you_have(current: str) -> str:
 
 
 class UpdateWindow(FadesIn, QWidget):
+    esc_closes = False  # (an update may be on its way in)
+
     def __init__(self, updater, found, current):
         super().__init__(None, Qt.WindowType.Window)
         self.updater, self.found = updater, found

@@ -25,6 +25,7 @@ DYNAMIC = "eclipse_menu_list"  # (an item of a list a menu fills itself, like th
 # and taking the rest would surprise you. ("Ctrl" is ⌘ on a Mac.)
 RESERVED = {"Ctrl+Q", "Ctrl+H", "Ctrl+Alt+H", "Ctrl+M", "Ctrl+Tab", "Ctrl+Shift+Tab", "Ctrl+Space", "Ctrl+`",
             "Ctrl+Shift+3", "Ctrl+Shift+4", "Ctrl+Shift+5"} if sys.platform == "darwin" else {"Alt+F4", "Alt+Tab"}
+SYSTEM = {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "your system")
 MODIFIER_KEYS = {Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_Meta, Qt.Key.Key_AltGr,
                  Qt.Key.Key_CapsLock}
 ANY_MODIFIER = (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier |
@@ -53,9 +54,12 @@ _MODIFIERS = {"⌃": "Meta", "⌥": "Alt", "⇧": "Shift", "⌘": "Ctrl"}
 _KEY_NAMES = {"↩": "Enter", "⌫": "Backspace", "⌦": "Delete", "⎋": "Esc", "⇥": "Tab"}
 _RUN = re.compile(r"([⌃⌥⇧⌘]+)(-(?:click|drag|scroll)|Tab|Space|Return|Enter|Esc|F\d{1,2}|[A-Za-z0-9]\b|"
                   r"[\[\]=\-/`'\\.]|,(?!\s)|[↩⌫⌦⎋⇥←→↑↓])?")
-_WORDS = [(re.compile(r"\bthe Keychain\b"), "Credential Manager"), (re.compile(r"\bKeychain\b"), "Credential Manager"),
-          (re.compile(r"\bFinder\b"), "File Explorer"), (re.compile(r"\bthis Mac\b"), "this PC"),
-          (re.compile(r"\byour Mac\b"), "your PC")]
+_WORDS = {system: [(re.compile(rf"\b{mac}\b"), theirs) for mac, theirs in said.items()] for system, said in {
+    "linux": {"the Keychain": "the keyring", "Keychain": "keyring", "Finder": "Files", "this Mac": "this computer",
+              "your Mac": "your computer", "another Mac": "another computer", "your other Macs": "your other computers",
+              "your other Mac": "your other computer"},
+    "win32": {"the Keychain": "Credential Manager", "Keychain": "Credential Manager", "Finder": "File Explorer",
+              "this Mac": "this PC", "your Mac": "your PC"}}.items()}
 _ORDER = ["Ctrl", "Alt", "Shift"]
 
 
@@ -77,22 +81,53 @@ def for_here(text: str) -> str:
         return text
     text = _RUN.sub(_said, text)
     text = re.sub(r"↩", "Enter", text)
-    for pattern, words in _WORDS:
+    for pattern, words in _WORDS["linux" if sys.platform == "linux" else "win32"]:
         text = pattern.sub(words, text)
     return text
 
 
+_yours: dict[str, str] = {}  # (a menu item's own shortcut: the one it has now, "" for none, where you changed it)
+_KEYS = re.compile(r"\s*\(([^()\s]+)\)")
+
+
+def with_yours(text: str) -> str:
+    """A tooltip's "(⌘R)" as the shortcut is now: another you gave it in Settings, or left out if you took it away."""
+    if not _yours or not text:
+        return text
+
+    def said(match):
+        keys = _yours.get(match.group(1))
+        return match.group(0) if keys is None else match.group(0).replace(match.group(1), keys) if keys else ""
+    return _KEYS.sub(said, text)
+
+
+def tip_of(widget) -> str:
+    """Its tooltip as it's to be shown now. `tip_now`: a tooltip worked out as it's asked for (the page Back goes to).
+    `own_keys` (on it or its window): keys of its own, which Settings doesn't change."""
+    now = getattr(widget, "tip_now", None)
+    tip = (now() if now is not None else "") or for_here(widget.toolTip())
+    if not _yours or getattr(widget, "own_keys", False) or getattr(widget.window(), "own_keys", False):
+        return tip
+    return with_yours(tip)
+
+
+def show_tip(widget, event) -> bool:
+    """Shows tip_of() if it isn't the tooltip Qt would show by itself. Whether it did."""
+    said = tip_of(widget)
+    if said == widget.toolTip():
+        return False
+    QToolTip.showText(event.globalPos(), said, widget)
+    return True
+
+
 class NativeTooltips(QObject):
     """Every tooltip as for_here() says it, off a Mac (installed on the app: app.py), so a button's "Reload (⌘R)"
-    reads "Reload (Ctrl+R)" on Windows without each one being written twice."""
+    reads "Reload (Ctrl+R)" on Windows without each one being written twice. (On a Mac, buttons see to their own:
+    sidebar_common.Tipped. Every event of every widget going through here would cost more than it's worth.)"""
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.ToolTip and isinstance(obj, QWidget):
-            tip = obj.toolTip()
-            said = for_here(tip)
-            if said != tip:
-                QToolTip.showText(event.globalPos(), said, obj)
-                return True
+            return show_tip(obj, event)
         return False
 
 
@@ -103,6 +138,11 @@ def portable(sequence: QKeySequence) -> str:
 def native(keys: str) -> str:
     """How a shortcut reads on this system: "⇧⌘N" for "Ctrl+Shift+N" on a Mac."""
     return QKeySequence(keys).toString(QKeySequence.SequenceFormat.NativeText)
+
+
+def plain(text) -> str:
+    """A menu item's name as it reads: "&&" is an "&", and one alone only marks a letter."""
+    return text.replace("&&", "\0").replace("&", "").replace("\0", "&")
 
 
 def menu_items(bar) -> list[tuple[str, str, str, object]]:
@@ -121,8 +161,8 @@ def menu_items(bar) -> list[tuple[str, str, str, object]]:
                 continue
             if depth > 1 and action.property(DEFAULT) is None and action.shortcut().isEmpty():
                 continue  # (a sub-menu's items come and go: Recently Closed, Open Links In)
-            name = action.text().replace("&", "")
-            base = f"{group} › {name}"
+            name = plain(action.text())
+            base = f"{group} › {name.replace('&', '')}"  # (as it's saved)
             seen[base] = seen.get(base, 0) + 1
             found.append((base if seen[base] == 1 else f"{base} {seen[base]}", group, name, action))
     for top in bar.actions():
@@ -140,7 +180,7 @@ def apply(bar, overrides: dict) -> int:
     """Give every menu item its shortcut: yours if you changed it, else the one it was built with. How many
     are yours. One you gave an item stays with it alone: a new version's item built with the same one goes
     without (both having it, the keys would do nothing)."""
-    changed = 0
+    changed, now = 0, {}
     items = menu_items(bar)
     yours = {overrides[key] for key, *_ in items if overrides.get(key)}
     for key, _group, _name, action in items:
@@ -153,6 +193,10 @@ def apply(bar, overrides: dict) -> int:
             keys = ""
         if portable(action.shortcut()) != keys:
             action.setShortcut(QKeySequence(keys))
+        if own := action.property(DEFAULT):
+            now[native(own)] = native(keys) if keys else ""
+    _yours.clear()
+    _yours.update({own: keys for own, keys in now.items() if own != keys})
     return changed
 
 
@@ -169,7 +213,7 @@ def user_of(bar, keys: str, skip: str = "") -> tuple[str, str] | None:
 def problem(keys: str) -> str:
     """Why this can't be a shortcut ("" if it can)."""
     if keys in RESERVED:
-        return f"{native(keys)} belongs to {'macOS' if sys.platform == 'darwin' else 'Windows'}."
+        return f"{native(keys)} belongs to {SYSTEM}."
     return ""
 
 

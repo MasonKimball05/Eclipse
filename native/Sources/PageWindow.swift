@@ -33,6 +33,7 @@ final class PageModel: ObservableObject {
                 if let data = Data(base64Encoded: text), let image = NSImage(data: data) { images[key] = image }
             }
         }
+        for key in more.removeValue(forKey: "icons_forget") as? [String] ?? [] { images[key] = nil }
         if let command = more.removeValue(forKey: "command") as? JSON { onCommand?(command) }
         if !more.isEmpty { state.merge(more) { _, new in new } }
     }
@@ -50,6 +51,7 @@ final class PageModel: ObservableObject {
     }
 
     var accent: Color { Color(hex: string("accent")) ?? .accentColor }
+    var mark: Color { Color(hex: string("mark")) ?? accent }  // (the accent, readable on the page: a symbol, a dot)
 }
 
 /// A heading and its lines, as Python's notes() splits a Markdown page: each line is inline Markdown.
@@ -135,6 +137,10 @@ final class PageWindow: NSObject, NSWindowDelegate {
         case "library": body = AnyView(LibraryView(model: model))
         case "downloads": body = AnyView(DownloadsView(model: model))
         case "form": body = AnyView(FormView(model: model))
+        case "add_extension": body = AnyView(AddExtensionView(model: model))
+        case "privacy_report": body = AnyView(PrivacyReportView(model: model))
+        case "welcome": body = AnyView(WelcomeView(model: model))
+        case "feedback": body = AnyView(FeedbackView(model: model))
         case "pdf":  // (none if it can't be read: Python says so)
             guard let markup = PdfMarkup(path: model.string("path"), model: model) else { return nil }
             model.onCommand = { markup.command($0) }
@@ -237,6 +243,18 @@ final class PageWindow: NSObject, NSWindowDelegate {
 struct BarBacking: View {
     let line: Alignment
     var body: some View { Color(nsColor: .windowBackgroundColor).overlay(alignment: line) { Divider() } }
+}
+
+/// The sidebar's own look, for a bar at its foot: the window's background showed as a white strip under it.
+struct SidebarBacking: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow  // (what's behind the window, so the rows passing under it don't show)
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 /// The title bar's own background, over what scrolls under it: the windows' title bars are clear, so a page's title

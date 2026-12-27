@@ -27,6 +27,7 @@ import hmac
 import json
 import secrets
 import sys
+import weakref
 from typing import NamedTuple
 
 from PyQt6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, QUrl, pyqtSignal
@@ -37,22 +38,28 @@ from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdi
 
 import qtawesome as qta
 
-from . import brand, macos, motion, passkey_store, prompt_keys, recovery, windows_hello
+from . import brand, motion, owner, passkey_store, prompt_fit, prompt_keys, recovery, webengine, windows_hello
 from .permissions import ARM_MS
 
 WINDOWS = sys.platform == "win32"
-HERE = "this PC" if WINDOWS else "this Mac"
-CHECK = "Windows Hello" if WINDOWS else "Touch ID or your Mac's password"  # (how it's checked that it's you)
+LINUX = sys.platform == "linux"
+HERE = "this PC" if WINDOWS else "this computer" if LINUX else "this Mac"
+
+
+def check_name() -> str:
+    """How it's checked that it's you ("": it isn't, on Linux with no recovery PIN)."""
+    return ("Windows Hello" if WINDOWS else "Touch ID or your Mac's password" if not LINUX else
+            "your recovery PIN" if owner.can() else "")
 
 
 def can_check_owner() -> bool:
-    return macos.can_verify_owner() or windows_hello.available()
+    return owner.can() or windows_hello.available()
 
 
 def check_owner(view, reason: str, done) -> bool:
-    """Touch ID or the Mac's password, or Windows Hello: done(bool), later. False if it couldn't be asked."""
-    if macos.can_verify_owner():
-        return macos.verify_owner(reason, done)
+    """Touch ID or the Mac's password, the recovery PIN (owner.py), or Windows Hello: done(bool), later. False if it couldn't be asked."""
+    if owner.can():
+        return owner.ask(view, reason, done)
     return windows_hello.verify(int(view.window().winId()), f"Eclipse wants to {reason}", done)
 
 
@@ -75,7 +82,7 @@ FAILURES = {
     Failure.NoCommonAlgorithms: "This security key doesn't support what this site asks for.",
     Failure.StorageFull: "This security key is full. Remove a passkey from it to make room.",
     Failure.UserConsentDenied: "The security key said no.",
-    Failure.WinUserCancelled: "Cancelled.",
+    Failure.WinUserCancelled: "Canceled.",
 }
 PIN_ERRORS = {
     PinError.WrongPin: "That PIN isn't right.",
@@ -89,7 +96,7 @@ PIN_ERRORS = {
 MARK = "__eclipse_passkey__:"  # (how the page script's messages start)
 SCRIPT_NAME = "eclipse-passkeys"
 TOKEN = secrets.token_hex(16)  # (this launch's: see GUARD)
-WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+WORLD = webengine.OURS
 # The browser's own half, in a world of its own: the page shares its document but none of its objects or functions, so
 # nothing a site does to its own (it can get at a frame's before any script in it runs) reaches the token here, or
 # changes what's said about who's asking. It takes the wrapper's requests (SOURCE), which are only what the site could
@@ -298,11 +305,11 @@ SOURCE = r"""
     pending.delete(id);
     request.reject(error);
   });
-  const yes = () => Promise.resolve(true);
-  Object.defineProperty(PKC, 'isUserVerifyingPlatformAuthenticatorAvailable', {value: yes});
+  const yes = () => Promise.resolve(true), checks = __CHECKS__;
+  Object.defineProperty(PKC, 'isUserVerifyingPlatformAuthenticatorAvailable', {value: () => Promise.resolve(checks)});
   Object.defineProperty(PKC, 'isConditionalMediationAvailable', {value: yes});
   Object.defineProperty(PKC, 'getClientCapabilities', {value: () => Promise.resolve({
-    passkeyPlatformAuthenticator: true, userVerifyingPlatformAuthenticator: true, conditionalCreate: false,
+    passkeyPlatformAuthenticator: true, userVerifyingPlatformAuthenticator: checks, conditionalCreate: false,
     conditionalGet: true, hybridTransport: false, relatedOrigins: true, 'extension:credProps': true,
     'extension:prf': true})});
 })();
@@ -311,13 +318,12 @@ SOURCE = r"""
 
 def scripts() -> list[QWebEngineScript]:
     made = []
-    for source, world in ((GUARD, WORLD), (SOURCE, QWebEngineScript.ScriptWorldId.MainWorld)):
-        s = QWebEngineScript()
-        s.setName(SCRIPT_NAME)
-        s.setSourceCode(source)
-        s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)  # (before the site's own scripts)
-        s.setWorldId(world)
-        s.setRunsOnSubFrames(True)  # (a sign-in form in a frame: only where the page around it lets it ask)
+    for source, world in ((GUARD, WORLD), (SOURCE, webengine.THEIRS)):
+        # (before the site's own scripts)
+        # (a sign-in form in a frame: only where the page around it lets it ask)
+        # (a site's told whether Eclipse can check it's you: said yes where it can't, it asked for a check, and got stuck)
+        source = source.replace("__CHECKS__", "false" if LINUX and not owner.can() else "true")
+        s = webengine.script(SCRIPT_NAME, source, world=world, frames=True)
         made.append(s)
     return made
 
@@ -352,6 +358,7 @@ class PageCard(QFrame):
         self.body.setSpacing(8)
         outer.addLayout(self.body, 1)
         host.installEventFilter(self)
+        prompt_fit.make_way(self, host)
 
     def _clear(self):
         while self.body.count():
@@ -389,24 +396,25 @@ class PageCard(QFrame):
         self.icon.setPixmap(qta.icon(name, color=self.manager.browser.theme.accent_text).pixmap(20, 20))
 
     def place(self):
-        width = min(self.WIDTH, self.host_widget.width() - 40)
+        width = min(self.WIDTH, prompt_fit.clear(self.host_widget)[1] - 40)
         self.setFixedWidth(max(width, min(self.WIDTH, 280)))
         height = self.layout().heightForWidth(self.width())
         if height > 0:
             self.setFixedHeight(height)
         else:
             self.adjustSize()
-        self.move(self._spot())
-        if self.view.isVisible() and not self.isVisible() and not getattr(self, "_shown_once", False):
+        prompt_fit.put(self, self._spot(), self.moved_to is None)
+        if webengine.in_sight(self.view) and not self.isVisible() and not getattr(self, "_shown_once", False):
             self._shown_once = True
             motion.fade(self, True, motion.NORMAL)
             prompt_keys.shown(self)  # (VoiceOver says it; ⌥⇧⌘A reaches it)
         else:
-            self.setVisible(self.view.isVisible())
+            self.setVisible(webengine.in_sight(self.view))
         self.raise_()
 
     def _left(self) -> int:
-        return (self.host_widget.width() - self.width()) // 2
+        start, room = prompt_fit.clear(self.host_widget)
+        return start + (room - self.width()) // 2
 
     # Dragged by anything on it that isn't a button; a double-click puts it back. Where it's dragged to is kept as how
     # far across and down the room it has, so it's still in the page when the window's another size
@@ -419,7 +427,7 @@ class PageCard(QFrame):
     def _spot(self) -> QPoint:
         across, down = self._room()
         if self.moved_to is None:
-            return QPoint(self._left(), 12)
+            return QPoint(self._left(), prompt_fit.below_find(self.host_widget, self._left(), self.width()))
         return QPoint(round(across * self.moved_to[0]), round(down * self.moved_to[1]))
 
     def _moved(self, to):
@@ -572,7 +580,8 @@ class PickCard(PageCard):
         store.schedule_save()
 
     def _left(self) -> int:
-        return max(self.host_widget.width() - self.width() - 12, 0)
+        start, room = prompt_fit.clear(self.host_widget)
+        return max(start + room - self.width() - 12, 0)
 
 
 class PasskeyCard(PageCard):
@@ -603,7 +612,7 @@ class PasskeyCard(PageCard):
         if checking:
             self._set_icon("ph.fingerprint")
             self._text(f"<b>{site}</b>")
-            self._text(f"Checking it's you: use {CHECK}.", detail=True)
+            self._text(f"Checking it's you: use {check_name()}.", detail=True)
         elif offer.get("already"):
             self._set_icon("ph.key")
             self._text(f"You already have a passkey for <b>{site}</b> in Eclipse")
@@ -615,7 +624,7 @@ class PasskeyCard(PageCard):
             self._text(f"Save a passkey for <b>{site}</b>?")
             where = f"on {HERE}, with your recovery PIN" if recovery.is_set() else f"on {HERE}"
             self._text(f"For {_escape(user.get('name') or user.get('displayName') or 'your account')}. Eclipse keeps "
-                       f"it {where}, and you sign in with {CHECK}.", detail=True)
+                       f"it {where}{f', and you sign in with {check_name()}' if check_name() else ''}.", detail=True)
             self._asked_from()
             self._buttons(key, cancel, ("Save Passkey", lambda: self.manager.use_eclipse(self), True))
         elif not offer["passkeys"]:
@@ -808,9 +817,18 @@ class Passkeys(QObject):
         self.browser = browser
         self._cards: dict[int, PasskeyCard] = {}  # id(view) → its card
         self._waiting: dict[int, set[str]] = {}  # id(view) → the requests asked and not over
+        self._profiles = []  # (weakly: a private window's goes with it)
         self._network = None  # (made the first time a site asks for another domain's passkey)
 
+    def checks_changed(self):
+        """A recovery PIN set: pages opened from now on hear that it can be checked that it's you."""
+        from PyQt6 import sip
+        for profile in [known() for known in self._profiles]:
+            if profile is not None and not sip.isdeleted(profile):
+                self.attach_profile(profile)
+
     def attach_profile(self, profile):
+        self._profiles = [known for known in self._profiles if known() not in (None, profile)] + [weakref.ref(profile)]
         kept = profile.scripts()
         for old in kept.find(SCRIPT_NAME):
             kept.remove(old)
@@ -954,6 +972,10 @@ class Passkeys(QObject):
             offer["passkeys"] = [p for p in passkey_store.for_site(rp_id, allowed or None) if passkey_store.has_key(p)]
             if not offer["passkeys"] and conditional:
                 return  # (nothing to offer: the page carries on as it is)
+        if LINUX and options.get("userVerification") == "required" and not can_check_owner():
+            if not conditional:  # (it takes only a passkey that checks it's you: a security key can, Eclipse can't here)
+                self._to_key(view, asker)
+            return
         if WINDOWS:
             windows_hello.look()  # (set up since Eclipse opened, maybe: known by the time a button's clicked)
         self._cards[id(view)] = PasskeyCard(self, view, self.browser.permissions._host_for(view), None, offer=offer)
@@ -997,6 +1019,7 @@ class Passkeys(QObject):
             if wanted == "required":
                 self.refuse(card, "NotAllowedError", f"T{HERE[1:]} can't check it's you")
                 self.browser.toast("Set up Windows Hello in Windows' settings to use passkeys here" if WINDOWS else
+                                   "Set a recovery PIN in Settings → Passwords to use passkeys here" if LINUX else
                                    "This Mac can't check it's you (Touch ID or its password), so the passkey "
                                    "can't be used")
                 return
@@ -1056,7 +1079,7 @@ class Passkeys(QObject):
                 self.browser.toast(f"Passkey saved for {site}")
 
     def _mention_if_hidden(self, view, what):
-        if not view.isVisible():
+        if not webengine.in_sight(view):
             tab = next((t for t in self.browser.store.all_tabs() if t.view is view), None)
             if tab is not None:
                 self.browser.toast(f"{tab.label} {what} — switch to it to continue")
@@ -1083,7 +1106,7 @@ class Passkeys(QObject):
             if _gone(card) or _gone(card.view):
                 del self._cards[key]
             else:
-                card.setVisible(card.view.isVisible())
+                card.setVisible(webengine.in_sight(card.view))
 
     def close(self, card):
         if _gone(card):

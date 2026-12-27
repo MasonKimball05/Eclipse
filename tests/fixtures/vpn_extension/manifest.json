@@ -1,0 +1,7 @@
+{
+  "name": "Stand-in VPN", "version": "1", "manifest_version": 3,
+  "background": { "service_worker": "bg.js" },
+  "action": { "default_popup": "popup.html" },
+  "permissions": ["proxy", "privacy", "storage", "webRequest", "webRequestAuthProvider"],
+  "host_permissions": ["<all_urls>"]
+}

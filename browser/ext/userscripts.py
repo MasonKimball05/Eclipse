@@ -1,23 +1,24 @@
 # Userscripts (the Greasemonkey / Tampermonkey format): a single .user.js file with a
 # metadata block describing which sites it runs on and which GM_* APIs it needs.
 #
-# Each script is turned into a QWebEngineScript. Scripts that use GM_* APIs run in an
+# Each script is turned into one the engine runs (webengine.script). Scripts that use GM_* APIs run in an
 # isolated world of their own (see host.py), so pages and other scripts can't reach them. Scripts with "@grant none" run in the page itself, like
 # Tampermonkey does, so they can see the page's own JavaScript objects.
 
+import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, field
 
-from PyQt6.QtWebEngineCore import QWebEngineScript
 
+from .. import webengine
 from .patterns import glob_pattern, match_pattern, qt_header
 
 RUN_AT = {
-    "document-start": QWebEngineScript.InjectionPoint.DocumentCreation,
-    "document-body": QWebEngineScript.InjectionPoint.DocumentReady,
-    "document-end": QWebEngineScript.InjectionPoint.DocumentReady,
-    "document-idle": QWebEngineScript.InjectionPoint.Deferred,
+    "document-start": webengine.AT_START,
+    "document-body": webengine.WHEN_READY,
+    "document-end": webengine.WHEN_READY,
+    "document-idle": webengine.WHEN_IDLE,
 }
 # Grants we provide. Anything else is listed as unsupported in the install dialog.
 PAGE_GRANTS = {"none", "", "unsafeWindow", "GM_info", "GM.info", "window.close", "window.focus", "window.onurlchange"}
@@ -88,8 +89,13 @@ class Userscript:
 
 
 def script_id(name: str, namespace: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", f"{namespace} {name}".lower()).strip("-")
-    return slug[:80] or "userscript"
+    said = f"{namespace} {name}"
+    slug = re.sub(r"[^a-z0-9]+", "-", said.lower()).strip("-")
+    if said.isascii() and 0 < len(slug) <= 80:
+        return slug
+    # (letters it can't have in it, or cut short: two scripts named in Japanese had the same ID, and the second one
+    # installed took the first one's place)
+    return f"{slug[:71] or 'userscript'}-{hashlib.sha256(said.encode()).hexdigest()[:8]}"
 
 
 def from_source(source: str, origin: str = "") -> Userscript:
@@ -110,8 +116,8 @@ def from_source(source: str, origin: str = "") -> Userscript:
     )
 
 
-def build_script(script: Userscript, required_code: str, values: dict, world: int | None = None) -> QWebEngineScript:
-    """The QWebEngineScript that runs `script` on matching pages. Scripts using GM_* APIs run in
+def build_script(script: Userscript, required_code: str, values: dict, world: int | None = None) -> webengine.Script:
+    """The script that runs `script` on matching pages. Scripts using GM_* APIs run in
     `world`, their own isolated world (where the host installed the runtime)."""
     # The metadata block is removed: Qt would otherwise apply its own reading of @match/@run-at
     body = _BLOCK.sub("", script.source)
@@ -119,16 +125,18 @@ def build_script(script: Userscript, required_code: str, values: dict, world: in
                        "description": script.description, "matches": script.matches},
             "scriptHandler": "Eclipse", "version": "1.0"}
     if script.uses_gm:
-        setup = (f"const {{GM, GM_info, GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_addStyle, "
-                 f"GM_xmlhttpRequest, GM_openInTab, GM_setClipboard, GM_notification, unsafeWindow}} = "
-                 f"window.__pbGM({json.dumps(script.id)}, {json.dumps(info)}, {json.dumps(values)});")
+        given = ("GM, GM_info, GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_addStyle, "
+                 "GM_xmlhttpRequest, GM_openInTab, GM_setClipboard, GM_notification, unsafeWindow")
+        setup = f"const __pbGiven = window.__pbGM({json.dumps(script.id)}, {json.dumps(info)}, {json.dumps(values)});"
         if "unsafeWindow" in script.grants:
             # (here it can't be the page's: in the page, the GM_* functions that read other sites would be the
             # page's to call too)
             setup += (f" console.warn({json.dumps('[' + script.name + '] unsafeWindow is this script’s own window, ')}"
                       " + 'not the page’s: a script with @grant GM_* functions runs apart from the page in Eclipse');")
     else:
-        setup = f"const GM_info = {json.dumps(info)}; const GM = {{info: GM_info}}; const unsafeWindow = window;"
+        given = "GM, GM_info, unsafeWindow"
+        setup = (f"const __pbInfo = {json.dumps(info)}; "
+                 "const __pbGiven = {GM: {info: __pbInfo}, GM_info: __pbInfo, unsafeWindow: window};")
     source = f"""(() => {{
   const href = location.href;
   if (location.protocol === 'file:') return;  // (your own files: Chrome's off-by-default "Allow access to file URLs", which there's no switch for here)
@@ -137,20 +145,20 @@ def build_script(script: Userscript, required_code: str, values: dict, world: in
   if (!includes.some(test) || excludes.some(test)) return;
   {"if (window.top !== window) return;" if script.noframes else ""}
   {setup}
-  try {{
+  // (handed to it, rather than declared around it: many scripts have a "var unsafeWindow = …" of their own, which was
+  // a syntax error, and none of the script ran)
+  // (in a block of its own, where "const GM = …" may stand too)
+  try {{ (function ({{{given}}}) {{ {{
 {required_code}
 {body}
-  }} catch (e) {{ console.error({json.dumps("[" + script.name + "]")}, e); }}
+  }} }}).call(window, __pbGiven); }} catch (e) {{ console.error({json.dumps("[" + script.name + "]")}, e); }}
 }})();"""
-    qscript = QWebEngineScript()
-    qscript.setName("pbx-userscript-" + script.id)
     # Where it may run, said to Qt too (its own block is taken out: this one, made here, has only that): the check
     # above is in the same text as the script's own, which can close it early and run on every page
-    qscript.setSourceCode(qt_header(globs=script.matches or ["*://*/*"]) + source)
-    qscript.setInjectionPoint(RUN_AT[script.run_at])
-    if script.uses_gm:
-        qscript.setWorldId(world if world is not None else QWebEngineScript.ScriptWorldId.ApplicationWorld)
-    else:
-        qscript.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
-    qscript.setRunsOnSubFrames(not script.noframes)
-    return qscript
+    source = qt_header(globs=script.matches or ["*://*/*"]) + source
+    if not script.uses_gm:
+        world = webengine.THEIRS
+    elif world is None:
+        world = webengine.OURS
+    return webengine.script("pbx-userscript-" + script.id, source, when=RUN_AT[script.run_at], world=world,
+                            frames=not script.noframes)

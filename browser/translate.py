@@ -9,16 +9,24 @@
 import json
 
 from PyQt6.QtCore import QLocale, QObject
-from PyQt6.QtWebEngineCore import QWebEngineScript
 
-WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+from . import webengine
+
+WORLD = webengine.OURS
 CHUNK_CHARS = 3500
 CHUNK_ITEMS = 80
 PARALLEL = 3
 MAX_CHARS = 60_000
 
+# (only words still as they were put there: a site that shows its next page without loading one uses the same places for
+# it, and got the last page's words back in them)
+PUT_BACK = r"""
+  const before = window.__pbTranslate;
+  if (before) before.nodes.forEach((n, i) => { if (n.nodeValue === before.shown[i]) n.nodeValue = before.originals[i]; });
+"""
+
 COLLECT = r"""
-(() => {
+(() => {""" + PUT_BACK + r"""
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'CODE', 'PRE', 'TEXTAREA', 'INPUT', 'SVG', 'KBD', 'SAMP', 'VAR', 'TEMPLATE']);
   const nodes = [], texts = [];
   let total = 0;
@@ -39,7 +47,7 @@ COLLECT = r"""
     texts.push(n.nodeValue.trim());
     total += n.nodeValue.length;
   }
-  window.__pbTranslate = {nodes, originals: nodes.map((n) => n.nodeValue)};
+  window.__pbTranslate = {nodes, originals: nodes.map((n) => n.nodeValue), shown: []};
   return {texts, lang: document.documentElement.lang || ''};
 })()
 """ % MAX_CHARS
@@ -51,9 +59,9 @@ APPLY = r"""
   let done = 0;
   items.forEach((text, i) => {
     const node = state.nodes[start + i], original = state.originals[start + i];
-    if (!node || typeof text !== 'string' || !text.trim()) return;
+    if (!node || typeof text !== 'string' || !text.trim() || node.nodeValue !== original) return;
     const [, lead, , trail] = original.match(/^(\s*)([\s\S]*?)(\s*)$/);
-    node.nodeValue = lead + text + trail;
+    node.nodeValue = state.shown[start + i] = lead + text + trail;
     done++;
   });
   return done;
@@ -61,10 +69,8 @@ APPLY = r"""
 """
 
 RESTORE = r"""
-(() => {
-  const state = window.__pbTranslate;
-  if (!state) return false;
-  state.nodes.forEach((n, i) => { n.nodeValue = state.originals[i]; });
+(() => {""" + PUT_BACK + r"""
+  if (!before) return false;
   delete window.__pbTranslate;
   return true;
 })()
@@ -128,6 +134,7 @@ class Translator(QObject):
         self._jobs: dict[int, _Job] = {}
         self._translated: set[int] = set()  # id(view) of pages showing a translation
         self._watched: set[int] = set()     # views whose navigations we listen for
+        self._on: dict[int, tuple] = {}     # id(view) → (how far along its Back and Forward, address): the page translated
         self._collecting: set[int] = set()  # views whose text is being read, before their job starts
 
     def state(self, view) -> str:
@@ -175,9 +182,11 @@ class Translator(QObject):
         job = _Job(view, chunks(texts), language)
         self._jobs[id(view)] = job
         self._translated.add(id(view))
+        self._on[id(view)] = self._place(view)
         if id(view) not in self._watched:
             self._watched.add(id(view))
             view.loadStarted.connect(lambda v=view: self.forget(v))
+            view.urlChanged.connect(lambda _url, v=view: self._moved(v))
             view.destroyed.connect(lambda _=None, key=id(view): self._drop(key))
         self.browser.toast(f"Translating into {language}…")
         self._changed(view)
@@ -222,16 +231,29 @@ class Translator(QObject):
                 self._translated.discard(id(job.view))
                 self.browser.toast("Couldn't translate this page")
             else:
-                note = f" ({job.failed} parts couldn't be translated)" if job.failed else ""
+                note = f" ({job.failed} part{'s' if job.failed != 1 else ''} couldn't be translated)" if job.failed else ""
                 self.browser.toast(f"Translated into {job.language}{note} · Translate again shows the original")
             self._changed(job.view)
         else:
             self._send_next(job)
 
+    @staticmethod
+    def _place(view) -> tuple:
+        return view.history().currentItemIndex(), view.url().toString().partition("#")[0]
+
+    def _moved(self, view):
+        """A site that went to its next page without loading one: that one isn't translated. (Pressed there, Translate
+        said "Showing the original".) An address only rewritten where it stands, as some do while you scroll, is the
+        same page still."""
+        was, now = self._on.get(id(view)), self._place(view)
+        if was is not None and was[0] != now[0] and was[1] != now[1] and self.state(view) != "idle":
+            self.forget(view)
+
     def _drop(self, key):
         """A page closed mid-translation: stop its remaining requests (each one costs) and forget it."""
         self._watched.discard(key)
         self._translated.discard(key)
+        self._on.pop(key, None)
         job = self._jobs.pop(key, None)
         if job is not None:
             job.cancelled = True

@@ -1,7 +1,9 @@
 # The Library (⌘Y): everything you've been to or saved, searchable in one window:
 # history, archived tabs, notes and Browse for Me answers, and any sections the features add (Read Later).
 
+import html
 import re
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -16,8 +18,10 @@ from . import clean_links, prompts, storage
 from .motion import FadesIn
 from .models import display_host
 from .shortcuts import for_here
+from .sidebar_common import allow
 from .theme import letter_icon, plain_tip, quiet_scrollbars, stylesheet
-from .timefmt import portable
+from .theme import ink as as_ink
+from .timefmt import exactly, portable
 
 SECTIONS = [
     ("history", "ph.clock-counter-clockwise", "History"),
@@ -26,6 +30,7 @@ SECTIONS = [
     ("answers", "ph.compass", "Browse for Me"),
 ]
 SHOW_AT_MOST = 600
+TAGS = re.compile(r"<(style|script)\b.*?</\1>|<[^>]+>", re.S)  # (an answer's a page of its own)
 ENTRY, HEADER = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
 
 
@@ -38,6 +43,18 @@ def when(ts: float) -> str:
     if moment.date() == today - timedelta(days=1):
         return "Yesterday " + clock
     return moment.strftime(portable("%b %-d, %Y" if moment.year != today.year else "%b %-d"))
+
+
+def _around(line: str, word: str, before=24) -> str:
+    """A line from a little before the word (a row has room for only some of it)."""
+    at = line.lower().find(word)
+    return line.strip("#*- ") if at <= before else "…" + line[line.find(" ", at - before) + 1:]
+
+
+def about(entry) -> str:
+    """A row's tooltip: all of its title (rows cut long ones short), its address, and when."""
+    url = entry["url"] if entry["url"].startswith(("http://", "https://")) else ""
+    return "\n".join(x for x in (entry["title"], url if url != entry["title"] else "", exactly(entry.get("ts") or 0)) if x)
 
 
 def day_label(ts: float) -> str:
@@ -75,7 +92,7 @@ class EntryDelegate(QStyledItemDelegate):
             font.setBold(True)
             painter.setFont(font)
             dim = QColor(ink)
-            dim.setAlphaF(0.5)
+            dim.setAlphaF(as_ink(dim, 0.5))
             painter.setPen(dim)
             painter.drawText(rect.adjusted(10, 8, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                              header.upper())
@@ -95,13 +112,15 @@ class EntryDelegate(QStyledItemDelegate):
             painter.setBrush(hover)
             painter.drawRoundedRect(rect.adjusted(2, 1, -2, -1), 8, 8)
 
-        entry["icon"].paint(painter, QRectF(rect.left() + 12, rect.center().y() - 8, 16, 16).toRect())
+        chosen = bool(option.state & QStyle.StateFlag.State_Selected)
+        icon = qta.icon(entry["glyph"], color=ink) if chosen and entry.get("glyph") else entry["icon"]
+        icon.paint(painter, QRectF(rect.left() + 12, rect.center().y() - 8, 16, 16).toRect())
         left, right = rect.left() + 40, rect.right() - 12
         font.setPixelSize(12)
         painter.setFont(font)
         time_w = painter.fontMetrics().horizontalAdvance(entry["when"])
         dim = QColor(ink)
-        dim.setAlphaF(0.55)
+        dim.setAlphaF(0.85 if chosen else 0.55)  # (on the Space's color, any fainter can't be read)
         painter.setPen(dim)
         painter.drawText(QRectF(right - time_w, rect.top(), time_w, rect.height()),
                          Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, entry["when"])
@@ -136,6 +155,7 @@ class LibraryWindow(FadesIn, QWidget):
         self.setProperty("panel", True)
         self.setWindowTitle("Library")
         self.resize(940, 680)
+        self.setMinimumSize(640, 400)  # (its sections, and room beside them)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -145,13 +165,14 @@ class LibraryWindow(FadesIn, QWidget):
         side.setObjectName("SettingsSide")
         side.setFixedWidth(220)
         sv = QVBoxLayout(side)
-        sv.setContentsMargins(10, 40, 0, 0)
+        sv.setContentsMargins(10, 40 if sys.platform == "darwin" else 16, 0, 0)
         self.nav = QListWidget()
         self.nav.setObjectName("SettingsNav")
         self.nav.setIconSize(QSize(16, 16))
         for _, _, title in self.sections:
             self.nav.addItem(title)
         self.nav.currentRowChanged.connect(lambda row: self.show_section(self.sections[row][0]))
+        quiet_scrollbars(self.nav)
         sv.addWidget(self.nav, 1)
         layout.addWidget(side)
 
@@ -169,8 +190,10 @@ class LibraryWindow(FadesIn, QWidget):
         self.clear_btn.clicked.connect(self._clear_all)
         top.addWidget(self.title)
         top.addSpacing(8)
-        top.addWidget(self.count, 1)
+        top.addWidget(self.count)
+        top.addStretch(1)  # (not the count's: it's hidden when there's nothing)
         top.addWidget(self.clear_btn)
+        top.addStrut(self.clear_btn.sizeHint().height())  # (as tall with no button: the search box moved up and down)
         v.addLayout(top)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search…")
@@ -183,6 +206,7 @@ class LibraryWindow(FadesIn, QWidget):
         self.list.setItemDelegate(EntryDelegate(self))
         self.list.setMouseTracking(True)
         self.list.setUniformItemSizes(False)
+        self.list.setResizeMode(QListWidget.ResizeMode.Adjust)  # (narrower, a row's time was left past the edge)
         self.list.itemActivated.connect(self._open_item)
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._menu)
@@ -190,7 +214,8 @@ class LibraryWindow(FadesIn, QWidget):
         self.empty = QLabel()
         self.empty.setObjectName("Hint")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        v.addWidget(self.empty)
+        self.empty.setWordWrap(True)
+        v.addWidget(self.empty, 1)  # (in the list's place, so the title and search box stay at the top)
         layout.addWidget(right, 1)
         self.apply_theme()
 
@@ -221,11 +246,15 @@ class LibraryWindow(FadesIn, QWidget):
 
     # --- Entries ---------------------------------------------------------------------------
 
+    @staticmethod
+    def _glyph(url) -> str:
+        """The icon of what isn't a site."""
+        return "ph.note-pencil" if url.startswith("note:") else "ph.star-four" if url.startswith("constellation:") else \
+            "ph.compass" if "/browse/" in url and url.startswith("file:") else ""
+
     def _icon(self, url):
-        if url.startswith("note:"):
-            return qta.icon("ph.note-pencil", color=self.browser.theme.accent_text)
-        if "/browse/" in url and url.startswith("file:"):
-            return qta.icon("ph.compass", color=self.browser.theme.accent_text)
+        if glyph := self._glyph(url):
+            return qta.icon(glyph, color=self.browser.theme.accent_text)
         return storage.favicon(url) or letter_icon(display_host(url) or "?", self.browser.theme.accent)
 
     def _entries(self) -> list[dict]:
@@ -236,7 +265,7 @@ class LibraryWindow(FadesIn, QWidget):
             return [{"url": h["url"], "title": h.get("title") or h["url"], "ts": h["ts"],
                      "subtitle": display_host(h["url"]), "source": h} for h in store.history]
         if self.section == "archive":
-            names = {s.id: s.name for s in store.spaces}
+            names = {s.id: s.name for s in store.everywhere}
             return [{"url": a["url"], "title": a.get("title") or a["url"], "ts": a.get("archived_at", 0),
                      "subtitle": " · ".join(filter(None, [display_host(a["url"]), names.get(a.get("space_id"))])),
                      "source": a} for a in store.archive]
@@ -258,9 +287,9 @@ class LibraryWindow(FadesIn, QWidget):
                 title, url, sub = first or "Untitled Note", "note:" + path.stem, f"{len(text.split())} words"
             else:
                 match = re.search(r"<title>(.*?)</title>", text, re.S)
-                title = (match.group(1) if match else path.stem).replace("✦", "").strip()
+                title = (html.unescape(match.group(1)) if match else path.stem).replace("✦", "").strip()
                 url, sub = QUrl.fromLocalFile(str(path)).toString(), f"{text.count('class=\"source\"')} sources"
-            entries.append({"url": url, "title": title, "ts": modified(path), "subtitle": sub, "path": path})
+            entries.append({"url": url, "title": title, "ts": modified(path), "subtitle": sub, "path": path, "text": text})
         return entries
 
     def grouped(self) -> bool:
@@ -271,9 +300,23 @@ class LibraryWindow(FadesIn, QWidget):
         return self.section not in self.added or self.added[self.section].removable
 
     def matching(self, query: str) -> list[dict]:
-        """The section's entries with `query` in their title or address (all of them for none)."""
-        query = query.strip().lower()
-        return [e for e in self._entries() if not query or query in e["title"].lower() or query in e["url"].lower()]
+        """The section's entries with every word of `query` in their title or address, or in what a note or an answer
+        says (all of them for none)."""
+        words, found = query.lower().split(), []
+        for entry in self._entries():
+            told = f"{entry['title']} {entry['url']}".lower()
+            missing = [w for w in words if w not in told]
+            if missing and entry.get("text"):
+                lines = TAGS.sub("\n", entry["text"]).splitlines() if self.section == "answers" else entry["text"].splitlines()
+                said = [" ".join(html.unescape(line).split() if self.section == "answers" else line.split()) for line in lines]
+                within = "\n".join(said).lower()
+                missing = [w for w in missing if w not in within]
+                if not missing:  # (its row says where)
+                    line = next((s for s in said if any(w in s.lower() for w in words if w not in told)), "")
+                    entry["subtitle"] = _around(line, next((w for w in words if w in line.lower()), "")) or entry["subtitle"]
+            if not missing:
+                found.append(entry)
+        return found
 
     def empty_text(self, query: str) -> str:
         if self.section in self.added:
@@ -297,17 +340,17 @@ class LibraryWindow(FadesIn, QWidget):
                 header.setFlags(Qt.ItemFlag.NoItemFlags)
                 self.list.addItem(header)
                 last_day = day
-            entry["icon"] = self._icon(entry["url"])
+            entry["icon"], entry["glyph"] = self._icon(entry["url"]), self._glyph(entry["url"])
             entry["when"] = when(entry["ts"]) if entry["ts"] else ""
             item = QListWidgetItem()
             item.setData(ENTRY, entry)
-            item.setToolTip(entry["url"] if not entry["url"].startswith("file:") else entry["title"])
+            item.setToolTip(plain_tip(about(entry)))
             self.list.addItem(item)
         self.empty.setText(self.empty_text(query))
         self.empty.setVisible(not entries)
         self.list.setVisible(bool(entries))
         self.count.setVisible(bool(entries) or bool(query))  # (no "0" beside the title of an empty list)
-        self.clear_btn.setEnabled(bool(entries) or bool(query))  # (nothing to clear)
+        allow(self.clear_btn, entries or query, "Nothing here to clear")  # (nothing to clear)
         first = next((i for i in range(self.list.count()) if self.list.item(i).data(ENTRY)), None)
         if first is not None:
             self.list.setCurrentRow(first)

@@ -15,9 +15,8 @@ from urllib.parse import parse_qs, quote_plus, urlparse
 
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
-from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineScript
 
-from . import storage
+from . import storage, webengine
 from .ai import page_block
 from .models import display_host, new_id
 
@@ -114,7 +113,7 @@ def markdown_to_html(markdown: str, sources=()) -> str:
         line = raw.strip()
         heading = re.match(r"(#{1,4})\s+(.*)", line)
         bullet = re.match(r"[-*•]\s+(.*)", line)
-        numbered = re.match(r"\d+[.)]\s+(.*)", line)
+        numbered = re.match(r"(\d{1,9})[.)]\s+(.*)", line)
         if not line:
             flush()
         elif heading:
@@ -125,9 +124,11 @@ def markdown_to_html(markdown: str, sources=()) -> str:
             tag = "ul" if bullet else "ol"
             if paragraph or list_tag != tag:
                 flush()
-                out.append(f"<{tag}>")
+                # (from its own number: a blank line or a bullet between two began the count again)
+                start = f' start="{int(numbered.group(1))}"' if numbered and int(numbered.group(1)) != 1 else ""
+                out.append(f"<{tag}{start}>")
                 list_tag = tag
-            out.append(f"<li>{_inline((bullet or numbered).group(1), sources)}</li>")
+            out.append(f"<li>{_inline((bullet or numbered).groups()[-1], sources)}</li>")
         else:
             if list_tag:
                 flush()
@@ -171,9 +172,8 @@ def reader_profile(window):
     workers into your profile). One for every reader, kept while Eclipse runs."""
     profile = getattr(window, "_reader_profile", None)
     if profile is None:
-        from PyQt6.QtWebEngineCore import QWebEngineProfile
         from .webview import harden, look_like_chrome
-        profile = QWebEngineProfile(window)  # (no storage name: off the record)
+        profile = webengine.private_profile(window)  # (no storage name: off the record)
         harden(profile)
         look_like_chrome(profile)
         if getattr(window, "adblock", None) is not None:
@@ -200,7 +200,7 @@ class PageReader(QObject):
         self._finished = False
         self._stopped = False
         self.image = ""  # (the page's preview picture's address, if it has one: PREVIEW_IMAGE)
-        self.page = QWebEnginePage(profile, self)
+        self.page = webengine.new_page(profile, self)
         self.page.setAudioMuted(True)
         self.page.loadFinished.connect(self._on_loaded)
         self._poll = QTimer(self, interval=1000, timeout=self._check)
@@ -214,7 +214,7 @@ class PageReader(QObject):
 
     def _check(self):
         if not self._finished:
-            world = QWebEngineScript.ScriptWorldId.ApplicationWorld
+            world = webengine.OURS
             self.page.runJavaScript(PREVIEW_IMAGE, world, self._got_image)  # (answered before the text, in order)
             self.page.runJavaScript(EXTRACT_TEXT, world, self._got)
 
@@ -235,7 +235,7 @@ class PageReader(QObject):
 
     def _give_up(self):
         if not self._finished:
-            self.page.runJavaScript(EXTRACT_TEXT, QWebEngineScript.ScriptWorldId.ApplicationWorld,
+            self.page.runJavaScript(EXTRACT_TEXT, webengine.OURS,
                                     lambda text: self._finish(text if isinstance(text, str) else ""))
             # A hung renderer never answers at all: don't let one bad site stall everything
             QTimer.singleShot(2000, lambda: self._finish(""))
@@ -254,7 +254,7 @@ class PageReader(QObject):
             return
         self._stopped = self._finished = True
         self._poll.stop()
-        self.page.triggerAction(QWebEnginePage.WebAction.Stop)
+        webengine.stop(self.page)
         self.page.setUrl(QUrl("about:blank"))
         # Done with: let go of (after what's told of it, which happens at once). Kept, each link preview and each
         # Browse for Me source left its reader, page and timer for the rest of the session
@@ -280,7 +280,7 @@ class BrowseForMe(QObject):
         self._texts: dict[int, str] = {}
         self._candidates: list[tuple[str, str]] = []
         self._next = 0
-        self._pages: list[QWebEnginePage] = []
+        self._pages: list[webengine.Page] = []
         self._readers: list[PageReader] = []
         self._request = None
         self._stopped = False  # (cancelled, or failed: what's still on its way is let go)
@@ -317,8 +317,8 @@ class BrowseForMe(QObject):
             self._request.cancel()
         self._cleanup()
 
-    def _hidden_page(self) -> QWebEnginePage:
-        page = QWebEnginePage(self.profile, self)
+    def _hidden_page(self) -> webengine.Page:
+        page = webengine.new_page(self.profile, self)
         page.setAudioMuted(True)
         self._pages.append(page)
         return page

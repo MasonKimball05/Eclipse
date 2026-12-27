@@ -8,17 +8,20 @@
 
 import qtawesome as qta
 from PyQt6 import sip
-from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QUrl
-from PyQt6.QtGui import QColor, QCursor, QPainter, QPainterPath
-from PyQt6.QtWidgets import (QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QToolButton, QVBoxLayout,
+from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl
+from PyQt6.QtGui import QColor, QCursor, QPainter, QPainterPath, QRegion
+from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QToolButton, QVBoxLayout,
                              QWidget)
 
 from . import motion
-from .models import display_host
+from .floating_sidebar import Shadow
+from .models import Tab, display_host
+from .sidebar_common import ElidedLabel
 from .webview import open_in
 
 RISE = 24  # points the card rises as it opens (and sinks as it closes)
 GROW_MS = 220  # growing out of the link (and back into it)
+FIND_TOP = 46  # (the find bar's place in the card: under its buttons)
 SEED = QSize(48, 32)  # the size it grows from, round the link
 
 
@@ -42,21 +45,23 @@ class PeekOverlay(QWidget):
         self.ghost = None   # (the picture of the card while it grows or shrinks)
         self.grow = 1.0
         self.hide()
+        # The sidebar shown, hidden or resized with it up: fitted again once that's done, not on every frame of it
+        self._fit = QTimer(self, singleShot=True, interval=80, timeout=self._size_card)
+        browser.sidebar.installEventFilter(self)
 
         self.card = QFrame(self)
         self.card.setObjectName("PeekCard")
-        shadow = QGraphicsDropShadowEffect(self.card)
-        shadow.setBlurRadius(60)
-        shadow.setOffset(0, 16)
-        shadow.setColor(QColor(0, 0, 0, 110))
-        self.card.setGraphicsEffect(shadow)
+        # Its shadow's painted behind it, never a graphics effect on it: Qt kept the effect's picture of the page as it
+        # first drew, and nothing after showed (scrolling, a video, images still loading)
+        self.shadow = Shadow(self)
+        self.shadow.hide()  # (just for its picture)
         self.card_layout = QVBoxLayout(self.card)
         self.card_layout.setContentsMargins(6, 0, 6, 6)
         self.card_layout.setSpacing(0)
 
         header = QHBoxLayout()
         header.setContentsMargins(8, 6, 2, 6)
-        self.host = QLabel()
+        self.host = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)  # (its end, whose site it is, always shows)
         self.host.setObjectName("PeekHost")
         self.open_btn = self._button("ph.arrows-out", "Open as Tab", self.promote)
         self.close_btn = self._button("ph.x", "Close (Esc)", lambda: self.close_peek())
@@ -64,6 +69,8 @@ class PeekOverlay(QWidget):
         header.addWidget(self.open_btn)
         header.addWidget(self.close_btn)
         self.card_layout.addLayout(header)
+        self.tab = None        # (its page, for what's asked about a tab: in no Space, and never saved)
+        self._find_bar = None  # (made the first time you look for something in one)
 
     def _button(self, icon, tip, slot):
         btn = QToolButton()
@@ -82,17 +89,22 @@ class PeekOverlay(QWidget):
             btn.setIcon(qta.icon(btn.property("icon_name"), color=self.browser.theme.panel_text))
         view = self.view = self.browser.create_view(profile)
         self._links = [  # cut when the page is promoted to a tab (see promote)
-            view.urlChanged.connect(lambda u: self.host.setText("Peek  ·  " + (display_host(u.toString())
+            view.urlChanged.connect(lambda u: self.host.set_full_text("Peek  ·  " + (display_host(u.toString())
                                                                                 or u.toString()))),
             view.page().windowCloseRequested.connect(self.close_peek),
             # A video's full screen button: it goes to a tab of its own, and fills the screen from there
             view.page().fullScreenRequested.connect(self._full_screen),
             view.page().newWindowRequested.connect(lambda req: self.browser.handle_new_window(None, req, profile, view.page())),
         ]
+        self.tab = Tab(url or "")
+        self.tab.view = view
+        self._links += [view.loadFinished.connect(lambda _ok: self._find_bar is not None and self._find_bar.page_loaded()),
+                        view.urlChanged.connect(self._at), view.titleChanged.connect(self._named),
+                        view.page().findTextFinished.connect(self._found), *self.browser.follow_visits(self.tab)]
         self.card_layout.addWidget(view, 1)
         if request is not None:
             open_in(request, view.page())
-            self.host.setText("Peek  ·  " + display_host(request.requestedUrl().toString()))
+            self.host.set_full_text("Peek  ·  " + display_host(request.requestedUrl().toString()))
         else:
             view.load(QUrl(url))
         self.setGeometry(self.parentWidget().rect())
@@ -107,6 +119,7 @@ class PeekOverlay(QWidget):
             self._ease(0.0, 1.0)
         self.show()
         self.raise_()
+        self.browser.content.peek_shown(self, True)
         view.setFocus()
 
     def _seed(self) -> QRect:
@@ -145,6 +158,7 @@ class PeekOverlay(QWidget):
         motion.animate(self, start, end, step, motion.NORMAL if end else motion.FAST, done)
 
     def close_peek(self, animate=True):
+        self._put_find_away()
         if not self.isVisible() or self.view is None:
             self._closed()
             return
@@ -166,8 +180,8 @@ class PeekOverlay(QWidget):
         self.card.show()
         self.hide()
         if self.view is not None:
-            self.view.deleteLater()
-            self.view = None
+            view, self.view = self.view, None
+            self.browser.letting_go.close(view)
             self.browser.focus_current()
 
     def _full_screen(self, request):
@@ -183,7 +197,10 @@ class PeekOverlay(QWidget):
         self.browser._on_fullscreen(request, view)
 
     def promote(self):
+        self._put_find_away()
         view, self.view = self.view, None
+        if self.tab is not None:
+            self.tab.view = None  # (a tab's now)
         animation = getattr(self, "_pb_animation", None)
         if animation is not None:
             animation.stop()
@@ -197,6 +214,55 @@ class PeekOverlay(QWidget):
             self.card_layout.removeWidget(view)
             self.browser.adopt_view(view)
 
+    # --- Find ------------------------------------------------------------------------------------
+
+    def _at(self, url):
+        self.tab.url = url.toString()
+        if self._find_bar is not None:
+            self._find_bar.forget()  # (another page: what was asked was about the last one)
+
+    def _named(self, title):
+        self.tab.title = title
+
+    def _found(self, found):
+        if self._find_bar is not None:
+            self._find_bar.show_result(found.activeMatch(), found.numberOfMatches())
+
+    def finding(self) -> bool:
+        bar = self._find_bar
+        return bar is not None and bar.isVisible() and not getattr(bar, "_closing", False)
+
+    def open_find(self):
+        """⌘F, for the page in the card."""
+        if self.view is None or self.closing:
+            return
+        if self._find_bar is None:
+            from .content import FindBar
+            from .little import _ThisPage
+            self._find_bar = FindBar(_ThisPage(self), self.card)
+            self._find_bar.TOP = FIND_TOP
+        self._place_find()
+        self._find_bar.open()
+
+    def find_next(self, backward=False):
+        self._find_bar.find(backward) if self.finding() else self.open_find()
+
+    def _place_find(self):
+        bar = self._find_bar
+        if bar is not None:
+            bar.move(self.card.width() - bar.width() - 16, bar.y() if bar.isVisible() else FIND_TOP)
+
+    def _put_find_away(self):
+        if self._find_bar is not None:
+            self._find_bar.dismiss()  # (its highlights with it: a page opened as a tab kept them)
+
+    def escape(self):
+        """Esc: what you're looking for in it first, then the card."""
+        if self.finding():
+            self._find_bar.close_bar()
+        else:
+            self.close_peek()
+
     def menu_action(self, text):
         """A main menu item (by its keys, most likely) chosen with this card up: its page's, where it has one (True).
         The card is part of the main window, so these went to the tab under it: ⌘W closed that tab (a pinned Gmail,
@@ -207,7 +273,8 @@ class PeekOverlay(QWidget):
         actions = {"Close Tab": self.close_peek, "Reload": view.reload, "Back": view.back, "Forward": view.forward,
                    "Copy URL": self._copy_url, "Zoom In": lambda: self.browser.zoom(1, view),
                    "Zoom Out": lambda: self.browser.zoom(-1, view), "Actual Size": lambda: self.browser.zoom(0, view),
-                   "Print…": lambda: self.browser.print_page(view)}
+                   "Print…": lambda: self.browser.print_page(view), "Find…": self.open_find,
+                   "Find Next": self.find_next, "Find Previous": lambda: self.find_next(backward=True)}
         action = actions.get(text)
         if action is None:
             return False
@@ -225,20 +292,64 @@ class PeekOverlay(QWidget):
     def resizeEvent(self, event):
         self._size_card()
 
+    def eventFilter(self, obj, event):
+        if self.isVisible() and event.type() in (QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.Move,
+                                                 QEvent.Type.Resize):
+            self.update()
+            self._fit.start()
+        return False
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if not self.isVisible():  # (its toast, back over the page)
+            self.browser.content.peek_shown(self, False)
+
+    def _beside(self) -> QRect | None:
+        """The native sidebar's column, where there is one: macOS draws it over all Qt does, so its tabs showed through
+        a card over it. The card's in the rest of the window, and only that is dimmed."""
+        sidebar = self.browser.sidebar
+        native = sidebar.native
+        if native is None or not native.container.isVisible():
+            return None
+        rect = QRect(sidebar.mapTo(self.browser, QPoint(0, 0)) - self.mapTo(self.browser, QPoint(0, 0)), sidebar.size())
+        return QRect(rect.left(), 0, rect.width(), self.height())
+
+    def _room(self) -> QRect:
+        room, taken = self.rect(), self._beside()
+        if taken is not None:
+            if taken.center().x() < self.width() / 2:
+                room.setLeft(taken.right() + 1)
+            else:
+                room.setRight(taken.left() - 1)
+        return room
+
+    def _margins(self, room):
+        return max(int(room.width() * 0.08), 40), max(int(room.height() * 0.06), 30)
+
     def _size_card(self):
-        w, h = self.width(), self.height()
-        mx, my = max(int(w * 0.08), 40), max(int(h * 0.06), 30)
-        self.card.resize(w - 2 * mx, h - 2 * my)
+        room = self._room()
+        mx, my = self._margins(room)
+        self.card.resize(room.width() - 2 * mx, room.height() - 2 * my)
+        self._place_find()
         self._place_card()
 
     def _place_card(self):
-        mx, my = max(int(self.width() * 0.08), 40), max(int(self.height() * 0.06), 30)
-        self.card.move(mx, my + round(RISE * self.rise))
+        room = self._room()
+        mx, my = self._margins(room)
+        self.card.move(room.x() + mx, my + round(RISE * self.rise))
 
     def paintEvent(self, event):
         dark = self.browser.theme.dark
         p = QPainter(self)
+        taken = self._beside()
+        if taken is not None:
+            p.setClipRegion(QRegion(self.rect()) - QRegion(taken))
         p.fillRect(self.rect(), QColor(0, 0, 0, round((70 if dark else 40) * self.dim)))
+        if self.card.isVisible():
+            self.shadow.follow(self.card.geometry())
+            p.setOpacity(self.dim)
+            p.drawPixmap(self.shadow.pos(), self.shadow.picture())
+            p.setOpacity(1.0)
         if self.ghost is not None and self.origin is not None:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)

@@ -3,7 +3,13 @@
 # for the system it's running on, so each format can stay written the readable way.
 
 import sys
+from datetime import datetime
 
 
 def portable(fmt: str) -> str:
     return fmt.replace("%-", "%#") if sys.platform == "win32" else fmt
+
+
+def exactly(ts: float) -> str:
+    """"Friday, December 26, 2026 at 3:14 PM": a tooltip's, where the row has only "Dec 26"."""
+    return datetime.fromtimestamp(ts).strftime(portable("%A, %B %-d, %Y at %-I:%M %p")) if ts else ""

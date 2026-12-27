@@ -26,11 +26,10 @@ import time
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, QRect, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtQuickWidgets import QQuickWidget
-from PyQt6.QtWebEngineCore import (QWebEnginePage, QWebEngineScript, QWebEngineUrlRequestInfo,
-                                   QWebEngineUrlRequestInterceptor)
-from PyQt6.QtWidgets import QLabel, QWidget
+from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor
+from PyQt6.QtWidgets import QApplication, QLabel, QWidget
 
-from . import dark_pages
+from . import dark_pages, site_asks, storage, webengine
 from .moon_words import differs
 from .models import TODAY, Tab
 from .webview import DEFAULT_PROFILE, WebView
@@ -45,12 +44,24 @@ GIVE_UP_MS = 20_000  # (loaded, and the piece still isn't there: said so)
 PICTURE_MS = 1500
 DRAWN_MS = 250
 STEADY_MS = 1200
+HELD_MS = 1000     # (a resize that's gone this long without a step, no button down, is over)
+RESIZED_MS = 350   # after a resize, its page has this long without moving before its picture's taken away
 SAID_MS = 2500  # (its words the same this long: that's what it says now, and not halfway to it)
+WHERE = ("url", "profile", "selector", "classes", "tag", "label", "text", "size", "view", "frames", "media")  # (the piece)
 SAID_ANYWAY = 20  # seconds (one that never holds still, a price say: told as it is then)
 SETTLED_MS = 6000  # (a page puts itself together at first: changing after that is changing)
 WIDER, MOST_WIDENED = 0.03, 3  # another width, if it's this much off; and how often its zoom follows, each load
 MOST_SIDE = 4000
 REST_AFTER_MS = 45_000  # (in its place this long without changing)
+
+
+def clock() -> float:
+    """Seconds that go on through the computer's sleep, as time.monotonic's don't on a Mac or Linux: a Moon that looks every hour
+    is due when you open the lid."""
+    for its in ("CLOCK_BOOTTIME", "CLOCK_MONOTONIC"):  # (Linux; a Mac)
+        if hasattr(time, its):
+            return time.clock_gettime(getattr(time, its))
+    return time.monotonic()
 
 
 class Kind(QObject):
@@ -64,12 +75,14 @@ class Kind(QObject):
     # what's different in them, None if it isn't news)
     says = pyqtSignal(str, object)
     pictured = pyqtSignal(object)  # (how it looks, now that it's all there: moon_looks.py)
+    calls = pyqtSignal()  # (`calling` changed)
     starts_over = pyqtSignal()  # (you set it to something else: what it says next is no change)
 
     TELLS = False  # it can say when it changes
     TELL = ("Tell Me When It Changes", "it changes")  # (in the menu; and after "You'll be told when")
     EVERY_TIME = False  # (each has a banner, seen the last or not: they're few, and each is said once)
     RULES = False  # …and you can say what counts (moon_rules.py)
+    calling = False  # it wants you now (a timer that's up), till you've pointed at it: it's solid, if it's see-through
     PAGE = True  # it has a page in it (and so takes a tab's memory)
     SCALES = (0.25, 5.0)  # how far from its full size it can be drawn
 
@@ -108,6 +121,9 @@ class Kind(QObject):
         """Its place is `size` now: fill it."""
         self.widget.setGeometry(0, 0, size.width(), size.height())
 
+    def hold(self):
+        """It's being resized, a step at a time, till settled()."""
+
     def settled(self):
         """It's been moved, or made another size."""
 
@@ -122,6 +138,9 @@ class Kind(QObject):
 
     def lets_clicks_in(self) -> bool:
         return False
+
+    def main(self) -> tuple | None:
+        """What you'd most often want of it, on its bar and on Space: (icon, what it does, slot)."""
 
     def fill_menu(self, menu, act):
         """Its own items, for the Moon's menu: act(menu, icon, text, slot)."""
@@ -246,12 +265,17 @@ class _Lighter(QWebEngineUrlRequestInterceptor):
             info.block(True)
 
 
+def profile_here(browser, name) -> str:
+    """The profile called that; or the usual one, if this computer has none (a Moon from another: moon_sync.py)."""
+    return name if name in browser.profile_names() or storage.has_profile(name) else DEFAULT_PROFILE
+
+
 class PagePiece(Kind):
     """A piece of a live page."""
 
     TELLS = RULES = True
     QUIET = False  # (never a sound, whatever its record says)
-    WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+    WORLD = webengine.OURS
 
     @staticmethod
     def clean(what):
@@ -298,20 +322,27 @@ class PagePiece(Kind):
         self._place = None
         self.waiting = False  # (…and it's never been loaded: its turn is to come, moons.py)
         self._pictured = False
+        self._held = None     # (its size when it began being resized: hold)
+        self._holding = QTimer(self, singleShot=True, interval=HELD_MS, timeout=self._still_held)
+        self._again = QTimer(self, singleShot=True, timeout=self._uncover)
         self.lively = False   # (it changes by itself)
         self._rest = QTimer(self, singleShot=True, interval=REST_AFTER_MS, timeout=self.rest)
         self._lost = QTimer(self, singleShot=True, interval=GIVE_UP_MS, timeout=self._not_there)
         self.telling = False
         self._moving = 0.0  # (since when what it says has been changing)
         self._failed = False
+        self.missing = False  # (the page is there, and its piece isn't: to be picked again)
         self._said = QTimer(self, singleShot=True, timeout=self._say_words)
 
     def size(self):
-        return QSize(self.wide, max(round(self.rect[3] if self.rect else self.what["size"][1]), 1))
+        return self._held or QSize(self.wide, max(round(self.rect[3] if self.rect else self.what["size"][1]), 1))
 
     def lay_out(self, size):
         super().lay_out(size)
         self.cover.setGeometry(0, 0, size.width(), size.height())
+        if self._held is not None:
+            self._holding.start()
+            return
         if self.view is None:
             return
         left, top, width, height = self.rect or [0, 0, *self.what["size"]]
@@ -324,6 +355,34 @@ class PagePiece(Kind):
             self.view.setZoomFactor(scale)
         self.view.setGeometry(round(-left * scale), round(-top * scale), round(across * scale), round(down * scale))
         self.cover.raise_()
+
+    def hold(self):
+        """Its picture, stretched, while it's resized; its page is zoomed once, when that's done. (Zoomed at each step,
+        the page laid itself out again each time, and said how big it was a moment later: the Moon went by where the
+        piece had been and how tall it was some steps ago, and jumped about till it caught up)"""
+        if self._held is not None:
+            return
+        self._again.stop()
+        if self.there():
+            self._cover_up()
+        self._held = self.size()
+        self._holding.start()
+
+    def _still_held(self):
+        """(A pinch's end isn't always said.)"""
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            self._holding.start()
+        else:
+            self._let_go()
+
+    def _let_go(self):
+        if self._held is None:
+            return
+        self._held = None
+        self._holding.stop()
+        self.changed.emit()  # (laid out at its new size, behind its picture)
+        if self.view is not None and self.rect is not None and not self._lost.isActive():
+            self._again.start(RESIZED_MS)
 
     # --- What it says ----------------------------------------------------------------------------------------------
 
@@ -350,7 +409,7 @@ class PagePiece(Kind):
         if not self.telling:
             self.words = words
             return
-        now = time.monotonic()
+        now = clock()
         if not self._said.isActive():
             self._moving = now
         if not self._said.isActive() or differs(self.words, words) and now - self._moving < SAID_ANYWAY:
@@ -377,7 +436,7 @@ class PagePiece(Kind):
         self._place = QQuickWidget(self.widget)
         self._place.setGeometry(0, 0, 1, 1)
         self._place.lower()
-        self._loaded = time.monotonic()
+        self._loaded = clock()
         self._timer.start()
         if picture is None:
             self.noted.emit("Loading…")
@@ -389,7 +448,7 @@ class PagePiece(Kind):
     def _open_page(self):
         browser, what = self.browser, self.what
         self.resting = self.waiting = self._pictured = False
-        profile = browser.profile_named(what["profile"])
+        profile = browser.profile_named(profile_here(browser, what["profile"]))
         # (a plain view: no sign-in cards or permission questions in something this small. What a page asks for is
         # refused)
         view = self.view = WebView(profile, self.widget)
@@ -403,6 +462,8 @@ class PagePiece(Kind):
         page.newWindowRequested.connect(lambda request: browser.open_url(request.requestedUrl().toString())
                                         if request.requestedUrl().scheme() in ("http", "https") else None)
         page.permissionRequested.connect(lambda permission: permission.deny())
+        page.quiet = True  # (its alert() would be over whatever you're doing, from a page that isn't open)
+        site_asks.refuse(page)
         page.renderProcessTerminated.connect(lambda *_: QTimer.singleShot(3000, self.reload))
         view.loadFinished.connect(self._on_loaded)
         self._lighten()
@@ -411,7 +472,7 @@ class PagePiece(Kind):
             self._place.deleteLater()
             self._place = None
         self.changed.emit()
-        self._loaded = time.monotonic()
+        self._loaded = clock()
         self._lost.start()
         view.load(QUrl(what["url"]))
 
@@ -438,7 +499,7 @@ class PagePiece(Kind):
         view, self.view = self.view, None
         self._word = ""
         view.hide()
-        view.deleteLater()
+        self.browser.letting_go.close(view)
 
     def rest_changed(self, on):
         """Whether Moons rest was changed, in Settings."""
@@ -449,12 +510,13 @@ class PagePiece(Kind):
 
     def wake(self):
         if self.resting:
-            self._loaded = time.monotonic()
+            self._loaded = clock()
             self._widened = 0
             self._open_page()
             self.cover.raise_()
 
     def settled(self):
+        self._let_go()
         shown = self.cover.pixmap()  # (its picture, stretched, is a blur: drawn again at the new size)
         if self.resting and abs(shown.width() / shown.devicePixelRatio() - self.widget.width()) > 1:
             self.wake()
@@ -472,6 +534,8 @@ class PagePiece(Kind):
         self._timer.stop()
         self._steady.stop()
         self._lost.stop()
+        self._holding.stop()
+        self._again.stop()
         if self.view is not None:
             self.view = None  # (it goes with the widget it's in)
             self.kept.emit()
@@ -527,6 +591,7 @@ class PagePiece(Kind):
         if self._lost.isActive():
             self._lost.stop()
             self._rest.start()
+        self.missing = False
         self.rect = rect
         if abs(rect[2] - self.wide) > WIDER * self.wide:
             self._steady.start()  # (once it's stayed that way)
@@ -535,12 +600,20 @@ class PagePiece(Kind):
         # (how big it'll be as it loads next time. Saved with the next thing that is, or as it goes: a clock's changes
         # every second)
         self.what["size"] = [self.wide, min(round(rect[3]), MOST_SIDE)]
+        if self._held is not None:  # (once it's let go)
+            return
         self.changed.emit()
+        if self._again.isActive():  # (just resized: once the page has stopped moving)
+            self._again.start(RESIZED_MS)
+            return
         QTimer.singleShot(DRAWN_MS, self._uncover)  # (once it's drawn in its place: before, it's the whole page)
 
     def _settle_width(self):
         """The piece has been another width for a while: zoomed to that. (Only so many times: one that never settles is
         left as it is.)"""
+        if self._held is not None:
+            self._steady.start()
+            return
         if self.view is None or self.rect is None or self._widened >= MOST_WIDENED:
             return
         self._widened += 1
@@ -548,6 +621,8 @@ class PagePiece(Kind):
         self.changed.emit()
 
     def _uncover(self):
+        if self._held is not None or self._again.isActive() or self.resting:
+            return
         if not sip.isdeleted(self.cover) and self.rect is not None and not self._lost.isActive():
             self.noted.emit("")
             self.cover.hide()
@@ -579,7 +654,26 @@ class PagePiece(Kind):
         if not self._failed and self._with("frames"):  # (not for being offline: it'd be heavier from then on)
             return
         self.cover.hide()
+        self.missing = not self._failed
         self.noted.emit("This piece isn't on the page now.\nDouble-click to open the page.")
+
+    def move_to(self, what):
+        """It's another piece from now on, or the same one somewhere else on its page (`what`, as picked): all else
+        about it is as it was."""
+        self.what.update({key: what[key] for key in WHERE}, moves=False)
+        self.rect, self.wide, self._tall, self._widened = None, what["size"][0], 0, 0
+        self.lively = self.missing = False
+        self.words = ""
+        self._said.stop()
+        self.cover.hide()
+        self.cover.clear()
+        self.starts_over.emit()  # (it says something else: that's no change)
+        self.kept.emit()
+        self.noted.emit("Loading…")
+        self.changed.emit()
+        if self.view is not None:
+            self._lighten()
+        self.reload()
 
     # --- Kept up to date -------------------------------------------------------------------------------------------
 
@@ -589,7 +683,7 @@ class PagePiece(Kind):
             return
         saver = self.browser.feature("power_saver")
         wait = minutes * 60 * (SAVING if saver is not None and saver.saving else 1)
-        if time.monotonic() - self._loaded >= wait - 5 and (self.resting or not self.view.page().recentlyAudible()):
+        if clock() - self._loaded >= wait - 5 and (self.resting or not self.view.page().recentlyAudible()):
             self.reload()
 
     def reload(self):
@@ -602,11 +696,18 @@ class PagePiece(Kind):
             self._cover_up()
         self._rest.stop()
         self._said.stop()
+        self._word = ""  # (what the page that's going still says isn't what the new one does)
         self._pictured = False
-        self._loaded = time.monotonic()
+        self._loaded = clock()
         self._widened = 0
         self._lost.start()
-        self.view.load(QUrl(self.what["url"]))  # (not wherever the page went since)
+        url = QUrl(self.what["url"])  # (not wherever the page went since)
+        part = QUrl.UrlFormattingOption.RemoveFragment
+        if url.hasFragment() and url.adjusted(part) == self.view.url().adjusted(part):
+            # (loaded, an address with a # in it only goes to that part of the page that's there)
+            self.view.page().runJavaScript(f"location.replace({json.dumps(url.toString())}); location.reload()", self.WORLD)
+        else:
+            self.view.load(url)
 
     # --- What you can do with it -------------------------------------------------------------------------------------
 
@@ -616,12 +717,12 @@ class PagePiece(Kind):
     @staticmethod
     def open_page(browser, what):
         """Its page, whole: the tab that's on it, or a new one, where its sign-ins are."""
-        store, url = browser.store, what["url"]
+        store, url, profile = browser.store, what["url"], profile_here(browser, what["profile"])
         tab = next((t for t in store.all_tabs() if t.url == url
-                    and browser.profile_for_tab(t) is browser.profile_named(what["profile"])), None)
+                    and browser.profile_for_tab(t) is browser.profile_named(profile)), None)
         if tab is None:
             spaces = [store.active_space, *store.spaces]
-            space = next((s for s in spaces if (s.profile or DEFAULT_PROFILE) == what["profile"]), store.active_space)
+            space = next((s for s in spaces if (s.profile or DEFAULT_PROFILE) == profile), store.active_space)
             tab = Tab(url)
             store.add_tab(tab, TODAY, space, 0)
         browser.activate_tab(tab)
@@ -644,9 +745,13 @@ class PagePiece(Kind):
         if key == "sound" and self.view is not None:
             self.view.page().setAudioMuted(not value)
 
+    def main(self):
+        return "ph.arrow-clockwise-bold", "Reload", self.reload
+
     def fill_menu(self, menu, act):
         act(menu, "ph.arrow-square-out", "Open Page", self.open)
         act(menu, "ph.arrow-clockwise", "Reload", self.reload)
+        act(menu, "ph.crosshair", "Pick It Again…", lambda: self.browser.feature("moons").pick_again(self.what))
         often = self.browser._submenu(menu, "ph.timer", "Reload by Itself")
         for minutes in RELOADS:
             choice = often.addAction(RELOAD_NAMES[minutes], lambda m=minutes: self._set("reload", m))

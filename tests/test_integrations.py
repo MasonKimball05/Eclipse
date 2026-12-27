@@ -229,3 +229,20 @@ def test_anyone_elses_copy_has_only_the_general_parts(monkeypatch):
     # The maker's copy goes through Homebase's proxy
     monkeypatch.setattr(member_card, "_maker", True)
     assert ollama_url(config({})) == DEFAULTS["homebase"] + "/ollama"
+
+
+def test_an_event_of_several_days_stays_till_its_over():
+    import datetime
+    from browser.live_folders import upcoming_events
+    event = lambda uid, *lines: "\r\n".join(["BEGIN:VEVENT", f"UID:{uid}", f"SUMMARY:{uid}", *lines, "END:VEVENT"])  # noqa: E731
+    text = "\r\n".join(["BEGIN:VCALENDAR",
+        event("Finals", "DTSTART;VALUE=DATE:20261224", "DTEND;VALUE=DATE:20261229"),
+        event("Trip", "DTSTART;VALUE=DATE:20261230", "DURATION:P4D"),
+        event("Over", "DTSTART;VALUE=DATE:20261223", "DTEND;VALUE=DATE:20261226"),  # (its end's the day after its last)
+        event("Hackathon", "DTSTART:20261225T090000", "DTEND:20261227T170000"),
+        event("Ended", "DTSTART:20261225T010000", "DTEND:20261225T230000"),
+        event("Shift", "DTSTART;VALUE=DATE:20261211", "DTEND;VALUE=DATE:20261214", "RRULE:FREQ=WEEKLY;INTERVAL=2"),
+        event("Today", "DTSTART;VALUE=DATE:20261226"), "END:VCALENDAR"])
+    now = datetime.datetime(2026, 12, 26, 22, 0)
+    assert [title for title, _ in upcoming_events(text, now=now)] == [
+        "Dec 24–28 · Finals", "Dec 25–27 · Shift", "Dec 25 9:00 AM · Hackathon", "Dec 26 · Today", "Dec 30 – Jan 2 · Trip"]

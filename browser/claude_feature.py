@@ -8,9 +8,9 @@ import html
 
 from PyQt6.QtCore import QTimer, QUrl
 from PyQt6.QtGui import QAction
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QCheckBox, QLabel
 
+from . import webengine
 from .ai import Claude, looks_like_question, page_block
 from .browse import BrowseForMe, PageReader, answer_path, js_set, new_run_id, reader_profile, render_page
 from .features import Feature
@@ -132,7 +132,7 @@ class ClaudeFeature(Feature):
                 "\n\nUsing the page above, answer the question below in at most 150 words, using Markdown "
                 "where it helps. If the page doesn't cover it, say so briefly, then answer from general "
                 "knowledge if you can.\n\nQuestion: " + question))
-        tab.view.page().toPlainText(got_text)
+        window.pdf_tabs.words(tab.view, got_text)
 
     @staticmethod
     def conversation(turns) -> str:
@@ -235,7 +235,7 @@ class ClaudeFeature(Feature):
 
         def update(element, content):
             view = tab.view
-            if isinstance(view, QWebEngineView) and view.url().toLocalFile() == str(path):
+            if webengine.is_page(view) and view.url().toLocalFile() == str(path):
                 view.page().runJavaScript(js_set(element, content))
 
         def set_status(text):
@@ -246,7 +246,7 @@ class ClaudeFeature(Feature):
             state["sources"] = sources
             write()
             view = tab.view
-            if isinstance(view, QWebEngineView) and view.url().toLocalFile() == str(path):
+            if webengine.is_page(view) and view.url().toLocalFile() == str(path):
                 view.reload()  # show the source cards (not whatever page the tab's gone on to: reloaded, that)
 
         def finish(body, status=""):
@@ -312,7 +312,7 @@ class ClaudeFeature(Feature):
             return
         if loc[0] == TODAY and not force:
             return  # it was unpinned while Claude was thinking
-        tab.custom_title = name
+        tab.custom_title, tab.named = name, False
         tab.changed.emit()
         store.schedule_save()
 
@@ -484,7 +484,7 @@ class ClaudeFeature(Feature):
             "Claude features run through the Claude Code app on this Mac (the claude command), using "
             "your Claude subscription. There's no API key, and nothing is sent unless you use a feature: "
             "Tidy Tab Titles (when you pin), Ask on Page (⌘F), command bar answers, link previews "
-            "(tap ⇧) and Browse for Me (⌘↩). Each use counts toward your plan's limits."))
+            "(tap ⇧), Browse for Me (⌘↩) and Ask in a Constellation. Each use counts toward your plan's limits."))
         about.setObjectName("Hint")
         about.setWordWrap(True)
         return settings._stack(

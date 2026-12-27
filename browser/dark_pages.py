@@ -4,7 +4,8 @@
 # in the address bar.
 
 from PyQt6.QtCore import QUrl
-from PyQt6.QtWebEngineCore import QWebEngineSettings
+
+from . import webengine
 
 SETTING = "dark_websites"
 SKIP = "dark_websites_skip"  # sites left light
@@ -27,8 +28,7 @@ def wanted(settings, url) -> bool:
 
 
 def apply(page, settings, url=None):
-    page.settings().setAttribute(QWebEngineSettings.WebAttribute.ForceDarkMode,
-                                 wanted(settings, url if url is not None else page.url()))
+    webengine.set_dark(page, wanted(settings, url if url is not None else page.url()))
 
 
 def set_skipped(settings, host, skipped):

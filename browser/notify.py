@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QToolButt
 
 import qtawesome as qta
 
-from . import macos, motion
+from . import macos, motion, prompt_fit
 from .models import display_host, walk_tabs
 from .theme import letter_icon
 
@@ -54,20 +54,20 @@ class Banner(QFrame):
         icon = self.icon = QLabel()
         image = notification.icon()
         theme = getattr(parent.window(), "notice_theme", None) or center.browser.theme  # (a private window's own)
-        origin = notification.origin().toString()
-        pixmap = QPixmap.fromImage(image) if not image.isNull() else letter_icon(display_host(origin), theme.accent).pixmap(32, 32)
+        origin = getattr(notification, "where", "") or display_host(notification.origin().toString())
+        pixmap = QPixmap.fromImage(image) if not image.isNull() else letter_icon(origin, theme.accent).pixmap(32, 32)
         icon.setPixmap(pixmap.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         icon.setAlignment(Qt.AlignmentFlag.AlignTop)
         text = QVBoxLayout()
         text.setSpacing(2)
-        title = QLabel(notification.title() or display_host(origin))
+        title = QLabel(notification.title() or origin)
         title.setObjectName("BannerTitle")
         title.setTextFormat(Qt.TextFormat.PlainText)  # sites write these: never rich text
         body = self.body = QLabel(notification.message())
         body.setObjectName("BannerBody")
         body.setTextFormat(Qt.TextFormat.PlainText)
         body.setWordWrap(True)
-        site = QLabel(display_host(origin))
+        site = QLabel(origin)
         site.setObjectName("BannerSite")
         text.addWidget(title)
         if notification.message():
@@ -76,6 +76,8 @@ class Banner(QFrame):
         close = QToolButton()
         close.setObjectName("BannerClose")
         close.setIcon(qta.icon("ph.x", color=theme.panel_text))
+        close.setToolTip("Dismiss")
+        close.setAccessibleName("Dismiss")
         close.clicked.connect(lambda: center.dismiss(self, close_it=True))
         row.addWidget(icon)
         row.addLayout(text, 1)
@@ -167,7 +169,7 @@ class NotificationCenter(QObject):
         self._banners.insert(0, banner)
         for old in self._banners[MAX_BANNERS:]:
             self.dismiss(old)
-        self._place()
+        self._place(glide=True)
 
     def tab_opened(self, tab, view=None, over=None, go=None):
         """A link in `view` opened in `tab`, behind: said where you clicked it (Do Not Disturb or not: you just did it).
@@ -214,27 +216,32 @@ class NotificationCenter(QObject):
         tabs.sort(key=lambda t: id(t) not in current_space)
         return tabs[0] if tabs else None
 
-    def _place(self):
+    def _place(self, glide=False):
+        """`glide`: one came or went, so the others move to their new places (the window resized: they're put there)."""
         content = self.browser.content
         self._banners = [b for b in self._banners if not sip.isdeleted(b)]  # (a Little window went, and its with it)
         down = {}  # {what they're over: how far down the next goes}
         for banner in self._banners:
             over = banner.parentWidget()
             within = content.geometry() if over is content else over.rect()
-            corner = QPoint(within.width() - 12, 0)
+            covered = content.covered()[1] if hasattr(content, "covered") else 0  # (a sidebar out on the right)
+            corner = QPoint(within.width() - (covered if over is content else 0) - 12, 0)
             if over is self.browser.centralWidget():
-                corner = content.mapTo(over, QPoint(content.width() - 12, 0))
+                corner = content.mapTo(over, QPoint(content.width() - covered - 12, 0))
             y = down.get(over, 12)
             banner.adjustSize()
-            banner.move(corner.x() - banner.width(), corner.y() + y)
+            left = corner.x() - banner.width()
+            if y == 12:
+                y = prompt_fit.below_find(over, left, banner.width())
+            prompt_fit.put(banner, QPoint(left, corner.y() + y), glide)
             if not banner.isVisible():
                 motion.fade(banner, True, motion.NORMAL)  # new ones fade in; the rest just move down
             banner.raise_()
             down[over] = y + banner.height() + 8
 
-    def relayout(self):
+    def relayout(self, glide=False):
         if self._banners:
-            self._place()
+            self._place(glide)
 
     def clicked(self, banner):
         if (go := getattr(banner, "go", None)) is not None:
@@ -257,9 +264,9 @@ class NotificationCenter(QObject):
         self._live = [n for n in self._live if n is not banner.notification]
         if close_it:
             banner.notification.close()
-        banner.hide()
+        motion.leave(banner)
         banner.deleteLater()
-        self._place()
+        self._place(glide=True)
 
     # --- Unread badges ---------------------------------------------------------------------------
 
@@ -270,7 +277,7 @@ class NotificationCenter(QObject):
     def update_dock(self):
         total, dot = 0, False
         store = self.browser.store
-        for tab in list(store.favorites) + [t for s in store.spaces for t in walk_tabs(s.pinned)]:
+        for tab in list(store.favorites) + [t for s in store.everywhere for t in walk_tabs(s.pinned)]:
             count = getattr(tab, "unread", None) or getattr(tab, "app_unread", None)
             if count == "•":
                 dot = True

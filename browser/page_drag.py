@@ -12,9 +12,9 @@ import time
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, Qt
 from PyQt6.QtGui import QMouseEvent
-from PyQt6.QtWebEngineCore import QWebEngineScript
 from PyQt6.QtWidgets import QApplication
 
+from . import webengine
 from .features import Feature
 from .webview import DRAG_CALL
 
@@ -76,12 +76,7 @@ def add_script(profile):
     """Have this profile's pages say what's under a press (added once; a private window's profile too)."""
     if profile.scripts().find("eclipse-page-drag"):
         return
-    script = QWebEngineScript()
-    script.setName("eclipse-page-drag")
-    script.setSourceCode(SCRIPT)
-    script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
-    script.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
-    script.setRunsOnSubFrames(False)
+    script = webengine.script("eclipse-page-drag", SCRIPT)
     profile.scripts().insert(script)
 
 

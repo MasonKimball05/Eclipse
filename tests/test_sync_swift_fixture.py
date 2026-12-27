@@ -12,20 +12,20 @@ FIXTURE = Path(__file__).resolve().parent.parent / "native" / "EclipseKit" / "Te
 def build() -> dict:
     from browser import sync
     work = {"name": "Wörk  ‮ tricks\n", "color": "#3B82F6", "icon": "ph.briefcase",
-            "theme": {"colors": ["#3b82f6", "nope", "#f59e0b"], "intensity": 1.5, "mode": "dark", "grain": True,
+            "theme": {"colors": ["#3b82f6", "nope", "#f59e0b"], "intensity": 1.5, "mode": "dark", "grain": True, "texture": "paper", "texture_amount": 2,
                       "extra": 1},
             "pinned": [{"id": "t1", "url": "https://mail.example.com/inbox", "title": "Inbox", "custom_title": None},
                        {"id": "t2", "url": "javascript:alert(1)", "title": "Bad"},
                        {"type": "folder", "id": "f1", "name": "Docs \"quoted\" \\ back", "children": [
                            {"id": "t3", "url": "https://docs.example.com/a b", "title": "Has a space"},
                            {"id": "t4", "url": "https://docs.example.com/q3", "title": "Q3 plan – 💼",
-                            "custom_title": "Q3"}]},
+                            "custom_title": "Q3", "named": True}]},
                        {"type": "folder", "id": "f2", "name": "Feed", "live": {"kind": "feed",
                                                                                "url": "https://example.com/rss",
                                                                                "every": 30, "on": True}},
                        {"type": "folder", "id": "f3", "name": "Sneaky", "live": {"kind": "feed",
                                                                                  "url": "file:///etc/passwd"}}]}
-    home = {"name": "Home", "color": "red", "icon": "🏠", "theme": {"intensity": 0.25, "mode": "auto"}, "pinned": []}
+    home = {"name": "Home", "color": "red", "icon": "🏠", "theme": {"intensity": 0.25, "mode": "auto", "texture": "velvet", "texture_amount": True}, "pinned": []}
     mac = {"format": "eclipse-sync", "version": 1, "device": "mac-1", "name": "Studio", "written": 1730000000.5,
            "items": {"space:work": {"modified": 100.0, "data": work},
                      "favorites": {"modified": 90, "data": [{"id": "fav1", "url": "https://example.org", "title": "Ex"},

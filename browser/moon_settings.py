@@ -1,6 +1,8 @@
 # Settings → Moons: what a new Moon is like, whether they rest, and every Moon there is, in whichever Space, to hide,
 # show, rename or remove. (Drawn natively from this page's own rows: settings_native.py.)
 
+import sys
+
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -11,7 +13,7 @@ from .moon_kinds import REST_SETTING
 class MoonsPage(QWidget):
     def __init__(self, moons, settings):
         super().__init__()
-        from .moons import CLEAR_SETTING, PIN_SETTING, PINS
+        from .moons import CLEAR_SETTING, PIN_SETTING, PINS, UNSHARED_SETTING
         from .settings import _combo
         self.moons, self.settings = moons, settings
         kept = moons.window.store.settings
@@ -32,6 +34,10 @@ class MoonsPage(QWidget):
         settings._mirror(self.pin, pin)
         settings._mirror(self.clear, lambda: kept.get(CLEAR_SETTING) is True)
         settings._mirror(self.rest, lambda: kept.get(REST_SETTING, True) is not False)
+        self.unshared = QCheckBox()
+        self.unshared.setChecked(kept.get(UNSHARED_SETTING) is True)
+        self.unshared.toggled.connect(moons.set_unshared)
+        settings._mirror(self.unshared, lambda: kept.get(UNSHARED_SETTING) is True)
         self.every = QPushButton("Change Them All")
         self.every.clicked.connect(self._use_for_all)
         self.every_row = settings._row("The Moons you have", "Give every one of them these two choices as well.", self.every)
@@ -54,6 +60,13 @@ class MoonsPage(QWidget):
             settings._row("Let Moons rest", "A piece of a page that isn't changing keeps only its picture until it's "
                                             "time to look again. Turned off, every Moon's page stays loaded, which "
                                             "takes about as much memory as a tab each.", self.rest)]))
+        if sys.platform == "darwin":
+            v.addWidget(self._heading("Sharing Your Screen"))
+            v.addWidget(settings._card([
+                settings._row("Leave Moons out", "You see them, and the people you share your screen with don't. They're "
+                                                 "left out of recordings and screenshots too, your own as well. Hidden "
+                                                 "ones show no picture on the start page. A Moon's menu still shows while "
+                                                 "it's open, and so do the banners that tell you it changed.", self.unshared)]))
         v.addWidget(self._heading("Your Moons"))
         self.list = QVBoxLayout()
         self.list.setContentsMargins(0, 0, 0, 0)

@@ -1,6 +1,7 @@
 import ctypes
 import hashlib
 import logging
+import os
 import sys
 import threading
 from pathlib import Path
@@ -13,8 +14,8 @@ from PyQt6 import QtNetwork
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication
 
-from . import (backup, brand, crash, features, macos, shortcuts, space_share, spelling, storage, whats_new,
-               windows_system)
+from . import (backup, brand, crash, features, macos, saved_data, shortcuts, space_share, spelling, storage, whats_new,
+               linux_system, windows_system)
 from .external_links import OWN_SCHEME
 from .models import Store
 from .theme import DropdownLists
@@ -25,6 +26,7 @@ LINK_SCHEMES = ("http://", "https://", "file://", OWN_SCHEME + "://")  # (eclips
 # Local files worth opening as a page (Finder's "Open With"); anything else is ignored, since
 # macOS also turns plain command-line arguments (like a folder path) into "open" events
 OPENABLE_FILES = {".html", ".htm", ".xhtml", ".pdf", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".txt"}
+OWN_FILES = (space_share.SUFFIX, ".eclipse-constellation")  # (what people share: space_share.py, constellation_share.py)
 
 
 def _server_name() -> str:
@@ -33,7 +35,14 @@ def _server_name() -> str:
 
 
 def _links(args) -> list[str]:
-    return [a for a in args if a.lower().startswith(LINK_SCHEMES)]  # (HTTPS://… too, as open_link takes it)
+    """What was handed over: links (HTTPS://… too, as open_link takes it), and files people share, opened in Windows' Explorer."""
+    out = []
+    for given in args:
+        if given.lower().startswith(LINK_SCHEMES):
+            out.append(given)
+        elif given.lower().endswith(OWN_FILES) and os.path.isfile(given):
+            out.append(QUrl.fromLocalFile(os.path.abspath(given)).toString())
+    return out
 
 
 def _hand_off(links) -> bool:
@@ -71,7 +80,7 @@ class LinkReceiver(QObject):
             if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() == space_share.SUFFIX:
                 self.window.import_space_file(url.toLocalFile())  # (a Space someone shared)
                 return True
-            if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() not in OPENABLE_FILES:
+            if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() not in {*OPENABLE_FILES, *OWN_FILES}:
                 return True
             self.window.open_external(url.toString())
             return True
@@ -87,6 +96,8 @@ class LinkReceiver(QObject):
         """A link handed over on the command line or by a second launch: Eclipse's own, or a page."""
         if link.lower().startswith(OWN_SCHEME + "://"):
             self.app_link(QUrl(link))
+        elif link.lower().endswith(space_share.SUFFIX) and QUrl(link).isLocalFile():
+            self.window.import_space_file(QUrl(link).toLocalFile())
         else:
             self.window.open_external(link)
 
@@ -151,9 +162,17 @@ def run() -> int:
     QApplication.setApplicationDisplayName(brand.NAME)
     QApplication.setOrganizationName(brand.ORGANIZATION)
     features.before_app()  # (pbext://, for extension files, has to be known before the app starts)
+    features.before_pages()  # (a VPN extension that was on: its protection starts with Chromium, or not at all)
     spelling.prepare()  # where spell-check dictionaries live, also before the app starts
     macos.name_in_menu_bar(brand.NAME)
+    linux_system.choose_display()
+    linux_system.slim_scroll_bars()
+    QApplication.setDesktopFileName(linux_system.APP_ID)  # (Linux: whose windows these are, to its dock)
     app = QApplication(sys.argv)
+    if sys.platform == "linux":
+        from .linux_box import Dressed
+        linux_system.keep_font(app)
+        app.installEventFilter(dressed := Dressed(app))  # noqa: F841
     app.installEventFilter(dropdowns := DropdownLists(app))  # (every dropdown's list, styled like the menus)
     if sys.platform != "darwin":
         app.installEventFilter(tooltips := shortcuts.NativeTooltips(app))  # (tooltips with Windows' keys)
@@ -161,10 +180,15 @@ def run() -> int:
     links = _links(sys.argv[1:])
     if _hand_off(links):
         return 0
+    if not linux_system.may_open():  # (Linux: web pages can't be kept in their sandbox yet)
+        linux_system.explain()
+        return 1
     if sys.platform == "darwin":
         threading.Thread(target=_ready_network, name="network", daemon=True).start()
     if sys.platform == "win32":  # (Windows opens eclipse-browser:// links with this copy: windows_system.py)
         windows_system.register_url_scheme(OWN_SCHEME, brand.NAME)
+        for suffix, called in zip(OWN_FILES, ("Space", "Constellation")):
+            windows_system.register_file_type(suffix, f"{brand.NAME} {called}")
     QLocalServer.removeServer(_server_name())  # left behind if the last run crashed
     server = QLocalServer(app)
     server.listen(_server_name())
@@ -174,6 +198,7 @@ def run() -> int:
     except Exception:  # (never stops Eclipse opening: what's swapped in stays, the rest next time)
         logging.getLogger(__name__).exception("Couldn't finish restoring the backup")
         restored = None
+    saved_data.put_by_or_carry_on()  # (before a new version first touches what's saved)
     crashed = crash.start()  # did the last run quit properly? (and catch hard crashes from here on)
     profile = build_profile(app)
     store = Store(storage.session_path())

@@ -9,7 +9,7 @@ from browser.models import Space, Tab
 
 class Store:
     def __init__(self, *spaces):
-        self.spaces = spaces
+        self.spaces = self.everywhere = spaces
 
 
 def _space(name, *urls):

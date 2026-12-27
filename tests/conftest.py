@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -13,8 +15,22 @@ if "--live" not in sys.argv:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from PyQt6.QtCore import QStandardPaths  # noqa: E402
 from PyQt6.QtWebEngineWidgets import QWebEngineView  # noqa: E402,F401  (must load before the QApplication)
 from PyQt6.QtWidgets import QApplication  # noqa: E402
+
+# Your own folders: a temporary one stands in for each, in every test. (A PDF a test opened was left in the real
+# Downloads each time the tests ran.) Here, before the browser's modules load: some look the folder up as they do
+_real_location = QStandardPaths.writableLocation
+_places = QStandardPaths.StandardLocation
+_stand_in = Path(tempfile.mkdtemp(prefix="eclipse-home-"))
+STAND_INS = {place: _stand_in / place.name.removesuffix("Location") for place in (
+    _places.DownloadLocation, _places.DocumentsLocation, _places.DesktopLocation, _places.PicturesLocation,
+    _places.MoviesLocation, _places.MusicLocation)}
+for _folder in STAND_INS.values():
+    _folder.mkdir()
+QStandardPaths.writableLocation = staticmethod(
+    lambda place: str(STAND_INS[place]) if place in STAND_INS else _real_location(place))
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -75,7 +91,8 @@ def _shard(config, items):
     """Keep this run's share of the live tests: the longest first, each to the share with the least so far, by how
     long they took last time (every share works it out the same, so between them they run each test once)."""
     index, count = (int(n) for n in config.getoption("--shard").split("/"))
-    known = config.cache.get(DURATIONS, {})
+    frozen = os.environ.get("ECLIPSE_LIVE_DURATIONS")  # (the same for every share: tools/live_tests.py)
+    known = json.loads(Path(frozen).read_text()) if frozen else config.cache.get(DURATIONS, {})
     known = {nodeid: took for nodeid, took in known.items() if took >= 0.05}  # (a time that can't be real: unknown)
     usual = sorted(known.values())[len(known) // 2] if known else 2.0  # (a new test: a typical one's time)
     totals, mine = [0.0] * count, set()
@@ -96,6 +113,7 @@ def pytest_runtest_logreport(report):
 
 
 def pytest_sessionfinish(session):
+    shutil.rmtree(_stand_in, ignore_errors=True)
     if _took and session.config.cache is not None:
         known = session.config.cache.get(DURATIONS, {})
         known.update({nodeid: round(took, 2) for nodeid, took in _took.items()})
@@ -121,3 +139,11 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "tests/live/" in str(item.fspath).replace("\\", "/"):
             item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def qts_own_boxes(monkeypatch):
+    """The tests that answer Eclipse's questions answer Qt's boxes, on Linux as on the others (its own there, linux_box,
+    has tests of its own: with nobody to press it, one would wait for good)."""
+    from browser import linux_box
+    monkeypatch.setattr(linux_box, "ours", False)

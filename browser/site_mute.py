@@ -3,8 +3,8 @@
 # unmuted by itself, till it goes to another site and back.
 
 from PyQt6 import sip
-from PyQt6.QtWebEngineCore import QWebEnginePage
 
+from . import webengine
 from .features import Feature
 from .models import display_host
 from .zoom import zoom_key
@@ -64,7 +64,7 @@ class SiteMute(Feature):
 
     def _slept(self, page, state):
         """Awake again, it loads afresh: quiet from the start, if its site is."""
-        if state != QWebEnginePage.LifecycleState.Discarded and page in self._pages and self._pages[page]["ours"] \
+        if not webengine.is_asleep(page) and page in self._pages and self._pages[page]["ours"] \
                 and not page.isAudioMuted():
             self._mute(page, True)
 

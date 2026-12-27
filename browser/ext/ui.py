@@ -1,6 +1,8 @@
 # The extension runtime's windows: installing userscripts and extensions, the toolbar
 # popup an extension shows when you click it, and the Extensions page in Settings.
 
+import json
+import time
 from html import escape
 from pathlib import Path
 
@@ -9,18 +11,23 @@ from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QIcon
 from PyQt6.QtNetwork import QNetworkReply, QNetworkRequest
-from PyQt6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
-                             QLabel, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu,
+                             QPushButton, QVBoxLayout, QWidget)
 
-from .. import brand, screens
+from .. import brand, prompts, screens
+from ..arc_import import HAS_ARC
 from ..features import Feature
+from ..shortcuts import for_here
 from ..theme import stylesheet
 from ..webview import WebView
 from . import chrome, userscripts
+from . import install_dialog
+from .install_dialog import ExtensionDialog, missing_words
 from .patterns import match_pattern, matches
 
 POPUP_MIN = QSize(60, 30)
 POPUP_MAX = QSize(800, 600)  # Chrome's limits for a toolbar popup
+CLOSED_BY_PRESS_S = 0.4  # (its button pressed with its popup open: the press closes it, and letting go is the click)
 MEASURE = "[document.documentElement.scrollWidth, document.documentElement.scrollHeight]"
 
 
@@ -107,10 +114,22 @@ class Installer:
     def __init__(self, browser, host):
         self.browser = browser
         self.host = host
-        self.busy = False  # a Web Store install is downloading or waiting for an answer
+        self.busy = ""  # (the extension from the Web Store that's downloading or waiting for an answer: its ID)
+        self.store_changed = lambda: None  # (its page there says so: ExtensionsFeature.tell_store)
+
+    def _set_busy(self, ext_id):
+        self.busy = ext_id
+        self.store_changed()
 
     def _error(self, title, message):
-        QMessageBox.warning(self.browser, title, message)
+        prompts.tell(self._over(), title, message, warning=True)
+
+    def _over(self):
+        """What questions open over: Settings, if that's where you are, else the browser window."""
+        page = self.browser.feature("extensions").page
+        settings = page.settings if page is not None and not sip.isdeleted(page) else None
+        mirror = getattr(settings, "native_page", None)
+        return settings if mirror is not None and mirror.is_open() and not self.browser.isActiveWindow() else self.browser
 
     # Userscripts -------------------------------------------------------------------------
 
@@ -124,8 +143,12 @@ class Installer:
         path, _ = QFileDialog.getOpenFileName(self.browser, "Install Userscript", str(Path.home()),
                                               "Userscripts (*.user.js *.js)")
         if path:
-            self.offer_userscript(Path(path).read_text(encoding="utf-8", errors="replace"),
-                                  QUrl.fromLocalFile(path).toString())
+            try:
+                source = Path(path).read_text(encoding="utf-8", errors="replace")
+            except OSError as error:
+                self._error("Couldn't Read the Userscript", error.strerror or str(error))
+                return
+            self.offer_userscript(source, QUrl.fromLocalFile(path).toString())
 
     def offer_userscript(self, source, origin=""):
         if "==UserScript==" not in source:
@@ -133,26 +156,34 @@ class Installer:
             return
         script = userscripts.from_source(source, origin)
         existing = self.host.scripts.get(script.id)
-        dialog = UserscriptDialog(script, existing, self.browser.theme, self.browser)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        if existing is not None:
-            script.enabled = existing.enabled
-        self.fetch_requires_and_install(script)
 
-    def fetch_requires_and_install(self, script, quiet=False, remaining=None, loaded=()):
+        def answered(yes):
+            if yes:
+                if existing is not None:
+                    script.enabled = existing.enabled
+                self.fetch_requires_and_install(script)
+        if install_dialog.ask(self.browser, self._over(), install_dialog.script_state(script, existing), answered) is None:
+            answered(UserscriptDialog(script, existing, self.browser.theme, self.browser).exec() == QDialog.DialogCode.Accepted)
+
+    def fetch_requires_and_install(self, script, quiet=False, remaining=None, loaded=(), done=lambda installed: None,
+                                   wanted=lambda: True):
+        """`quiet`: an update, which says nothing. `done(installed)` once it's in, or couldn't be (or isn't `wanted`)."""
         # @require'd libraries are downloaded once, at install time, and run before the script
         remaining = list(script.requires) if remaining is None else remaining
         if not remaining:
+            if not wanted():
+                done(False)
+                return
             self.host.install_userscript(script, "\n;\n".join(loaded))
             if not quiet:
                 self.browser.toast(f"Installed “{script.name}” — reload a page it runs on to start it")
+            done(True)
             return
         url = remaining.pop(0)
         fetch(self.host.network, url,
               lambda data, _final: self.fetch_requires_and_install(
-                  script, quiet, remaining, [*loaded, data.decode("utf-8", errors="replace")]),
-              lambda message: self._error("Couldn't Install the Userscript",
+                  script, quiet, remaining, [*loaded, data.decode("utf-8", errors="replace")], done, wanted),
+              lambda message: done(False) if quiet else self._error("Couldn't Install the Userscript",
                                           f"A library it needs didn't download:\n{url}\n\n{message}"))
 
     def new_userscript(self):
@@ -162,55 +193,39 @@ class Installer:
 
     # Chrome extensions -------------------------------------------------------------------
 
-    def confirm_extension(self, ext, replacing=None) -> bool:
-        """Chrome's "Add …?" prompt: what the extension will be able to do, and what won't work here."""
-        perms = [p for p in ext.manifest.get("permissions", []) if isinstance(p, str)]
-        hosts = ext.manifest.get("host_permissions", []) + [p for p in perms if "://" in p or p == "<all_urls>"]
-        scripts = {m for cs in ext.manifest.get("content_scripts", []) for m in cs.get("matches", [])}
-        # The extension wrote its name and description: escaped, so they can't hide what follows
-        lines = [f"<b>{escape(ext.name)}</b> {escape(ext.version)}", escape(ext.description)]
-        if replacing is not None:
-            lines.append(f"<b>Replaces</b> the installed “{escape(replacing.name)}” {escape(replacing.version)}.")
-        sites = sorted(s for s in set(hosts) | scripts if isinstance(s, str))
-        if any(s in ("<all_urls>", "*://*/*", "https://*/*", "http://*/*") for s in sites):
-            lines.append("It can <b>read and change your data on all websites</b>.")
-        elif sites:
-            lines.append("It can read and change your data on: " + ", ".join(map(escape, sites[:6])) +
-                         (f" and {len(sites) - 6} more" if len(sites) > 6 else ""))
-        others = [p for p in perms if "://" not in p and p != "<all_urls>"]
-        if others:
-            lines.append("Permissions: " + ", ".join(map(escape, others)))
-        if ext.unsupported:
-            lines.append("<span style='color:#d97706'>May not fully work here: needs " +
-                         ", ".join(map(escape, ext.unsupported)) + ".</span>")
-        box = QMessageBox(QMessageBox.Icon.Question, "Add Extension", "<br><br>".join(l for l in lines if l),
-                          parent=self.browser)
-        box.setTextFormat(Qt.TextFormat.RichText)
-        add = box.addButton("Add Extension", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(add)
-        box.exec()
-        return box.clickedButton() is add
+    def confirm_extension(self, ext, replacing, answered):
+        """Chrome's "Add …?" prompt: what the extension will be able to do, and what won't work here. answered(yes)
+        comes later from the native one, before this returns from Qt's."""
+        if install_dialog.ask(self.browser, self._over(), install_dialog.extension_state(ext, replacing), answered) is None:
+            answered(ExtensionDialog(ext, replacing, self.browser.theme, self.browser).exec() == QDialog.DialogCode.Accepted)
 
-    def _install_archive(self, data, ext_id=""):
+    def _install_archive(self, data, ext_id="", done=lambda: None):
+        """`done`: once it's added, turned down, or couldn't be."""
         try:
             preview = chrome.archive_preview(data)
         except Exception as error:  # bad zip, missing manifest, …
+            done()
             self._error("Couldn't Add the Extension", str(error))
             return
         replacing = self.host.extensions.get(ext_id or chrome.local_id(preview.name))
-        if self.confirm_extension(preview, replacing):
+
+        def answered(yes):
             try:
-                self._installed(chrome.install_archive(data, ext_id))
+                if yes:
+                    self._installed(chrome.install_archive(data, ext_id))
             except Exception as error:
                 self._error("Couldn't Add the Extension", str(error))
+            finally:
+                done()
+        try:
+            self.confirm_extension(preview, replacing, answered)
+        except Exception:  # (never left saying "Downloading…")
+            done()
+            raise
 
     def _installed(self, ext_id):
         ext = self.host.add_extension(ext_id)
-        note = ""
-        if ext.unsupported:
-            note = f" (may not fully work: needs {', '.join(ext.unsupported[:3])})"
-        self.browser.toast(f"Added “{ext.name}”{note}")
+        self.browser.toast(f"Added “{ext.name}”")
         return ext
 
     def extension_folder(self):
@@ -223,48 +238,64 @@ class Installer:
             return
         try:
             preview = chrome.ChromeExtension.load("", Path(path))
-            if self.confirm_extension(preview, self.host.extensions.get(chrome.local_id(preview.name))):
-                self._installed(chrome.install_folder(Path(path)))
+            if (icon := preview.icon_file) is not None and icon.stat().st_size <= chrome.MAX_ICON:
+                preview.icon_data = icon.read_bytes()
         except (OSError, ValueError) as error:
             self._error("Couldn't Add the Extension", str(error))
+            return
+
+        def answered(yes):
+            try:
+                if yes:
+                    self._installed(chrome.install_folder(Path(path)))
+            except (OSError, ValueError) as error:
+                self._error("Couldn't Add the Extension", str(error))
+        self.confirm_extension(preview, self.host.extensions.get(chrome.local_id(preview.name)), answered)
 
     def extension_file(self):
         path, _ = QFileDialog.getOpenFileName(self.browser, "Install Extension", str(Path.home()),
                                               "Chrome extensions (*.crx *.zip)")
         if path:
-            self._install_archive(Path(path).read_bytes())  # a local extension: its file name proves nothing
-
-    def extension_from_store(self, text=None):
-        tab = self.browser.current_tab
-        if text is None and tab and "chromewebstore.google.com" in tab.url and chrome.web_store_id(tab.url):
-            text = tab.url  # already on the extension's store page
-        if text is None:
-            text, ok = QInputDialog.getText(self.browser, "Install from Chrome Web Store",
-                                            "Paste the extension's Chrome Web Store link (or its ID):")
-            if not ok:
+            try:
+                data = Path(path).read_bytes()
+            except OSError as error:
+                self._error("Couldn't Read the Extension", error.strerror or str(error))
                 return
+            self._install_archive(data)  # a local extension: its file name proves nothing
+
+    def open_store(self):
+        """The Chrome Web Store, in a tab: an extension's page there has our own button (host.STORE_BUTTON)."""
+        tab = self.browser.current_tab
+        if tab is None or QUrl(tab.url).host() != "chromewebstore.google.com":
+            self.browser.open_url(STORE)
+        self.browser.raise_()  # (Settings is a window of its own, in front)
+        self.browser.activateWindow()
+        self.browser.toast(f"Pick an extension, then press Add to {brand.NAME} on its page")
+
+    def extension_from_link(self):
+        prompts.ask_text(self._over(), "Add an Extension", "Its Chrome Web Store link, or its ID:",
+                         lambda text: self.extension_from_store(text) if text.strip() else None, action="Add")
+
+    def extension_from_store(self, text):
         ext_id = chrome.web_store_id(text)
         if ext_id is None:
             self._error("No Extension ID", "Couldn't find a 32-letter extension ID in that link.")
             return
         self.browser.toast("Downloading the extension…")
-        self.busy = True
+        self._set_busy(ext_id)
 
         def downloaded(data, _final):
-            try:
-                self._install_archive(data, ext_id)
-            finally:
-                self.busy = False
+            self._install_archive(data, ext_id, done=lambda: self._set_busy(""))
 
         def failed(message):
-            self.busy = False
+            self._set_busy("")
             self._error("Couldn't Download the Extension", message)
         fetch(self.host.network, chrome.web_store_download_url(ext_id), downloaded, failed)
 
     def import_from_arc(self):
         found = chrome.arc_extensions()
         if not found:
-            self._error("Nothing to Import", "No Arc extensions were found on this Mac.")
+            self._error("Nothing to Import", for_here("No Arc extensions were found on this Mac."))
             return
         added = []
         for ext_id, folder in found:
@@ -272,12 +303,12 @@ class Installer:
                 added.append(self.host.add_extension(chrome.install_folder(folder, ext_id)))
             except (OSError, ValueError):
                 continue
-        partial = [e.name for e in added if e.unsupported]
+        partial = [e.name for e in added if e.missing]
         message = f"Imported {len(added)} extension(s) from Arc."
         if partial:
             message += ("\n\nThese use Chrome features this browser doesn't have, so they may not work "
                         "(you can turn them off in Settings → Extensions):\n• " + "\n• ".join(partial))
-        QMessageBox.information(self.browser, "Imported from Arc", message)
+        prompts.tell(self._over(), "Imported from Arc", message)
 
 
 # --- The toolbar popup ---------------------------------------------------------------------------------
@@ -285,8 +316,11 @@ class Installer:
 class ExtensionPopup(QFrame):
     """An extension's default_popup, floating under the toolbar button like Chrome's."""
 
+    last_closed = ("", 0.0)  # (whose was the last to close, and when)
+
     def __init__(self, browser, ext, anchor: QPoint):
         super().__init__(browser, Qt.WindowType.Popup)
+        self.ext_id = ext.id
         self.setObjectName("ExtensionPopup")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.anchor = anchor
@@ -299,8 +333,16 @@ class ExtensionPopup(QFrame):
         self.resize(POPUP_MIN)
         self.view.loadFinished.connect(lambda ok: self._fit())
         self.view.page().windowCloseRequested.connect(self.close)
+        # As its page gets bigger, so does it: one that signs in or asks its server first (Proton Pass) was left the size
+        # of its loading screen, the rest cut off
+        self._bigger = QTimer(self, singleShot=True, interval=40, timeout=self._fit_late)
+        self.view.page().contentsSizeChanged.connect(lambda _size: self._bigger.start())
         self.view.load(QUrl(ext.url(ext.popup)))
         QTimer.singleShot(1500, self._show)  # a slow or broken popup still appears
+
+    def closeEvent(self, event):
+        ExtensionPopup.last_closed = (self.ext_id, time.monotonic())
+        super().closeEvent(event)
 
     def _fit(self):
         self.view.page().runJavaScript(MEASURE, 0, self._resize)
@@ -315,7 +357,8 @@ class ExtensionPopup(QFrame):
         if size:
             w = max(POPUP_MIN.width(), min(POPUP_MAX.width(), int(size[0])))
             h = max(POPUP_MIN.height(), min(POPUP_MAX.height(), int(size[1])))
-            self.resize(w, h)
+            if (w, h) != (self.width(), self.height()):
+                self.resize(w, h)
         self._show()
 
     def _show(self):
@@ -332,8 +375,8 @@ class ExtensionPopup(QFrame):
         self.move(x, y)
 
 
-def extensions_menu(browser, menu: QMenu):
-    """The puzzle-piece menu: each extension (click for its popup), then management."""
+def extensions_menu(browser, menu: QMenu, button=None):
+    """The puzzle-piece menu: each extension (click for its popup, under `button`), then more of them and management."""
     feature = browser.feature("extensions")
     host = feature.host
     theme = browser.theme
@@ -343,7 +386,12 @@ def extensions_menu(browser, menu: QMenu):
         badge = host.badge_text(ext, browser.current_tab.url if browser.current_tab else "")
         label = ext.name + (f"   [{badge}]" if badge else "")
         action = menu.addAction(icon, label)
-        action.triggered.connect(lambda _=False, e=ext: feature.click_extension(e))
+        action.triggered.connect(lambda _=False, e=ext: feature.click_extension(e, button))
+    for ext in (e for e in host.extensions.values() if not e.enabled):
+        icon = QIcon(str(ext.icon_file)) if ext.icon_file else qta.icon("ph.puzzle-piece", color=theme.panel_text)
+        menu.addAction(icon, f"{ext.name}  ·  Off", lambda: browser.open_settings("extensions"))
+    if not host.extensions:
+        menu.addAction("No extensions yet").setEnabled(False)
     scripts = [s for s in host.scripts.values() if s.enabled]
     if scripts:
         tab = browser.current_tab
@@ -354,8 +402,7 @@ def extensions_menu(browser, menu: QMenu):
                        f"{len(scripts)} userscript(s) on, none here").setEnabled(False)
         for script in here:
             menu.addAction("    " + script.name).setEnabled(False)
-    if exts or scripts:
-        menu.addSeparator()
+    menu.addSeparator()
     if exts:
         pins = menu.addMenu(qta.icon("ph.push-pin", color=theme.panel_text), "Pin to URL Bar")
         pinned = {e.id for e in feature.pinned_extensions()}
@@ -364,6 +411,8 @@ def extensions_menu(browser, menu: QMenu):
             action.setCheckable(True)
             action.setChecked(ext.id in pinned)
             action.triggered.connect(lambda _=False, e=ext: feature.toggle_pinned_extension(e))
+    menu.addAction(qta.icon("ph.storefront", color=theme.panel_text), "Browse New Extensions",
+                   feature.installer.open_store)
     menu.addAction(qta.icon("ph.gear-six", color=theme.panel_text), "Manage Extensions…",
                    lambda: browser.open_settings("extensions"))
 
@@ -451,6 +500,10 @@ def _runs_on(script, url) -> bool:
 
 # --- Settings → Extensions -------------------------------------------------------------------------------
 
+STORE_HOST = "chromewebstore.google.com"
+STORE = "https://chromewebstore.google.com/category/extensions"
+
+
 class ExtensionsPage(QWidget):
     def __init__(self, settings):
         super().__init__()
@@ -473,11 +526,13 @@ class ExtensionsPage(QWidget):
         add_script.setMenu(script_menu)
         add_ext = QPushButton("Add Extension  ▾")
         ext_menu = QMenu(add_ext)
-        ext_menu.addAction("From the Chrome Web Store…", lambda: self.installer.extension_from_store())
+        ext_menu.addAction("Open the Chrome Web Store", self.installer.open_store)
+        ext_menu.addAction("From a Store Link…", self.installer.extension_from_link)
         ext_menu.addAction("From a .crx or .zip File…", self.installer.extension_file)
         ext_menu.addAction("Load Unpacked Folder…", self.installer.extension_folder)
-        ext_menu.addSeparator()
-        ext_menu.addAction("Import from Arc", self.installer.import_from_arc)
+        if HAS_ARC:
+            ext_menu.addSeparator()
+            ext_menu.addAction("Import from Arc", self.installer.import_from_arc)
         add_ext.setMenu(ext_menu)
         actions.addWidget(add_script)
         actions.addWidget(add_ext)
@@ -522,9 +577,8 @@ class ExtensionsPage(QWidget):
         self.host.changed.connect(self.refresh)
 
     def _script_from_link(self):
-        url, ok = QInputDialog.getText(self, "Add Userscript", "Link to the .user.js file:")
-        if ok and url.strip():
-            self.installer.userscript_from_url(url.strip())
+        prompts.ask_text(self, "Add Userscript", "Link to the .user.js file:",
+                         lambda url: self.installer.userscript_from_url(url.strip()) if url.strip() else None, action="Add")
 
     @staticmethod
     def _clear(box):
@@ -580,8 +634,8 @@ class ExtensionsPage(QWidget):
 
     def _ext_row(self, ext) -> QWidget:
         detail = f"{ext.version}  ·  {ext.description}".strip(" ·")
-        if ext.unsupported:
-            detail += f"\n⚠︎ May not work fully: needs {', '.join(ext.unsupported)}"
+        if ext.missing:
+            detail += f"\nIt can't {missing_words(ext)} in {brand.NAME}"
         widgets = []
         if ext.options_page:
             widgets.append(self._button("Options", lambda: self.host.open_options(ext.id)))
@@ -590,14 +644,12 @@ class ExtensionsPage(QWidget):
         return self.settings._row(ext.name, detail, self._controls(*widgets))
 
     def _remove_script(self, script):
-        if QMessageBox.question(self, "Remove Userscript", f"Remove “{script.name}” and its saved data?") == \
-                QMessageBox.StandardButton.Yes:
-            self.host.remove_userscript(script.id)
+        prompts.confirm(self, "Remove Userscript", f"Remove “{script.name}” and its saved data?",
+                        lambda: self.host.remove_userscript(script.id), action="Remove", destructive=True)
 
     def _remove_ext(self, ext):
-        if QMessageBox.question(self, "Remove Extension", f"Remove “{ext.name}” and its saved data?") == \
-                QMessageBox.StandardButton.Yes:
-            self.host.remove_extension(ext.id)
+        prompts.confirm(self, "Remove Extension", f"Remove “{ext.name}” and its saved data?",
+                        lambda: self.host.remove_extension(ext.id), action="Remove", destructive=True)
 
 
 class ExtensionsFeature(Feature):
@@ -615,8 +667,13 @@ class ExtensionsFeature(Feature):
         self.updates = Updater(window, self.host, self.installer)  # daily update checks
         self._shortcuts = []
         self.host.changed.connect(self.install_shortcuts)
+        self._store_tabs = []  # (on an extension's page in the Web Store: they've asked how it is)
+        self.installer.store_changed = self.tell_store
+        self.host.changed.connect(self.tell_store)  # (removed in Settings, say)
         self.page = None    # (Settings' Extensions page, once it's been made)
         self.chip = None
+        self._chip_state = None  # (what fit_puzzle last showed)
+        self._pinned_shown = []  # (whose buttons update_pill last made)
 
     def shutdown(self):
         self.host.shutdown()
@@ -658,10 +715,61 @@ class ExtensionsFeature(Feature):
             return False
         # "Add to Eclipse" on a Chrome Web Store page: only our button knows the secret, and only on the store
         prefix = self.host.store_prefix
-        if (message.startswith(prefix) and QUrl(tab.url).host() == "chromewebstore.google.com"
-                and not self.installer.busy):
-            self.installer.extension_from_store(message[len(prefix):])
+        if message.startswith(prefix) and QUrl(tab.url).host() == STORE_HOST:
+            said = message[len(prefix):]
+            if said.startswith("?"):
+                self._store_tabs = [t for t in self._store_tabs if t is not tab] + [tab]
+                self._tell(tab)
+            elif said.startswith("!"):
+                self._store_menu(tab, said[1:].partition("|")[0])
+            elif not self.installer.busy:
+                self.installer.extension_from_store(said)
         return True
+
+    def _store_menu(self, tab, at):
+        """Its button, clicked once it's here. `at`: under the button, in the page ("x,y")."""
+        ext = self.host.extensions.get(chrome.web_store_id(tab.url))
+        if ext is None or tab.view is None:
+            self.tell_store()
+            return
+        try:
+            x, y = (int(n) for n in at.split(","))
+        except ValueError:
+            x = y = 0
+        zoom = tab.view.zoomFactor()
+        menu = self.window._menu()
+        self.fill_store_menu(menu, ext)
+        menu.exec(tab.view.mapToGlobal(QPoint(round(x * zoom), round(y * zoom))))
+
+    def fill_store_menu(self, menu, ext):
+        self.window._act(menu, "ph.arrows-clockwise", "Check for Updates", lambda: self.updates.check_one(ext))
+        menu.addSeparator()
+        self.window._act(menu, "ph.trash", "Uninstall…", lambda: self.uninstall(ext))
+
+    def uninstall(self, ext):
+        def go():
+            self.host.remove_extension(ext.id)
+            self.window.toast(f"Uninstalled “{ext.name}”")
+        prompts.confirm(self.window, "Uninstall Extension", f"Uninstall “{ext.name}” and remove its saved data?", go,
+                        action="Uninstall", destructive=True)
+
+    def store_state(self, url) -> str:
+        """How the extension whose Web Store page this is stands."""
+        ext_id = chrome.web_store_id(url)
+        return "downloading" if ext_id and ext_id == self.installer.busy else "added" if ext_id in self.host.extensions else ""
+
+    def tell_store(self):
+        self._store_tabs = [t for t in self._store_tabs if t.view is not None and not sip.isdeleted(t.view)
+                            and t.view.url().host() == STORE_HOST]
+        for tab in self._store_tabs:
+            self._tell(tab)
+
+    def _tell(self, tab):
+        from .host import ISOLATED
+        if tab.view is None or sip.isdeleted(tab.view):
+            return
+        url = tab.view.url().toString(QUrl.ComponentFormattingOption.FullyEncoded)
+        tab.view.page().runJavaScript(f"window.eclipseStoreState?.(location.href, {json.dumps(self.store_state(url))})", ISOLATED)
 
     # --- The puzzle piece and pinned extensions ----------------------------------------------------------
 
@@ -700,17 +808,27 @@ class ExtensionsFeature(Feature):
         if self.chip is None:
             return
         window, host = self.window, self.host
+        url = tab.url if tab else ""
+        pinned = self.pinned_extensions() if host.extensions or host.scripts else []
+        # Only their numbers, where they're the same ones: made again each time one changed, a click on one half way
+        # through (as a page loads, and an ad blocker counts) went nowhere
+        these = [(e.id, e.name, str(e.icon_file), window.theme.accent.name()) for e in pinned]
+        if pinned and these == self._pinned_shown:
+            for ext, button in zip(pinned, self.pinned_buttons):
+                button.setText(host.badge_text(ext, url))
+            self._update_puzzle(url, pinned)
+            return
+        self._pinned_shown = these
         for button in self.pinned_buttons:
             button.hide()
             button.setParent(None)
             button.deleteLater()
         self.pinned_buttons = []
         if not host.extensions and not host.scripts:
-            self.chip.hide()
-            window.sidebar.fit_pill()
+            self.puzzle.setText("")
+            self._chip_state = None
+            self.fit_puzzle()
             return
-        url = tab.url if tab else ""
-        pinned = self.pinned_extensions()
         for ext in pinned:
             button = QToolButton()
             button.setObjectName("ExtButton")
@@ -724,13 +842,31 @@ class ExtensionsFeature(Feature):
             button.clicked.connect(lambda _=False, e=ext, b=button: self.click_extension(e, b))
             self.pinned_row.addWidget(button)
             self.pinned_buttons.append(button)
+        self._update_puzzle(url, pinned)
+
+    def _update_puzzle(self, url, pinned):
+        window, host = self.window, self.host
         # The puzzle piece shows a badge only for extensions that aren't pinned (those show their own)
         badge = next((b for b in (host.badge_text(e, url) for e in host.extensions.values()
                                   if e.enabled and e not in pinned) if b), "")
+        import qtawesome as qta
         self.puzzle.setIcon(qta.icon("ph.puzzle-piece", color=_alpha(window.theme.text, 0.55)))
         self.puzzle.setText(badge)
-        self.chip.show()
-        window.sidebar.fit_pill()
+        self._chip_state = None
+        self.fit_puzzle()
+
+    def fit_puzzle(self):
+        """The address's puzzle piece, unless the sidebar's is out (sidebar_buttons.py) and this has no badge to show."""
+        if self.chip is None:
+            return
+        names = self.window.feature("space_name")
+        puzzle = bool(self.puzzle.text()) or names is None or names.extensions_button() is None
+        chip = bool(self.host.extensions or self.host.scripts) and (puzzle or bool(self.pinned_buttons))
+        if (puzzle, chip) != self._chip_state:
+            self._chip_state = (puzzle, chip)
+            self.puzzle.setVisible(puzzle)
+            self.chip.setVisible(chip)
+            self.window.sidebar.fit_pill()
 
     def show_menu(self, pos):
         menu = self.window._menu()
@@ -758,9 +894,14 @@ class ExtensionsFeature(Feature):
     def click_extension(self, ext, button=None):
         from PyQt6.QtCore import QPoint
         window = self.window
+        whose, when = ExtensionPopup.last_closed
+        if button is not None and whose == ext.id and time.monotonic() - when < CLOSED_BY_PRESS_S:
+            return  # (its popup was open: this is the click that put it away, as in Chrome)
         self.host.grant_active_tab(ext.id, window.current_tab)  # (activeTab: you invoked it, on this tab)
         if ext.popup:
-            button = button or self.puzzle
+            if button is None:
+                names = window.feature("space_name")
+                button = (names.extensions_button() if names is not None else None) or self.puzzle
             anchor = button.mapToGlobal(QPoint(0, button.height() + 4))
             ExtensionPopup(window, ext, anchor)  # shows itself once sized
         else:  # no popup: the extension handles the click itself (chrome.action.onClicked)
@@ -811,9 +952,9 @@ class ExtensionsFeature(Feature):
     def commands(self):
         window = self.window
         return [("Extensions & Userscripts", "ph.puzzle-piece", lambda: window.open_settings("extensions")),
-                ("Install Extension from Chrome Web Store", "ph.puzzle-piece",
-                 lambda: self.installer.extension_from_store()),
-                ("Import Extensions from Arc", "ph.arrow-square-in", self.installer.import_from_arc)]
+                ("Add Extensions from the Chrome Web Store", "ph.puzzle-piece", self.installer.open_store),
+                ("Import Extensions from Arc", "ph.arrow-square-in", self.installer.import_from_arc),
+                *self.host.vpn.commands()]
 
     def settings_pages(self):
         return [("extensions", "ph.puzzle-piece", "Extensions", self._page, "shortcuts")]

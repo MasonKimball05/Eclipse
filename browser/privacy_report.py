@@ -9,10 +9,11 @@
 import datetime
 import html
 
-from PyQt6.QtCore import Qt, QTimer, QUrl
+from PyQt6 import sip
+from PyQt6.QtCore import QObject, Qt, QTimer, QUrl
 from PyQt6.QtWidgets import QDialogButtonBox, QTextBrowser, QVBoxLayout, QWidget
 
-from . import storage
+from . import native, storage
 from .adblock import _site
 from .features import Feature
 from .models import display_host
@@ -141,6 +142,42 @@ def report_html(report: dict, site: str | None) -> str:
     return "".join(parts)
 
 
+def report_state(report: dict, site: str | None) -> dict:
+    """The same for the native window (native/Sources/SmallPages.swift)."""
+    total, cleaned = sum(report["trackers"].values()), report["cleaned"]
+    companies: dict[str, dict] = {}
+    for tracker, n in report["trackers"].items():
+        company = companies.setdefault(owner(tracker), {"count": 0, "sites": set()})
+        company["count"] += n
+        company["sites"].add(tracker)
+    empty = ""
+    if not total and not cleaned:
+        empty = "Nothing blocked yet." + (" Trackers this site tries to load will show here." if site else "")
+    of = f" from {len(companies)} compan{'y' if len(companies) == 1 else 'ies'}" if total else ""
+    return {"where": f"The last {DAYS} days, {f'on {site}' if site else 'across every site'}.", "empty": empty,
+            "total": f"{total:,}", "total_words": f"tracker{'' if total == 1 else 's'} blocked{of}",
+            "cleaned": f"{cleaned:,}" if cleaned else "",
+            "cleaned_words": f"link{'' if cleaned == 1 else 's'} had tracking taken off before opening",
+            "companies": [{"name": name, "count": c["count"],
+                           "detail": ", ".join(sorted(c["sites"])[:4]) if c["sites"] != {name} else ""}
+                          for name, c in sorted(companies.items(), key=lambda c: -c[1]["count"])[:25]],
+            "sites": [{"name": where, "count": n, "detail": ""}
+                      for where, n in sorted(report["sites"].items(), key=lambda s: -s[1])[:15]] if site is None else []}
+
+
+class NativeReport(QObject):
+    """The report in a window drawn by SwiftUI."""
+
+    def __init__(self, browser, site):
+        super().__init__(browser)
+        self.page = native.NativePage({
+            "page": "privacy_report", "title": f"Privacy Report · {site}" if site else "Privacy Report", "width": 520,
+            "height": 620, "min_width": 420, "min_height": 360,
+            **report_state(browser.feature("privacy_report").log.report(site), site), **native.theme_state(browser.theme)}, self)
+        self.page.action.connect(lambda name, _: self.page.close() if name == "close" else None)
+        self.page.closed.connect(self.deleteLater)
+
+
 class ReportWindow(FadesIn, QWidget):
     def __init__(self, browser, site):
         super().__init__(None, Qt.WindowType.Window)
@@ -149,6 +186,7 @@ class ReportWindow(FadesIn, QWidget):
         self.setStyleSheet(stylesheet(browser.theme))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(520, 600)
+        self.setMinimumSize(420, 360)  # (as the native one)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 18, 22, 14)
         self.text = QTextBrowser()
@@ -175,7 +213,13 @@ class PrivacyReportFeature(Feature):
         self.shown = None
 
     def show(self, site=None):
-        """The report for a site (None: every site)."""
+        """The report for a site (None: every site), as it is now: one that's still open gives way to it."""
+        if self.shown is not None and not sip.isdeleted(self.shown):
+            (self.shown.page if isinstance(self.shown, NativeReport) else self.shown).close()
+        if native.available():
+            self.shown = NativeReport(self.window, site)
+            if self.shown.page.id:
+                return self.shown
         self.shown = ReportWindow(self.window, site)
         self.shown.show()
         return self.shown

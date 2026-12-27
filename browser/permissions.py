@@ -12,14 +12,16 @@
 # allowed or blocked can be changed in Site Controls (the shield in the URL pill) or in
 # Settings → Privacy.
 
-from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
+from PyQt6 import sip
+from PyQt6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, QUrl
 from PyQt6.QtWebEngineCore import QWebEnginePermission, QWebEngineProfile
 from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget, QPushButton,
                              QTabWidget, QVBoxLayout)
 
 import qtawesome as qta
 
-from . import motion, prompt_keys
+from . import motion, prompt_fit, prompt_keys, webengine
+from .shortcuts import for_here
 from .theme import stylesheet
 
 T = QWebEnginePermission.PermissionType
@@ -33,7 +35,7 @@ KINDS = {
     T.Geolocation: ("know your location", "ph.map-pin"),
     T.Notifications: ("show notifications", "ph.bell"),
     T.ClipboardReadWrite: ("see what you copy", "ph.clipboard-text"),
-    T.LocalFontsAccess: ("use the fonts installed on this Mac", "ph.text-aa"),
+    T.LocalFontsAccess: (for_here("use the fonts installed on this Mac"), "ph.text-aa"),
 }
 # Answers we remember ourselves (Qt forgets them); screen sharing deliberately isn't one of them
 REMEMBERED = {T.MediaAudioCapture, T.MediaVideoCapture, T.MediaAudioVideoCapture}
@@ -84,9 +86,6 @@ class PermissionPrompt(QFrame):
         super().__init__(host)
         self.manager, self.view, self.host_widget, self.origin = manager, view, host, origin
         self.setObjectName("PermissionPrompt")
-        row = QHBoxLayout(self)
-        row.setContentsMargins(12, 8, 8, 8)
-        row.setSpacing(10)
         self.icon = QLabel()
         self.text = QLabel()
         self.text.setTextFormat(Qt.TextFormat.RichText)
@@ -104,16 +103,18 @@ class PermissionPrompt(QFrame):
         deny.clicked.connect(lambda: manager.answer(self, False))
         allow.clicked.connect(lambda: manager.answer(self, True))
         close.clicked.connect(lambda: manager.dismiss(self))
-        row.addWidget(self.icon)
-        row.addWidget(self.text, 1)
-        row.addWidget(deny)
-        row.addWidget(allow)
-        row.addWidget(close)
+        self.words, self.buttons = QHBoxLayout(), QHBoxLayout()
+        for part, widgets in ((self.words, (self.icon, self.text)), (self.buttons, (deny, allow, close))):
+            part.setSpacing(10)
+            for widget in widgets:
+                part.addWidget(widget, 1 if widget is self.text else 0)
+        prompt_fit.rows(self, self.words, self.buttons)
         # One timer, started again by every new question, so an earlier one can't arm a later one
         # (a method, not a lambda holding self: that made a cycle the garbage collector could take apart while the
         # timer still ran, and its next tick then called into freed memory)
         self._arm = QTimer(self, singleShot=True, interval=ARM_MS, timeout=self._armed)
         host.installEventFilter(self)
+        prompt_fit.make_way(self, host)
 
     def _armed(self):
         self.allow.setEnabled(True)
@@ -126,28 +127,23 @@ class PermissionPrompt(QFrame):
             self.allow.setEnabled(False)
             self._arm.start()
         host = QUrl(self.origin).host().removeprefix("www.") or "This page"
-        self.text.setText(f"<b>{host}</b> wants to {describe(types)}")
+        self.text.setText(f"<b>{prompt_fit.breakable(host)}</b> wants to {describe(types)}")
         icon = KINDS.get(min(types, key=lambda t: t.value), ("", "ph.shield-check"))[1]
         self.icon.setPixmap(qta.icon(icon, color=self.manager.browser.theme.accent_text).pixmap(20, 20))
         self.place()
 
     def place(self):
-        width = min(560, self.host_widget.width() - 40)
-        self.setFixedWidth(max(width, 280))
-        # (adjustSize() guesses a wrapped label's height too generously: the layout knows, at this width)
-        height = self.layout().heightForWidth(self.width())
-        if height > 0:
-            self.setFixedHeight(height)
-        else:
-            self.adjustSize()
-        self.move((self.host_widget.width() - self.width()) // 2, 12)
+        start, room = prompt_fit.clear(self.host_widget)
+        prompt_fit.fit(self, self.words, self.buttons, self.icon, max(min(560, room - 40), 280))
+        left = start + (room - self.width()) // 2
+        prompt_fit.put(self, QPoint(left, prompt_fit.below_find(self.host_widget, left, self.width())))
         # The page area is shared by every tab: only show while the asking tab is the one on screen
-        if self.view.isVisible() and not self.isVisible() and not getattr(self, "_shown_once", False):
+        if webengine.in_sight(self.view) and not self.isVisible() and not getattr(self, "_shown_once", False):
             self._shown_once = True
             motion.fade(self, True, motion.NORMAL)
             prompt_keys.shown(self)  # (VoiceOver says it; ⌥⇧⌘A reaches it)  # the first time, it eases in
         else:
-            self.setVisible(self.view.isVisible())
+            self.setVisible(webengine.in_sight(self.view))
         self.raise_()
 
     def eventFilter(self, obj, event):
@@ -210,6 +206,7 @@ class PermissionManager(QObject):
         self.browser = browser
         self._waiting: dict[int, list] = {}      # id(view) → [(view, permission), …] not answered yet
         self._prompts: dict[int, PermissionPrompt] = {}
+        self._asked_on: dict[int, str] = {}      # id(view) → the site its page was on when it asked
         self._capturing: set[int] = set()       # id(view) of pages given the camera, microphone or screen
 
     @property
@@ -225,6 +222,17 @@ class PermissionManager(QObject):
         page.permissionRequested.connect(lambda permission, v=view: self._requested(v, permission))
         page.desktopMediaRequested.connect(lambda request, v=view: self._pick_screen(v, request))
         view.destroyed.connect(lambda _=None, key=id(view): self._forget(key))
+        page.urlChanged.connect(lambda url, v=view: self._moved(v, url))
+
+    def _moved(self, view, url):
+        """Another site's page now: what the last one asked for goes with it. (Its question stayed up over the next site,
+        and Allow there was for the one you'd left.)"""
+        asked = self._asked_on.get(id(view))
+        if asked is None or asked == origin_key(url):
+            return  # (the same site: an app moving about in itself, still asking)
+        self._waiting.pop(id(view), None)
+        self._asked_on.pop(id(view), None)
+        self._close_prompt(id(view))
 
     def is_capturing(self, view) -> bool:
         """Whether the page was given the camera, microphone or a screen (so it shouldn't be put to sleep)."""
@@ -267,7 +275,8 @@ class PermissionManager(QObject):
         if any(origin_key(p.origin()) == origin and p.permissionType() == kind for _v, p in waiting):
             return  # already asking
         waiting.append((view, permission))
-        if view.isVisible():
+        self._asked_on[id(view)] = origin_key(view.page().url())
+        if webengine.in_sight(view):
             self._show(view)
         else:
             tab = next((t for t in self.browser.store.all_tabs() if t.view is view), None)
@@ -277,8 +286,9 @@ class PermissionManager(QObject):
     def flush(self, view):
         """A view just came on screen: ask about anything it requested while hidden, and hide the
         prompts of the tabs that went off screen."""
-        for prompt in self._prompts.values():
-            prompt.setVisible(prompt.view.isVisible())
+        for prompt in list(self._prompts.values()):
+            if not sip.isdeleted(prompt) and not sip.isdeleted(prompt.view):
+                prompt.setVisible(webengine.in_sight(prompt.view))
         if view is not None and self._waiting.get(id(view)):
             self._show(view)
 
@@ -342,11 +352,12 @@ class PermissionManager(QObject):
         prompt = self._prompts.pop(key, None)
         if prompt is not None:
             prompt.host_widget.removeEventFilter(prompt)
-            prompt.hide()  # (gone now, not when Qt next gets round to deleting it)
+            motion.leave(prompt)  # (gone now, not when Qt next gets round to deleting it)
             prompt.deleteLater()
 
     def _forget(self, key):
         self._waiting.pop(key, None)
+        self._asked_on.pop(key, None)
         self._capturing.discard(key)
         self._close_prompt(key)
 

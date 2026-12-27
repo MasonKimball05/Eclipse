@@ -88,7 +88,7 @@ def test_listening_marks_the_sentence_and_goes_on_in_another_tab(window, site):
     assert labels[:2] == ["Go to Article", "Play"] and "Speed" in labels and labels[-1] == "Stop"
     listener.choose_rate(0.25)
     assert listener.paused and listener.speech.rate() == 0.25  # (chosen while paused: it doesn't start talking)
-    reader.step_size(1)  # (drawn again: marked again)
+    reader.render()  # (drawn again: marked again)
     assert wait_until(lambda: run_js(reader.view, marked) == listener.sentences[listener.at]["text"], 5)
     article = window.current_tab
     open_page(window, f"{site}/index.html")
@@ -175,7 +175,7 @@ def test_the_native_library_lists_read_later(window, site, monkeypatch):
     window.open_library("later")
     library = window._library
     state = library.page.state()
-    assert [s["key"] for s in state["sections"]] == ["history", "later", "archive", "notes", "answers"]
+    assert [s["key"] for s in state["sections"]] == ["history", "later", "constellations", "archive", "notes", "answers"]
     assert [(e["title"], e["subtitle"]) for e in state["entries"]] == [("Something to read", "example.com · Link only")]
     shots = os.environ.get("NATIVE_SHOTS")
     if shots:
@@ -184,3 +184,44 @@ def test_the_native_library_lists_read_later(window, site, monkeypatch):
     library._act("remove", {"id": state["entries"][0]["id"]})
     assert not later.list.items and library.page.state()["entries"] == []
     library.close()
+
+
+def test_an_empty_librarys_title_stays_at_the_top(window):
+    from browser.library import LibraryWindow
+    library = LibraryWindow(window)
+    library.resize(900, 680)
+    for section in ("notes", "answers", "archive", "history"):
+        library.open(section)
+        pause(0.1)
+        inside = library.search.mapTo(library, library.search.rect().topLeft()).y()
+        assert inside < 110, section
+        assert library.clear_btn.isHidden() or library.clear_btn.width() < 200, section
+    library.close()
+
+
+def test_the_librarys_search_box_stays_put_and_its_chosen_row_can_be_read(window):
+    from PyQt6.QtGui import QColor
+    from browser.library import ENTRY, LibraryWindow
+    from browser.theme import contrast
+    window.feature("constellations").store.new("Biology paper", "mla", {"sources": 4})
+    library = LibraryWindow(window)
+    library.resize(900, 680)
+    library.show()
+    places = set()
+    for section in ("notes", "answers", "archive", "history", "constellations"):
+        library.open(section)
+        pause(0.1)
+        places.add(library.search.y())
+    assert len(places) == 1  # (Empty Archive… beside the title pushed it down)
+    row = next(i for i in range(library.list.count()) if library.list.item(i).data(ENTRY))
+    library.list.setCurrentRow(row)
+    pause(0.1)
+    at = library.list.visualItemRect(library.list.item(row))
+    shown = library.list.viewport().grab().toImage()
+    scale, accent = shown.devicePixelRatio(), QColor(window.theme.accent)
+    icon = [shown.pixelColor(round((at.left() + 12 + x) * scale), round((at.center().y() - 8 + y) * scale))
+            for x in range(16) for y in range(16)]
+    assert max(contrast(c, accent) for c in icon) > 0.6 * contrast(QColor(window.theme.on_accent), accent)
+    library.close()
+    for one in list(window.feature("constellations").store.all()):
+        window.feature("constellations").delete(one)

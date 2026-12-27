@@ -5,16 +5,19 @@
 # pictures, and say here why they can't be made. The pictures are drawn by what draws the real ones (Drawn), with made-up
 # words in them: nothing's looked up for them, nor anything of yours shown.
 
+import datetime
 import re
 from types import SimpleNamespace
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QRectF, QSize, Qt
+from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
                              QWidget)
 
+from . import screens
 from .answers import find_zone
+from .days import day_and_name
 from .downloads import find_tool
 from .moon_native import WIDE, Drawn, Eclipse, GitHubChecks, StatusPage, timer_seconds
 from .moon_yours import NextEvent
@@ -22,7 +25,7 @@ from .motion import FadesIn
 from .models import display_host
 from .theme import stylesheet
 
-ACROSS = 3
+ACROSS = 3  # (one more if they'd be over three rows: taller, what they ask was off the foot of a small screen)
 PICTURE = QSize(190, 100)
 NAME = 26  # (the room for its name, under the picture)
 RADIUS = 10
@@ -30,26 +33,28 @@ LENGTHS = (5, 10, 25, 60)  # minutes
 
 # (kind, its name, a face for its picture)
 SORTS = [
-    ("timer", "Timer", {"icon": "ph.timer", "title": "10 min timer", "big": "6:24", "done": 0.36}),
-    ("weather", "Weather", {"icon": "ph.cloud-sun", "title": "Boston", "big": "72°", "small": "Partly Cloudy · 78° / 61°"}),
+    ("timer", "Timer", {"icon": "ph.timer", "title": "10 min timer", "big": "6:24", "small": "Ends at 3:45 PM", "done": 0.36}),
+    ("weather", "Weather", {"icon": "ph.cloud-sun", "title": "Boston", "big": "72° Partly Cloudy", "small": "High 78° · Low 61°"}),
     ("clock", "Clock", {"icon": "ph.clock", "title": "Tokyo", "big": "9:41 AM", "small": "Friday · 14 hours ahead"}),
+    ("countdown", "Countdown", {"icon": "ph.calendar-check", "title": "Biology paper", "big": "23 Days", "small": "Friday, Jan 15"}),
     ("note", "Note", {"icon": "ph.note-pencil", "title": "Note", "text": "Milk, eggs, coffee\nCall about the bike",
                       "tone": "plain"}),
-    ("downloads", "Downloads", {"icon": "ph.download-simple", "title": "Holiday Photos.zip", "big": "64%",
-                                "small": "2 minutes left", "done": 0.64}),
+    ("downloads", "Downloads", {"icon": "ph.download-simple", "title": "Downloading", "big": "Holiday Photos.zip",
+                                "small": "Downloading 64%", "done": 0.64}),
     ("eclipse", "Eclipse", None),  # (the real one: it's the same for everybody)
     ("event", "Next Event", {"icon": "ph.calendar-blank", "title": "Up Next", "big": "Lunch with Sam",
                              "small": "12:30 PM · in 40 minutes"}),
-    ("status", "Service Status", {"icon": "ph.heartbeat", "title": "A Service", "big": "All Working", "tone": "good",
-                                  "rows": [("good", "Website", ""), ("good", "Sign In", "")]}),
-    ("github", "GitHub Checks", {"icon": "ph.github-logo", "title": "you/your-app", "big": "4 Passed", "tone": "good",
-                                 "rows": [("good", "Tests", ""), ("good", "Build", "")]}),
+    ("status", "Service Status", {"icon": "ph.heartbeat", "title": "A Service", "big": "Minor Outage", "tone": "busy",
+                                  "rows": [("busy", "Sign In", "Slow")]}),
+    ("github", "GitHub Checks", {"icon": "ph.github-logo", "title": "your-app", "big": "1 Failing", "tone": "bad",
+                                 "small": "main · A new icon", "rows": [("bad", "Tests", "")]}),
 ]
 # (what it asks, what's in the box till you type, what's under it)
 ASKS = {
     "timer": ("How long?", "10, 1h 30m, 90s", ""),
     "weather": ("Where?", "Boston, or Paris, France", "Looked up with Open-Meteo."),
     "clock": ("Where?", "Tokyo", ""),
+    "countdown": ("To what, and which day?", "Biology paper, Jan 15", ""),
     "status": ("Which status page?", "status.example.com", "Works with the status pages most services use."),
     "github": ("Which repo, or pull request?", "owner/repo, or its address", "Asked for through GitHub's command line tool, gh."),
 }
@@ -59,11 +64,16 @@ def understood(kind, typed) -> tuple[dict | None, str]:
     """What's typed for one of ASKS: (its `what`, ""), or (None, what's wrong with it)."""
     typed = " ".join(typed.split())
     if not typed:
-        return None, {"timer": "Say how long first", "status": "Type its address first",
+        return None, {"timer": "Say how long first", "countdown": "Say which day first", "status": "Type its address first",
                       "github": "Type the repo first"}.get(kind, "Type a place first")
     if kind == "timer":
         seconds = timer_seconds(typed)
         return ({"seconds": seconds, "left": seconds}, "") if seconds else (None, "Try 10, 1h 30m or 90s (100 hours at most)")
+    if kind == "countdown":
+        day, name = day_and_name(typed)
+        if day and day < datetime.date.today().isoformat():
+            return None, "That day has gone"
+        return ({"day": day, "of": name}, "") if day else (None, "Put the day in it, as Jan 15, 1/15 or 2027-01-15")
     place = typed.title() if typed.islower() else typed
     if kind == "weather":
         return {"place": place}, ""
@@ -87,6 +97,7 @@ class Sort(QAbstractButton):
         self.panel, self.kind = panel, kind
         self.setText(name)
         self.setAccessibleName(f"New {name} Moon")
+        self.setProperty("own_focus", True)
         self.setCheckable(kind in ASKS)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(PICTURE.width() + 8, PICTURE.height() + 8 + NAME)
@@ -177,12 +188,13 @@ class NewMoonPanel(FadesIn, QWidget):
         grid = QGridLayout()
         grid.setSpacing(6)
         self.sorts = {}
-        for kind, name, face in SORTS:
-            if kind == "event" and not NextEvent.can_be(self.window_) or kind == "github" and find_tool("gh") is None:
-                continue
+        there = [sort for sort in SORTS if not (sort[0] == "event" and not NextEvent.can_be(self.window_) or
+                                                sort[0] == "github" and find_tool("gh") is None)]
+        across = max(ACROSS, -(-len(there) // 3))
+        for kind, name, face in there:
             sort = self.sorts[kind] = Sort(self, kind, name, face)
             sort.clicked.connect(lambda _on=False, k=kind: self.choose(k))
-            grid.addWidget(sort, (len(self.sorts) - 1) // ACROSS, (len(self.sorts) - 1) % ACROSS)
+            grid.addWidget(sort, (len(self.sorts) - 1) // across, (len(self.sorts) - 1) % across)
         v.addLayout(grid)
 
         self.question = QFrame()
@@ -244,6 +256,16 @@ class NewMoonPanel(FadesIn, QWidget):
 
     def theme_changed(self):
         self.setStyleSheet(stylesheet(self.window_.theme))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.isVisible():  # (what it asks is under the pictures: it's taller now)
+            QTimer.singleShot(0, self._keep_on_screen)
+
+    def _keep_on_screen(self):
+        if not sip.isdeleted(self):
+            frame = self.frameGeometry()
+            self.move(screens.fit(frame, screens.area_at(frame.center(), self)).topLeft())
 
     def changeEvent(self, event):
         super().changeEvent(event)

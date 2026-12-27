@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import unicodedata
 from functools import lru_cache, wraps
 from pathlib import Path
 
@@ -72,19 +73,54 @@ def profile_dir(name="default") -> Path:
     return path
 
 
+def profile_name(typed) -> str:
+    """What you called a profile as it's kept, which is its folder's name too: small letters of any alphabet, digits,
+    "-" and "_" ("" if there's none of those)."""
+    text = unicodedata.normalize("NFC", str(typed)).strip().lower()
+    kept = "".join(c if c.isalnum() or c in "-_" or unicodedata.category(c)[0] == "M" else " " for c in text)
+    return "-".join(kept.split()).strip("-")[:60].strip("-")
+
+
+def profiles_kept() -> list[str]:
+    """The profiles with a folder on this computer, whether or not a Space uses them."""
+    try:
+        return sorted(unicodedata.normalize("NFC", p.name) for p in (data_dir() / "profiles").iterdir()
+                      if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        return []
+
+
+def has_profile(name) -> bool:
+    """There's one called that on this computer. (Not made by asking; and a name that's a path to somewhere else isn't.)"""
+    path = data_dir() / "profiles" / name
+    return path.name == name and path.is_dir()
+
+
 def read_json(path: Path) -> dict | None:
     try:
         return json.loads(path.read_text())
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
-        # Keep the broken file around so nothing is silently lost, then start fresh (beside any kept before: a
-        # second one went over the first)
-        aside, n = path.with_suffix(".corrupt.json"), 2
-        while aside.exists():
-            aside, n = path.with_suffix(f".corrupt-{n}.json"), n + 1
-        path.replace(aside)
+        # Keep the broken file around so nothing is silently lost, then start fresh
+        path.replace(_aside(path))
         return None
+
+
+def _aside(path: Path) -> Path:
+    """Where a damaged file's kept (beside any kept before: a second one went over the first)."""
+    aside, n = path.with_suffix(".corrupt.json"), 2
+    while aside.exists():
+        aside, n = path.with_suffix(f".corrupt-{n}.json"), n + 1
+    return aside
+
+
+def keep_aside(path: Path):
+    """A copy of a file that could only be read in part."""
+    try:
+        shutil.copy2(path, _aside(path))
+    except OSError:
+        pass
 
 
 def private_folder(folder: Path) -> Path:
@@ -118,6 +154,14 @@ def clear_site_data_if_asked(folder: Path) -> bool:
         shutil.rmtree(folder / name, ignore_errors=True)
     mark.unlink(missing_ok=True)
     return True
+
+
+@lru_cache(maxsize=1)
+def clear_unopened_site_data() -> None:
+    """Once, before the first profile opens: the same for every profile there is. One no Space uses is never opened, so
+    what was asked for would have waited for good."""
+    for name in profiles_kept():
+        clear_site_data_if_asked(data_dir() / "profiles" / name)
 
 
 def previous_copy(path: Path) -> Path:

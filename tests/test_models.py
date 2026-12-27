@@ -24,9 +24,15 @@ def test_pinning_sets_home_url_and_unpinning_clears_it(store):
     store.add_tab(tab)
     store.move_tab(tab, PINNED)
     assert tab.home_url == "https://a.com/page"
-    tab.custom_title = "Renamed"
+    tab.custom_title = "Imported"
     store.move_tab(tab, TODAY)
     assert tab.home_url is None and tab.custom_title is None
+    # One you typed is yours, wherever it goes (and after a restart)
+    tab.custom_title, tab.named = "Mine", True
+    for kind in (PINNED, TODAY, TODAY):
+        store.move_tab(tab, kind)
+        assert tab.custom_title == "Mine"
+    assert Tab.from_dict(tab.to_dict()).named and not Tab.from_dict(Tab("https://b.com").to_dict()).named
 
 
 def test_reordering_within_a_list_accounts_for_the_removed_slot(store):
@@ -418,3 +424,60 @@ def test_ungrouping_a_live_folder_leaves_no_dots_nothing_can_clear(store):
     space.pinned.append(folder)
     store.ungroup_folder(folder)
     assert fresh in space.pinned and fresh.fresh is False
+
+
+def test_undoing_a_clear_puts_a_tab_opened_since_where_the_old_one_was(store):
+    """The old one was dropped with its name, its folder came back empty, and its Split View was gone."""
+    space = store.active_space
+    space.today[:] = []
+    a, b = Tab("https://a.com"), Tab("https://b.com")
+    a.custom_title, a.named = "Mine", True
+    folder = store.add_folder(space, "Work", kind=TODAY)
+    folder.children.append(a)
+    space.today.append(b)
+    store.add_to_split(a, b)
+    splits, shape = store.splits_with([a, b]), store.today_shape(space)
+    folder.children, space.today[:], store.splits = [], [], []
+    new, other = Tab("https://a.com"), Tab("https://c.com")
+    space.today[:] = [other, new]
+    instead = store.restore_today(space, shape)
+    assert instead == {a.id: new} and space.today == [other, folder, b] and folder.children == [new]
+    assert new.custom_title == "Mine" and new.named
+    store.put_splits_back([[instead[i].id if i in instead else i for i in g] for g in splits])
+    assert store.split_here(new) == [new, b]
+
+
+def test_constellation_tabs_are_kept_when_the_session_is_lost(tmp_path):
+    import json
+    from browser.models import Room, Store
+    store = Store(tmp_path / "session.json")
+    front = Tab("constellation:r1", "Paper")
+    store.rooms.append(Room("r1", "Paper", store, store.spaces[0].id, front, [], [Tab("https://kept.example")], None))
+    store.save()
+    for file in tmp_path.glob("session*"):
+        file.write_text("not json")
+    again = Store(tmp_path / "session.json")
+    assert [t.url for t in again.rooms[0].today] == ["https://kept.example"]
+    again.save()
+    assert "kept.example" in json.dumps(json.loads((tmp_path / "constellation_tabs.json").read_text()))
+
+
+def test_a_save_that_failed_is_made_as_eclipse_quits(store, monkeypatch):
+    """Quit in the few seconds before it was tried again, it was never saved; and history that failed was taken for saved."""
+    from browser import storage
+    real, told = storage.write_encoded, []
+    store.save_failed.connect(told.append)
+
+    def full(*_a, **_k):
+        raise OSError("disk full")
+    monkeypatch.setattr(storage, "write_encoded", full)
+    monkeypatch.setattr(storage, "write_json", full)
+    store.add_tab(Tab("https://late.example"))
+    store.record_history("https://late.example/", "Late")
+    store.save()
+    store.flush()  # (still full: said, never raised)
+    assert len(told) == 3
+    monkeypatch.undo()
+    assert storage.write_encoded is real
+    store.flush()
+    assert "late.example" in store.path.read_text() and "late.example" in store.history_path.read_text()

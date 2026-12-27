@@ -36,7 +36,7 @@ def today(store) -> list[dict]:
     """This computer's Today tabs worth listing elsewhere, most recently used first."""
     from .handoff import offerable
     found = [{"url": t.url, "title": t.label, "space": s.name, "active": t.last_active}
-             for s in store.spaces for t in walk_tabs(s.today) if offerable(t.url)]
+             for s in store.everywhere for t in walk_tabs(s.today) if offerable(t.url)]
     return sorted(found, key=lambda t: t["active"], reverse=True)[:MOST_TABS]
 
 

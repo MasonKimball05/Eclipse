@@ -10,17 +10,19 @@
 
 import datetime
 import html
+import secrets
 import time
 
 from PyQt6 import sip
 from PyQt6.QtCore import QTime, QTimer, QUrl, Qt
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-                             QPlainTextEdit, QTimeEdit, QToolButton, QVBoxLayout)
+                             QPlainTextEdit, QTimeEdit, QToolButton, QVBoxLayout, QWidget)
 
 from . import forms
 from .features import Feature
-from .theme import stylesheet
+from .shortcuts import for_here
+from .theme import FittedLabel, stylesheet
 from .webview import WebPage
 
 SETTING = "space_rules"
@@ -41,15 +43,22 @@ def on_schedule(rule: dict, now: datetime.datetime) -> bool:
     if not days or not start or not end:
         return False
     minute, start, end = now.hour * 60 + now.minute, _minutes(start), _minutes(end)
-    if start <= end:
+    if start == end:  # (9:00 to 9:00: the whole day. It was never)
+        return now.weekday() in days
+    if start < end:
         return now.weekday() in days and start <= minute < end
     yesterday = (now.weekday() - 1) % 7
     return (now.weekday() in days and minute >= start) or (yesterday in days and minute < end)
 
 
-def blocks(rule: dict, host: str) -> bool:
+def blocked_as(rule: dict, host: str) -> str:
+    """The site in the rule that keeps this host away ("reddit.com" for old.reddit.com), or ""."""
     host = host.lower().removeprefix("www.")
-    return bool(host) and any(host == site or host.endswith("." + site) for site in rule.get("blocked", []))
+    return next((site for site in rule.get("blocked", []) if host and (host == site or host.endswith("." + site))), "")
+
+
+def blocks(rule: dict, host: str) -> bool:
+    return bool(blocked_as(rule, host))
 
 
 def clean_sites(text: str) -> list[str]:
@@ -134,7 +143,7 @@ class SpaceRulesFeature(Feature):
             return
         self.wanted = wanted
         space = self.window.store.space(wanted) if wanted else None
-        if space is None or space is self.window.store.active_space:
+        if space is None or space is self.window.store.outer_space:
             return
         if QApplication.applicationState() == Qt.ApplicationState.ApplicationActive and self.window.isActiveWindow():
             self.window.toast(f"Time for {space.name}", lambda: self.window.switch_space(space), "Switch")
@@ -151,7 +160,8 @@ class SpaceRulesFeature(Feature):
                 if where is None:
                     return None
                 # A Favorite belongs to no Space: it's in the one you're in (taken for none, it was never blocked)
-                return where[1] if where[1] is not None else self.window.store.active_space
+                # (a Constellation's tabs keep the rules of the Space it's in)
+                return self.window.store.home_of(where[1]) if where[1] is not None else self.window.store.outer_space
         return None
 
     def _allow_navigation(self, page, url: QUrl) -> bool:
@@ -163,26 +173,37 @@ class SpaceRulesFeature(Feature):
         space = self._space_of(page)
         if space is None or not blocks(self.rule(space), url.host()):
             return True
-        site = url.host().lower().removeprefix("www.")
+        site = blocked_as(self.rule(space), url.host())  # (let through, its other addresses are too)
         if self.allowed.get((space.id, site), 0) > time.time():
             return True
+        way_in = getattr(page, "eclipse_way_in", None)
+        if way_in is not None and url.fragment() == way_in[0]:  # (Open Anyway, pressed on the blocked page itself)
+            page.eclipse_way_in = None
+            QTimer.singleShot(0, lambda: self.open_anyway(page, space, way_in[1]))
+            return False
         QTimer.singleShot(0, lambda: self._show_blocked(page, space, url))
         return False
 
     def _show_blocked(self, page, space, url):
         site = url.host().lower().removeprefix("www.")
         page.eclipse_blocked = url.toString()  # (the tab keeps this address, not the blocked page's: window._on_url)
+        # (what its link goes to says so by a word no other page knows: the message with the button fades)
+        page.eclipse_way_in = (secrets.token_hex(12), url)
+        way_in = QUrl(url)
+        way_in.setFragment(page.eclipse_way_in[0])
         e = html.escape
         page.setHtml(
             "<html><body style='font: 15px -apple-system, sans-serif; display: flex; align-items: center; "
             "justify-content: center; height: 90vh; color: #888; text-align: center'><div>"
             f"<div style='font-size: 22px; color: #555; margin-bottom: 8px'>{e(site)} isn't in {e(space.name)}</div>"
-            f"You blocked it here, in Space Rules. It opens in your other Spaces.</div></body></html>")
+            f"You blocked it here, in Space Rules. It opens in your other Spaces.<br><br>"
+            f"<a href=\"{e(way_in.toString(QUrl.ComponentFormattingOption.FullyEncoded))}\" style='color: #3b82f6'>"
+            f"Open Anyway, for {ALLOW_FOR // 60} minutes</a></div></body></html>")
         self.window.toast(f"{site} is blocked in {space.name}", lambda: self.open_anyway(page, space, url),
                           "Open Anyway")
 
     def open_anyway(self, page, space, url):
-        self.allowed[(space.id, url.host().lower().removeprefix("www."))] = time.time() + ALLOW_FOR
+        self.allowed[(space.id, blocked_as(self.rule(space), url.host()))] = time.time() + ALLOW_FOR
         page.load(url)
 
     # --- Where it's set ---------------------------------------------------------------------------
@@ -246,34 +267,44 @@ class SpaceRulesDialog(QDialog):
         self.setWindowTitle(f"Space Rules · {space.name}")
         self.setStyleSheet(stylesheet(browser.theme))
         self.setProperty("panel", True)
-        self.resize(440, 0)
+        self.setFixedWidth(530)
         layout = QVBoxLayout(self)
-        layout.setSpacing(10)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
 
         self.scheduled = QCheckBox(f"Switch to {space.name} on a schedule")
         self.scheduled.setChecked(bool(rule.get("days")))
         layout.addWidget(self.scheduled)
-        days_row = QHBoxLayout()
+        when = QWidget()
+        days_row = QHBoxLayout(when)
+        days_row.setContentsMargins(0, 0, 0, 0)
+        days_row.setSpacing(4)
         self.day_buttons = []
         for i, name in enumerate(DAY_NAMES):
             button = QToolButton()
             button.setText(name)
             button.setCheckable(True)
             button.setChecked(i in rule.get("days", WEEKDAYS))
-            button.setFixedSize(30, 28)
-            button.setToolTip(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][i])
+            button.setObjectName("DayButton")
+            button.setFixedSize(30, 30)
+            button.setToolTip(forms.DAY_NAMES[i])
+            button.setAccessibleName(forms.DAY_NAMES[i])
             self.day_buttons.append(button)
             days_row.addWidget(button)
-        days_row.addSpacing(10)
+        days_row.addStretch(1)
         self.start = QTimeEdit(QTime.fromString(rule.get("start", "09:00"), "HH:mm"))
         self.end = QTimeEdit(QTime.fromString(rule.get("end", "17:00"), "HH:mm"))
         for edit in (self.start, self.end):
             edit.setDisplayFormat("h:mm AP")
+            edit.setFixedWidth(max(edit.sizeHint().width() + 8, 108))
         days_row.addWidget(self.start)
+        days_row.addSpacing(4)
         days_row.addWidget(QLabel("to"))
+        days_row.addSpacing(4)
         days_row.addWidget(self.end)
-        days_row.addStretch(1)
-        layout.addLayout(days_row)
+        layout.addWidget(when)
+        self.scheduled.toggled.connect(when.setEnabled)  # (as the Mac's own form has them)
+        when.setEnabled(self.scheduled.isChecked())
 
         self.on_display = QCheckBox("Switch to it when this display is connected")
         self.display = QComboBox()
@@ -284,18 +315,22 @@ class SpaceRulesDialog(QDialog):
             self.display.setCurrentText(rule["display"])
         layout.addWidget(self.on_display)
         layout.addWidget(self.display)
+        self.on_display.toggled.connect(self.display.setEnabled)
+        self.display.setEnabled(self.on_display.isChecked())
+        for widget in (self.on_display, self.display):
+            widget.setVisible(self.display.count() > 0)
 
         layout.addWidget(QLabel(f"Sites blocked while you're in {space.name} (one per line)"))
         self.blocked = QPlainTextEdit("\n".join(rule.get("blocked", [])))
         self.blocked.setPlaceholderText("news.example.com\nreddit.com")
         self.blocked.setFixedHeight(90)
         layout.addWidget(self.blocked)
-        hint = QLabel("Switching by hand always works: a rule only acts as its time comes or its display "
-                      "connects. Rules stay on this Mac.")
+        hint = FittedLabel(for_here("Switching by hand always works: a rule only acts as its time comes or its "
+                                    "display connects. Rules stay on this Mac."))
         hint.setObjectName("Hint")
-        hint.setWordWrap(True)
         layout.addWidget(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("Primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

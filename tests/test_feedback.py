@@ -16,7 +16,7 @@ def test_details_hold_versions_recent_logs_and_not_your_account_name(tmp_path):
     old.write_text("an old crash")
     os.utime(old, (time.time() - 60 * 86400,) * 2)
     text = feedback.details(tmp_path)
-    assert text.startswith("Eclipse from source\nmacOS ") and "Qt 6." in text
+    assert text.startswith(f"Eclipse from source\n{feedback.system()} ") and "Qt 6." in text
     assert "line 99" in text and "line 30" not in text  # (the last lines of the log only)
     assert 'File "~/projects/x.py"' in text and str(Path.home()) not in text
     assert "Segmentation fault" in text and "an old crash" not in text

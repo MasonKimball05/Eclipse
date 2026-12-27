@@ -2,14 +2,16 @@
 # (A part of MainWindow, kept in a file of its own: window.py's MainWindow takes it in. Its methods use the
 # window's own attributes as if they were written there.)
 
-from PyQt6 import sip
-from PyQt6.QtCore import QPoint, QRect, QSize
-from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest
-from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QApplication, QFileDialog
+import sys
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
-from . import clean_links, macos, screenshots
+from PyQt6 import sip
+from PyQt6.QtCore import QPoint, QRect, QSize, QUrl
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import QApplication, QFileDialog
+
+from . import clean_links, macos, screenshots, webengine
 from .downloads import reveal_in_finder, ytdlp_settings
 from .models import walk_tabs
 from .page_actions import markdown_link, safe_filename
@@ -23,7 +25,7 @@ class PageActions:
             self.print_page(view)
 
     def print_page(self, view=None):
-        view = view if isinstance(view, QWebEngineView) else self._current_view()
+        view = view if webengine.is_page(view) else self._current_view()
         if view is None or self._printing is not None or getattr(self, "_print_dialog_up", False):
             return
         from PyQt6.QtPrintSupport import QPrintDialog, QPrinter  # only loaded when someone prints
@@ -84,7 +86,7 @@ class PageActions:
             return
         path = self._save_dialog("Save Page As", ".mhtml", "Web archive (*.mhtml)")
         if path:
-            view.page().save(path, QWebEngineDownloadRequest.SavePageFormat.MimeHtmlSaveFormat)
+            webengine.save_whole(view.page(), path)
 
     def copy_markdown_link(self, tab=None):
         tab = tab or self.current_tab
@@ -121,8 +123,26 @@ class PageActions:
             anchor = QRect(pill.mapTo(self, QPoint(0, 0)), pill.size())
         else:  # (the sidebar's hidden: from the top of the page)
             anchor = QRect(self.content.mapTo(self, QPoint(self.content.width() // 2, 0)), QSize(1, 1))
-        if not macos.share(self, clean_links.for_copy(tab.url, self.store.settings), anchor):
+        link = clean_links.for_copy(tab.url, self.store.settings)
+        if sys.platform != "darwin":
+            self.share_menu(link, tab.label).popup(self.mapToGlobal(anchor.bottomLeft() + QPoint(0, 4)))
+        elif not macos.share(self, link, anchor):
             self.toast("Sharing isn't available here")
+
+    def share_menu(self, link, title):
+        """Sharing off a Mac, which has no share menu of its own to show: the link copied, or in a new email."""
+        def copy():
+            QApplication.clipboard().setText(link)
+            self.toast("Copied link")
+
+        def email():
+            mail = "mailto:?" + urlencode({"subject": title, "body": link}, quote_via=quote)
+            if not QDesktopServices.openUrl(QUrl(mail)):
+                self.toast("There's no app here for email")
+        menu = self._menu()
+        self._act(menu, "ph.link", "Copy Link", copy)
+        self._act(menu, "ph.envelope-simple", "Email Link…", email)
+        return menu
 
     def copy_screenshot(self):
         view = self._current_view()

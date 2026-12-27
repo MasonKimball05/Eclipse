@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from browser.ext.patterns import glob_pattern, match_pattern, matches
+from browser.ext.patterns import glob_pattern, host_permission, match_pattern, matches
 from browser.ext.userscripts import from_source, parse_metadata
 
 SCRIPT = """// ==UserScript==
@@ -35,6 +35,17 @@ GM_addStyle('ytd-reel-shelf-renderer { display: none }');
 ])
 def test_match_patterns(pattern, url, hit):
     assert bool(re.search(match_pattern(pattern), url)) is hit
+
+
+def test_a_host_permission_is_for_the_whole_site():
+    for pattern, url, hit in (("https://*/", "https://account.proton.me/api/auth", True),
+                              ("https://example.com/", "https://example.com/a?b=1", True),
+                              ("https://example.com/only/this", "https://example.com/that", True),
+                              ("https://example.com/", "https://example.com.evil.net/", False),
+                              ("https://*/", "http://example.com/", False)):
+        assert matches(url, [host_permission(pattern)]) is hit, (pattern, url)
+    assert host_permission("file:///*") is None and host_permission("nonsense") is None
+    assert matches("http://example.com/x", [host_permission("<all_urls>")])
 
 
 def test_invalid_match_pattern():

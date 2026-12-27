@@ -53,9 +53,21 @@ def untrusted(text) -> str:
     return re.sub(r"</?\s*(page|tabs|file)\s*>", "[\\1]", str(text), flags=re.IGNORECASE)
 
 
+def as_words(text: str) -> str:
+    """Something typed, to go in Markdown as it is ("__init__", "2*3*4", "<div>")."""
+    return re.sub(r"([\\`*_{}\[\]<>()#+\-.!|~&:@])", r"\\\1", " ".join(text.split()))
+
+
 def page_block(title, url, text) -> str:
     return (f"<page>\nTitle: {untrusted(title)}\nURL: {untrusted(url)}\n\n"
             f"{untrusted(text[:PAGE_TEXT_LIMIT])}\n</page>")
+
+
+def plainly(why: str) -> str:
+    """What the CLI said went wrong, in words that say what to do about it."""
+    if re.search(r"\b401\b|authenticat|/login|not logged in", why, re.IGNORECASE):
+        return "Claude Code is signed out on this computer. Run claude in a terminal, type /login and sign in"
+    return why
 
 
 class Request(QObject):
@@ -165,7 +177,7 @@ class Worker(QObject):
         elif event.get("type") == "result":
             self.request = None
             if event.get("is_error"):
-                request.failed.emit(str(event.get("result") or "Claude returned an error"))
+                request.failed.emit(plainly(str(event.get("result") or "Claude returned an error")))
             else:
                 request.finished.emit(str(event.get("result") or self._text).strip())
             self.proc.closeWriteChannel()  # one request per process: let it exit
@@ -178,7 +190,7 @@ class Worker(QObject):
         request, self.request = self.request, None
         if request is not None and not request.done:
             stderr = bytes(self.proc.readAllStandardError()).decode(errors="replace").strip()
-            request.failed.emit(stderr[-300:] or "Claude stopped unexpectedly")
+            request.failed.emit(plainly(stderr[-300:]) or "Claude stopped unexpectedly")
         self.exited.emit(self)
 
     def kill(self):

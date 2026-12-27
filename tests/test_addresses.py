@@ -27,3 +27,13 @@ def test_shaped_for_a_forms_fields():
     assert addresses.summary({"label": "Work", "name": "Arkan", "street": "2 Office Rd\nFloor 3"}) == \
         "Work · Arkan, 2 Office Rd"
     assert addresses.summary({"email": "a@example.com"}) == "a@example.com"
+
+
+def test_what_else_a_state_and_country_go_by():
+    from browser.addresses import country_code, other_names
+    assert [country_code(t) for t in ("USA", "united kingdom", "nl", "Germany", "Narnia", "")] == \
+        ["US", "GB", "NL", "DE", "", ""]
+    assert other_names({"region": "Ontario", "country": "Canada"})["region"] == ["ON", "Ontario"]
+    assert other_names({"region": "WA", "country": "Australia"})["region"] == ["WA", "Western Australia"]
+    assert other_names({"region": "wa"})["region"] == ["WA", "Washington"]
+    assert "region" not in other_names({"region": "Bavaria", "country": "Germany"}) and other_names({}) == {}

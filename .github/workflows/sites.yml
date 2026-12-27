@@ -1,0 +1,29 @@
+# Once a day: are the websites Eclipse leans on still as it knows them (browser/sites.py)? If something's gone, an issue
+# says what (one, kept up to date). It never fails for that, and a release never waits for it.
+#
+# release-check: no
+name: Website check
+
+on:
+  schedule:
+    - cron: "41 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  sites:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python tools/site_check.py --issue
+        env:
+          GH_TOKEN: ${{ github.token }}

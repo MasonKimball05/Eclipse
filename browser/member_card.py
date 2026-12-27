@@ -553,20 +553,22 @@ def name_page(self):
         self.nav.item(self.page_index["card"]).setText(name or "Your Cards")
 
 def started_row(browser, card):
-    """(the day you started, a link to the eclipse there was on it, and what's said of that)."""
+    """(a link to the eclipse there was on the day you started, and what's said of that day and it). The link says the
+    eclipse's year: with your day on it, it looked like the day of the eclipse."""
     stamps = "A stamp for every year since."
     try:
         day = date.fromisoformat(card.get("since", ""))
     except (TypeError, ValueError):
         return QLabel(), stamps
     year, kind, where, page = eclipse_on(day)
+    stamps = f"{day.strftime(portable('%B %-d, %Y'))}, with a stamp for every year since."
     it = "an annular (“ring of fire”) solar eclipse" if kind == "annular" else f"a {kind} solar eclipse"
     said = (f"There was {it} that very day, {where}." if year == day.year else
             f"{day.strftime(portable('%B %-d'))} was also the day of {it}, in {year}, {where}.")
-    link = QPushButton(day.strftime(portable("%B %-d, %Y")) + " ↗")
+    link = QPushButton(f"The {year} Eclipse ↗")
     link.setObjectName("Link")
     link.setCursor(Qt.CursorShape.PointingHandCursor)
-    link.setToolTip(f"The eclipse of {year}\n{CREDIT}")
+    link.setToolTip(f"Read about it\n{CREDIT}")
 
     def read():
         browser.open_url(page)

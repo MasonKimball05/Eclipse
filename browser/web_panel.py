@@ -39,7 +39,7 @@ class Site:
 
     @property
     def where(self) -> str:
-        return self.view.url().toString() if self.view is not None else self.url
+        return (self.view.url().toString() if self.view is not None else "") or self.url  # (none at first, while it loads)
 
 
 class WebPanel(QFrame):
@@ -264,7 +264,7 @@ class WebPanel(QFrame):
         site.button.deleteLater()
         if site.view is not None:
             self.pages.removeWidget(site.view)
-            site.view.deleteLater()
+            self.browser.letting_go.close(site.view)
         if site is self.current:
             self.current = None
             if self.sites:
@@ -275,6 +275,16 @@ class WebPanel(QFrame):
                 self.close_panel()
         self._save()
 
+    def take_off(self, site):
+        """Remove from Web Panel, with an Undo (a site moved to a tab is only somewhere else)."""
+        where = site.where
+        self.remove(site)
+
+        def undo():
+            if len(self.sites) < MAX_SITES:
+                self.open(where)
+        self.browser.toast(f"{display_host(where)} removed from the web panel", undo)
+
     def _site_menu(self, site, at):
         menu = QMenu(self)
         rounded(menu)
@@ -282,7 +292,7 @@ class WebPanel(QFrame):
                           lambda: (self.show_site(site), self.open_as_tab()))
         self.browser._act(menu, "ph.arrow-clockwise", "Reload", lambda: site.view and site.view.reload())
         menu.addSeparator()
-        self.browser._act(menu, "ph.x", "Remove from Web Panel", lambda: self.remove(site))
+        self.browser._act(menu, "ph.x", "Remove from Web Panel", lambda: self.take_off(site))
         menu.exec(at)
 
     def _named(self, site):

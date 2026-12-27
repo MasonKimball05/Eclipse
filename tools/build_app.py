@@ -39,7 +39,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+import build_native  # noqa: E402
 from browser.brand import NAME  # noqa: E402
 from browser.external_links import OWN_SCHEME  # noqa: E402
 
@@ -120,7 +121,7 @@ def info_plist(dev=False) -> dict:
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": "1.0",
         "CFBundleVersion": "1",
-        "LSMinimumSystemVersion": "13.0",
+        "LSMinimumSystemVersion": build_native.MINIMUM_MACOS,
         "LSApplicationCategoryType": "public.app-category.productivity",
         "NSHighResolutionCapable": True,
         # macOS asks you before a site gets these; without the reasons, it ends the app instead
@@ -135,6 +136,7 @@ def info_plist(dev=False) -> dict:
                              {"CFBundleURLName": "Eclipse", "CFBundleURLSchemes": [OWN_SCHEME]}],
         # AppleScript's words for Eclipse (written by write_scripting)
         "OSAScriptingDefinition": SDEF,
+        "NSAppleScriptEnabled": True,  # (or macOS never reads it, and no script can use the words)
         # ...and web pages from Finder ("Open With")
         "CFBundleDocumentTypes": [{
             "CFBundleTypeName": "Web page",
@@ -145,12 +147,22 @@ def info_plist(dev=False) -> dict:
             "CFBundleTypeRole": "Viewer",
             "LSHandlerRank": "Owner",
             "LSItemContentTypes": ["com.masonkimball.eclipse.space"],
+        }, {  # ...and Constellations (browser/constellation_share.py)
+            "CFBundleTypeName": "Eclipse Constellation",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Owner",
+            "LSItemContentTypes": ["com.masonkimball.eclipse.constellation"],
         }],
         "UTExportedTypeDeclarations": [{
             "UTTypeIdentifier": "com.masonkimball.eclipse.space",
             "UTTypeDescription": "Eclipse Space",
             "UTTypeConformsTo": ["public.json", "public.data"],
             "UTTypeTagSpecification": {"public.filename-extension": ["eclipse-space"]},
+        }, {
+            "UTTypeIdentifier": "com.masonkimball.eclipse.constellation",
+            "UTTypeDescription": "Eclipse Constellation",
+            "UTTypeConformsTo": ["public.data"],
+            "UTTypeTagSpecification": {"public.filename-extension": ["eclipse-constellation"]},
         }],
     }
 

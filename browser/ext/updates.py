@@ -13,10 +13,9 @@ import time
 import xml.etree.ElementTree as ElementTree
 
 from PyQt6.QtCore import QObject, QTimer
-from PyQt6.QtWidgets import QMessageBox
 
+from .. import prompts
 from . import chrome, userscripts
-from ..theme import plain_tip
 from .ui import fetch
 
 CHECK_EVERY_SECONDS = 24 * 3600
@@ -102,6 +101,37 @@ class Updater(QObject):
                   lambda data, _u, s=script: self._script_answer(s, data.decode("utf-8", errors="replace")),
                   lambda _message: self._done_one())
 
+    def check_one(self, ext):
+        """Look for an update to this extension from the Web Store, and say what came of it."""
+        if self._outstanding > 0:
+            self.browser.toast("Already checking for updates")
+            return
+        self.browser.toast(f"Checking “{ext.name}” for updates…")
+
+        def failed(_message):
+            self.installer._set_busy("")
+            self.browser.toast(f"Couldn't check “{ext.name}” for updates. Try again in a while")
+
+        def answered(xml, _url):
+            found = parse_update_check(xml)
+            if found is None or not is_newer(found[0], ext.version):
+                self.browser.toast(f"“{ext.name}” is up to date ({ext.version})")
+                return
+            if self.installer.busy or self._outstanding > 0:  # (something else started since)
+                return
+            self.installer._set_busy(ext.id)
+            fetch(self.host.network, found[1], downloaded, failed)
+
+        def downloaded(data, _url):
+            self._manual, self._report, self._outstanding = False, [], 1
+            try:
+                self._install_extension(ext, data)
+            finally:
+                self.installer._set_busy("")
+            if not self._report:
+                self.browser.toast(f"“{ext.name}” wasn't updated")
+        fetch(self.host.network, UPDATE_CHECK_URL.format(id=ext.id, version=ext.version or "0"), answered, failed)
+
     def _done_one(self):
         self._outstanding -= 1
         if self._outstanding <= 0:
@@ -125,10 +155,14 @@ class Updater(QObject):
 
     def _install_extension(self, ext, data):
         try:
+            if self.host.extensions.get(ext.id) is not ext:
+                return  # (removed, or put in anew, while this was downloading)
             preview = chrome.archive_preview(data)
             added = new_permissions(ext.manifest, preview.manifest)
             if added and not self._ask(f"“{ext.name}” {preview.version} wants new permissions",
                                        "It will also be able to use: " + ", ".join(sorted(added))):
+                return
+            if self.host.extensions.get(ext.id) is not ext:  # (or while it was asking)
                 return
             self.host.add_extension(chrome.install_archive(data, ext.id), enabled=ext.enabled)
             self._report.append(f"{preview.name} to {preview.version}")
@@ -140,7 +174,10 @@ class Updater(QObject):
     # Userscripts --------------------------------------------------------------------------------
 
     def _script_answer(self, script, source):
+        coming = False
         try:
+            if self.host.scripts.get(script.id) is not script:
+                return  # (removed, or put in anew, while this was downloading: it came back)
             fresh = userscripts.from_source(source, script.origin)
             if "==UserScript==" not in source or not is_newer(fresh.version, script.version):
                 return
@@ -160,12 +197,17 @@ class Updater(QObject):
                     "It comes from an insecure (http) address, so it may have been changed on the way here."):
                 return
             fresh.id, fresh.enabled = script.id, script.enabled  # same script: keep its stored values
-            self.installer.fetch_requires_and_install(fresh, quiet=True)
-            self._report.append(f"{fresh.name} to {fresh.version}")
+            coming = True
+
+            def done(installed):  # (said once it's true: its libraries are downloaded first)
+                if installed:
+                    self._report.append(f"{fresh.name} to {fresh.version}")
+                self._done_one()
+            self.installer.fetch_requires_and_install(
+                fresh, quiet=True, done=done, wanted=lambda: self.host.scripts.get(script.id) is script)
         finally:
-            self._done_one()
+            if not coming:
+                self._done_one()
 
     def _ask(self, title, detail) -> bool:
-        # (as text, never HTML: the name and version come from the script's own update file)
-        answer = QMessageBox.question(self.browser, "Update Available", plain_tip(f"{title}.\n\n{detail}\n\nUpdate it?"))
-        return answer == QMessageBox.StandardButton.Yes
+        return prompts.confirm_now(self.browser, f"{title}. Update it?", detail, action="Update", cancel="Not Now")

@@ -1,15 +1,17 @@
 # Arc's Space theme picker: up to three colors blended into the window, how strongly
-# they tint it, light/dark per Space, and an optional grain texture. Every change
+# they tint it, light/dark per Space, and a texture over them (textures.py). Every change
 # previews live on the real window; Cancel puts the old theme back.
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QDialog, QHBoxLayout, QLabel, QPushButton,
+from PyQt6.QtWidgets import (QButtonGroup, QColorDialog, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton,
                              QSlider, QVBoxLayout)
 
+from . import textures
 from .theme import DEFAULT_SPACE_THEME, PALETTE, stylesheet
 
 MAX_COLORS = 3
+TEXTURES = [("", "None"), *textures.KINDS.items()]
 DRAG_MS = 30  # while the intensity's being dragged, the window's restyled at most this often
 
 
@@ -20,7 +22,7 @@ def theme_values(values: dict) -> tuple[str, dict] | None:
         return None
     mode = values.get("mode") if values.get("mode") in ("auto", "light", "dark") else "auto"
     return colors[0], {"colors": colors if len(colors) > 1 else [], "intensity": float(values.get("intensity", 0.5)),
-                       "mode": mode, "grain": bool(values.get("grain"))}
+                       "mode": mode, **textures.saved(values.get("texture"), values.get("texture_amount", textures.USUAL))}
 
 
 COLORS_HELP = ("Drag a dot to change its color, or Tab to it and use the arrows (Return chooses any color). Double-click "
@@ -31,6 +33,7 @@ COLORS_HELP = ("Drag a dot to change its color, or Tab to it and use the arrows 
 def theme_sections(colors: list[str], t: dict, help=COLORS_HELP) -> list[dict]:
     """The form's fields for them (here, and in new_space.py)."""
     from . import forms
+    texture, amount = textures.of(t)
     return [forms.section({"id": "colors", "kind": "gradient", "label": "Colors", "max": MAX_COLORS, "value": colors},
                           {"id": "presets", "kind": "swatches", "label": "", "target": "colors",
                            "options": [{"value": c, "label": n} for n, c in PALETTE]},
@@ -40,7 +43,10 @@ def theme_sections(colors: list[str], t: dict, help=COLORS_HELP) -> list[dict]:
                           {"id": "mode", "kind": "menu", "label": "Appearance", "style": "segmented", "value": t["mode"],
                            "options": [{"value": "auto", "label": "Match System"}, {"value": "light", "label": "Light"},
                                        {"value": "dark", "label": "Dark"}]},
-                          {"id": "grain", "kind": "toggle", "label": "Grain texture", "value": bool(t["grain"])})]
+                          {"id": "texture", "kind": "menu", "label": "Texture", "value": texture,
+                           "options": [{"value": kind, "label": name} for kind, name in TEXTURES]},
+                          {"id": "texture_amount", "kind": "slider", "label": "How much", "min": 0, "max": 1, "value": amount,
+                           "shown_when": {"id": "texture", "is": [*textures.KINDS]}})]
 
 
 def edit_theme(browser, space):
@@ -69,7 +75,7 @@ def edit_theme(browser, space):
         browser, f"{space.name} · Theme",
         theme_sections(list(t["colors"]) or [space.color], t),
         [{"id": "cancel", "label": "Cancel", "role": "cancel"}, {"id": "done", "label": "Done", "role": "default"}],
-        done, width=460, height=640, on_change=apply, on_closed=closed)
+        done, width=460, height=max(520, min(730, browser.height() - 80)), on_change=apply, on_closed=closed)
     if form is not None:
         return form
     ThemeEditor(browser, space).exec()
@@ -114,6 +120,7 @@ class ThemeEditor(QDialog):
 
         layout.addWidget(self._heading("Intensity"))
         self.intensity = QSlider(Qt.Orientation.Horizontal)
+        self.intensity.setAccessibleName("Intensity")
         self.intensity.setRange(0, 100)
         self.intensity.setValue(round(t["intensity"] * 100))
         # Restyling the window takes a few tens of milliseconds, and a drag moves the slider more often than that:
@@ -138,10 +145,26 @@ class ThemeEditor(QDialog):
         self.mode_group.buttonToggled.connect(lambda _btn, on: on and self._apply())
         layout.addLayout(modes)
 
-        self.grain = QCheckBox("Grain texture")
-        self.grain.setChecked(t["grain"])
-        self.grain.toggled.connect(self._apply)
-        layout.addWidget(self.grain)
+        layout.addWidget(self._heading("Texture"))
+        kind, amount = textures.of(t)
+        across = QHBoxLayout()
+        across.setSpacing(12)
+        self.texture = QComboBox()
+        self.texture.setAccessibleName("Texture")
+        for value, name in TEXTURES:
+            self.texture.addItem(name, value)
+        self.texture.setCurrentIndex(max(0, self.texture.findData(kind)))
+        self.amount = QSlider(Qt.Orientation.Horizontal)
+        self.amount.setAccessibleName("How much of it")
+        self.amount.setRange(0, 100)
+        self.amount.setValue(round(amount * 100))
+        self.amount.setEnabled(bool(kind))
+        self.texture.currentIndexChanged.connect(self._apply)
+        self.amount.valueChanged.connect(lambda: self._dragged.isActive() or self._dragged.start())
+        self.amount.sliderReleased.connect(self._apply)
+        across.addWidget(self.texture)
+        across.addWidget(self.amount, 1)
+        layout.addLayout(across)
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
@@ -215,7 +238,9 @@ class ThemeEditor(QDialog):
         mode = next((b.property("mode") for b in self.mode_group.buttons() if b.isChecked()), "auto")
         self.space.color = self.colors[0]
         self.space.theme = {"colors": list(self.colors) if len(self.colors) > 1 else [],
-                            "intensity": self.intensity.value() / 100, "mode": mode, "grain": self.grain.isChecked()}
+                            "intensity": self.intensity.value() / 100, "mode": mode,
+                            **textures.saved(self.texture.currentData(), self.amount.value() / 100)}
+        self.amount.setEnabled(bool(self.texture.currentData()))
         self.browser.apply_theme()
         self._restyle()
 

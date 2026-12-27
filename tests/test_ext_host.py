@@ -558,3 +558,45 @@ def test_a_tabs_extension_page_gets_a_fresh_connection_when_it_loads_again(store
     assert port_id not in host._ports and f"port.disconnect:{port_id}" in told
     fresh = [b for b in host.bridges if b.page is tab_page]
     assert len(fresh) == 1 and fresh[0] is not first and channel.registeredObjects()["pbHost"] is fresh[0]
+
+
+def test_an_answer_may_take_as_long_as_it_likes_once_its_coming(store, qapp, monkeypatch):
+    from PyQt6.QtTest import QTest
+    from browser.ext import host_messages
+    monkeypatch.setattr(host_messages, "REPLY_TIMEOUT_MS", 20)
+    host = _host(store)
+    sender, receiver = (PageBridge(host, FakePage("pbext://demo/p.html")) for _ in range(2))
+    host.bridges += [sender, receiver]
+    silent = host._m_runtime_sendMessage(sender, "demo", "hi")
+    slow = host._m_runtime_sendMessage(sender, "demo", "unlock")
+    host._m_runtime_willReply(receiver, "demo", slow)
+    QTest.qWait(80)
+    assert silent not in host._pending and slow in host._pending
+    host._no_answer_from(receiver)  # (its page went)
+    assert not host._pending
+
+
+def test_an_extension_updated_while_its_off_still_starts_when_turned_on(store):
+    host = _host(store, [("demo", {"background": {"service_worker": "b.js"}})])
+    started = []
+    ext = host.extensions["demo"]
+    ext.enabled = False
+    host.profiles = [None]
+    host.attach_page = lambda *a, **k: started.append(1)
+    host.start_background(ext)
+    assert not started and not host.backgrounds
+
+
+def test_scripts_named_in_other_alphabets_have_ids_of_their_own():
+    from browser.ext.userscripts import script_id
+    assert script_id("My Script", "https://me.example") == "https-me-example-my-script"  # (as they were)
+    assert len({script_id("翻訳", ""), script_id("検索", ""), script_id("", "")}) == 3
+    long = "a" * 90
+    assert script_id(long + "1", "") != script_id(long + "2", "") and len(script_id(long, "")) <= 80
+
+
+def test_a_page_matches_at_any_of_its_parts():
+    from browser.ext.patterns import match_pattern, matches
+    exact = [match_pattern("https://a.example/page")]
+    assert matches("https://a.example/page", exact) and matches("https://a.example/page#top", exact)
+    assert not matches("https://a.example/page2", exact) and not matches("https://a.example/page?x#top", exact)

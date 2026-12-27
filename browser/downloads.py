@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 import qtawesome as qta
@@ -24,11 +25,13 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, Q
                              QFileIconProvider, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
                              QMenu, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
-from . import macos
+from . import icons, macos
 from .download_library import SYMBOLS, always_here, host_of, size_said, watch, when_said
 from .motion import FadesIn
 from .page_menu import rounded
-from .theme import FittedLabel, quiet_scrollbars, stylesheet
+from .sidebar_common import allow
+from .theme import FittedLabel, plain_tip, quiet_scrollbars, stylesheet
+from .timefmt import exactly
 
 HOMEBREW_BIN = "/opt/homebrew/bin"
 PROGRESS_MARKER = "MPDL|"
@@ -41,6 +44,11 @@ AUDIO_FORMATS = [("m4a", "M4A (AAC)"), ("mp3", "MP3"), ("opus", "Opus"), ("flac"
 QUALITIES = [0, 2160, 1440, 1080, 720, 480, 360]  # 0 = best available
 COOKIE_BROWSERS = [("", "Don't use cookies"), ("safari", "Safari"), ("chrome", "Chrome"), ("firefox", "Firefox"),
                    ("brave", "Brave"), ("edge", "Edge"), ("vivaldi", "Vivaldi")]
+COOKIES_HELP = "Lets yt-dlp use that browser's logins for age-restricted or members-only videos."
+if sys.platform == "linux":  # (there's no Safari there)
+    COOKIE_BROWSERS = [choice for choice in COOKIE_BROWSERS if choice[0] != "safari"]
+else:
+    COOKIES_HELP += " Safari needs Full Disk Access for this."
 
 DEFAULT_SETTINGS = {
     "folder": QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation),
@@ -112,8 +120,18 @@ def find_tool(name) -> str | None:
 WINGET = {"yt-dlp": "yt-dlp.yt-dlp", "ffmpeg": "Gyan.FFmpeg", "gh": "GitHub.cli"}
 
 
+LINUX_INSTALLERS = {"apt": "sudo apt install", "dnf": "sudo dnf install", "pacman": "sudo pacman -S",
+                    "zypper": "sudo zypper install"}
+
+
 def install_hint(*tools) -> str:
-    """How to install them here: "brew install …" on a Mac, "winget install …" on Windows."""
+    """How to install them here: "brew install …" on a Mac, "winget install …" on Windows, and on Linux with whichever
+    installer it has."""
+    if sys.platform == "linux":
+        for installer, command in LINUX_INSTALLERS.items():
+            if shutil.which(installer):
+                return " ".join([command, *("github-cli" if t == "gh" and installer == "pacman" else t for t in tools)])
+        return "your system's software app has " + " and ".join(tools)
     if sys.platform == "win32":
         return "winget install " + " ".join(WINGET.get(t, t) for t in tools)
     return "brew install " + " ".join(tools)
@@ -123,7 +141,9 @@ def _environment() -> QProcessEnvironment:
     # An app started from Finder gets a minimal PATH; yt-dlp looks there for ffmpeg
     # and for the JavaScript runtime it needs for YouTube's player challenges.
     env = QProcessEnvironment.systemEnvironment()
-    env.insert("PATH", f"{HOMEBREW_BIN}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+    if sys.platform != "win32":  # (Windows' own has them, and none of these folders)
+        env.insert("PATH", ":".join(dict.fromkeys([str(HOMEBREW_BIN), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+                                                   *filter(None, env.value("PATH").split(":"))])))
     env.insert("PYTHONUNBUFFERED", "1")
     return env
 
@@ -159,7 +179,10 @@ def build_arguments(opts: dict, url: str, playlist: bool) -> list[str]:
         # H.264 + AAC first: what every Mac app can play, even if a higher resolution exists
         # in another codec. Sites without H.264 fall back to the best they have, and
         # "mp4/mkv" then uses MKV for codecs MP4 can't hold.
-        args += ["-f", f"bv*{height}[vcodec^=avc]+ba[ext=m4a]/bv*{height}[vcodec^=avc]+ba/b{height}[ext=mp4]/"
+        # More than 1080p asked for by name is that first, H.264 or not: YouTube's H.264 stops there, so "4K" got 1080p
+        big = f"{height}[height>1080]" if opts["max_height"] > 1080 else ""
+        sharp = f"bv*{big}[vcodec^=avc]+ba[ext=m4a]/bv*{big}[ext=mp4]+ba[ext=m4a]/bv*{big}+ba/" if big else ""
+        args += ["-f", sharp + f"bv*{height}[vcodec^=avc]+ba[ext=m4a]/bv*{height}[vcodec^=avc]+ba/b{height}[ext=mp4]/"
                        f"bv*{height}+ba/b{height}/bv*+ba/b",
                  "--merge-output-format", "mp4/mkv"]
     else:
@@ -212,7 +235,13 @@ def reveal_in_finder(path):
     elif sys.platform == "win32":
         QProcess.startDetached("explorer", [f"/select,{Path(path)}"])  # (File Explorer, the file picked)
     else:
-        QProcess.startDetached("xdg-open", [str(Path(path).parent)])
+        from . import linux_system
+        linux_system.show_file(path, lambda: QProcess.startDetached("xdg-open", [str(Path(path).parent)]))
+
+
+def open_folder(path):
+    """The folder itself, open (reveal_in_finder shows a thing picked out in the folder it's in)."""
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
 
 # --- What yt-dlp says is at a link ------------------------------------------------------------
@@ -234,29 +263,34 @@ class InfoFetch(QObject):
                                         and self.done.emit(None, "Couldn't start yt-dlp"))
         self.proc.start(exe, args + ["--", url])
 
+    _cancelled = False
+
     def cancel(self):
+        self._cancelled = True
         self.proc.kill()
 
     def _finished(self, code, status):
         stdout = bytes(self.proc.readAllStandardOutput())
         stderr = bytes(self.proc.readAllStandardError()).decode(errors="replace")
         if status != QProcess.ExitStatus.NormalExit:
-            return  # cancelled
+            # (stopped by something else, its window waited for an answer that never came)
+            self.done.emit(None, "" if self._cancelled else "yt-dlp stopped before it could answer. Try again.")
+            return
         if code != 0:
             self.done.emit(None, _error_message(stderr) or "yt-dlp couldn't read that link.")
             return
         try:
-            data = json.loads(stdout)
-        except ValueError:
+            found = self._summarize(json.loads(stdout))
+        except (ValueError, TypeError, AttributeError, KeyError):
             self.done.emit(None, "yt-dlp returned something this browser couldn't read.")
             return
-        self.done.emit(self._summarize(data), "")
+        self.done.emit(found, "")
 
     @staticmethod
     def _summarize(data) -> dict:
         if data.get("_type") in ("playlist", "multi_video"):
             entries = [e for e in data.get("entries") or []
-                       if e.get("_type", "url") != "playlist" and e.get("ie_key") != "YoutubeTab"]
+                       if e and e.get("_type", "url") != "playlist" and e.get("ie_key") != "YoutubeTab"]
             return {"playlist": True, "title": data.get("title") or "Playlist", "count": len(entries),
                     "uploader": data.get("uploader") or data.get("channel"), "url": data.get("webpage_url")}
         formats = data.get("formats") or [data]
@@ -271,6 +305,40 @@ class InfoFetch(QObject):
 
 
 # --- Download items (one row each in the panel) ------------------------------------------------
+
+def left_said(seconds: float) -> str:
+    """How long a download has to go, as Safari says it."""
+    if seconds < 5:
+        return "a few seconds left"
+    if seconds < 55:
+        return f"{max(round(seconds / 5), 1) * 5} seconds left"
+    minutes = max(round(seconds / 60), 1)
+    if minutes < 60:
+        return "1 minute left" if minutes == 1 else f"{minutes} minutes left"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} hr {minutes} min left" if minutes else "1 hour left" if hours == 1 else f"{hours} hours left"
+
+
+class Pace:
+    """How fast a download's coming, by its last ten seconds or so: what's left is guessed from it."""
+    OVER, FIRST = 10.0, 2.0  # (seconds looked at; and before anything's said)
+
+    def __init__(self):
+        self.seen = deque()
+
+    def left(self, received: int, total: int, now: float) -> str:
+        """"2 minutes left", or "" while there's nothing to go by."""
+        self.seen.append((now, received))
+        while len(self.seen) > 2 and now - self.seen[1][0] >= self.OVER:
+            self.seen.popleft()
+        took, came = now - self.seen[0][0], received - self.seen[0][1]
+        if total <= 0 or took < self.FIRST or came <= 0:
+            return ""
+        return left_said((total - received) * took / came)
+
+    def reset(self):
+        self.seen.clear()
+
 
 class DownloadItem(QObject):
     changed = pyqtSignal()
@@ -300,9 +368,13 @@ PAST_SHOWN = 200  # (downloads from before shown at once: the search finds the r
 _FORMAT_PART = re.compile(r"\.f[0-9A-Za-z-]+\.[0-9A-Za-z]+$")  # ("Title [id].f137.mp4": one stream, before merging)
 
 
-def leftovers(destinations) -> list[Path]:
+THUMBNAIL = re.compile(r"\[info\] Writing video thumbnail .*? to: (.+)")
+
+
+def leftovers(destinations, thumbnails=()) -> list[Path]:
     """What a cancelled yt-dlp leaves of the files it was writing: their partial downloads, its notes for resuming,
-    and the separate video and audio streams it hadn't merged yet. Nothing else in the folder."""
+    the separate video and audio streams it hadn't merged yet (or had half merged), and the pictures it was to put in
+    them. Nothing else in the folder."""
     found = []
     for destination in destinations:
         dest = Path(destination)
@@ -310,7 +382,11 @@ def leftovers(destinations) -> list[Path]:
         found += sorted(dest.parent.glob(glob.escape(dest.name) + ".part-Frag*"))
         if _FORMAT_PART.search(dest.name) and dest.exists():
             found.append(dest)
-    return found
+        stem = _FORMAT_PART.sub("", dest.name) if _FORMAT_PART.search(dest.name) else dest.stem
+        found += sorted(dest.parent.glob(glob.escape(stem) + ".temp.*"))
+    for thumbnail in map(Path, thumbnails):  # (as it came, and as it's turned into to go in the file)
+        found += [p for p in dict.fromkeys((thumbnail, thumbnail.with_suffix(".jpg"), thumbnail.with_suffix(".png"))) if p.exists()]
+    return list(dict.fromkeys(found))
 
 
 class YtDlpDownload(DownloadItem):
@@ -324,6 +400,7 @@ class YtDlpDownload(DownloadItem):
         self._stdout = b""
         self._stderr = ""
         self._cancelled = False
+        self._thumbnails = []
         self._destinations = []  # (the files it's been writing, for a cancel to clear away)
         self.proc = QProcess(self)
         self.proc.setProcessEnvironment(_environment())
@@ -359,12 +436,15 @@ class YtDlpDownload(DownloadItem):
                 self.path = line[len(FILE_MARKER):]
                 mark_downloaded(self.path)  # (from the internet: Gatekeeper or SmartScreen checks it before it opens)
                 self.files_done += 1
+                self._thumbnails.clear()  # (in the file now)
                 self.status = self._prefix() + "Starting next…" if self.playlist_count else "Finishing…"
                 self.fraction = None
             elif line.startswith(PROGRESS_MARKER):
                 self._progress(line[len(PROGRESS_MARKER):].split("|"))
             elif line.startswith(DESTINATION):
                 self._destinations.append(line[len(DESTINATION):])
+            elif found := THUMBNAIL.match(line):
+                self._thumbnails.append(found[1])
             self.changed.emit()
 
     def _progress(self, fields):
@@ -392,8 +472,8 @@ class YtDlpDownload(DownloadItem):
 
     def _finished(self, code, status):
         if self._cancelled:
-            self.state, self.status = "cancelled", "Cancelled"
-            for leftover in leftovers(self._destinations):  # (left, they sat in your Downloads folder)
+            self.state, self.status = "cancelled", "Canceled"
+            for leftover in leftovers(self._destinations, self._thumbnails):  # (left, they sat in your Downloads folder)
                 try:
                     leftover.unlink(missing_ok=True)
                 except OSError:
@@ -420,7 +500,7 @@ class BrowserDownload(DownloadItem):
 
     def __init__(self, request):
         super().__init__(request.downloadFileName(), "ph.download-simple")
-        self.request = request
+        self.request, self.pace = request, Pace()
         self.url = request.url().toString()
         page = request.page()  # (where it came from, as it was then: the page may go on somewhere else)
         self.page_url = page.url().toString() if page is not None else ""
@@ -450,24 +530,34 @@ class BrowserDownload(DownloadItem):
         r = self.request
         states = r.DownloadState
         if r.state() == states.DownloadCompleted:
-            self.state, self.status, self.fraction = "done", "Done", 1.0
+            size = size_said(r.receivedBytes())
+            self.state, self.status, self.fraction = "done", f"Done · {size}" if size else "Done", 1.0
         elif r.state() == states.DownloadCancelled:
-            self.state, self.status = "cancelled", "Cancelled"
+            self.state, self.status = "cancelled", "Canceled"
         elif r.state() == states.DownloadInterrupted:
             self.state, self.status = "failed", r.interruptReasonString() or "Interrupted"
         else:
             total = r.totalBytes()
             self.fraction = r.receivedBytes() / total if total > 0 else None
-            mb = r.receivedBytes() / 1_000_000
-            self.status = ("Paused · " if r.isPaused() else "") + f"{mb:.1f} MB" + (
-                f" of {total / 1_000_000:.1f} MB" if total > 0 else "")
+            if r.isPaused():
+                self.pace.reset()  # (the wait isn't its speed)
+            left = "" if r.isPaused() else self.pace.left(r.receivedBytes(), total, time.monotonic())
+            self.status = ("Paused · " if r.isPaused() else "") + (size_said(r.receivedBytes()) or "0 MB") + (
+                f" of {size_said(total)}" if total > 0 else "") + (f" · {left}" if left else "")
         self.changed.emit()
 
 
 def again_url(item) -> str:
     """The address a finished download can be downloaded again from ("" if none: a data: one, or still coming)."""
     url = getattr(item, "url", "") or ""
+    if getattr(item, "private", False):
+        return ""  # (it'd come through an ordinary window, and be remembered)
     return url if url.startswith(("http://", "https://")) and item.state != "running" else ""
+
+
+def can_retry(item) -> bool:
+    """Whether its row has a button to try again: one that failed, or that you cancelled."""
+    return item.state in ("failed", "cancelled") and bool(again_url(item))
 
 
 def always_host(item) -> str:
@@ -506,8 +596,15 @@ def _file_mime(path) -> QMimeData:
     return mime
 
 
+def about(item) -> str:
+    """A download's tooltip: where it is (or its whole name), and just when it came."""
+    at = exactly((item.entry or {}).get("time") or 0)
+    return "\n".join(x for x in (item.path or item.title, f"Downloaded {at}" if at else "") if x)
+
+
 class DownloadRow(QFrame):
     removed = pyqtSignal(object)
+    again = pyqtSignal(object)
 
     def __init__(self, item: DownloadItem, theme_color):
         super().__init__()
@@ -526,6 +623,7 @@ class DownloadRow(QFrame):
         self.title = QLabel()
         self.title.setTextFormat(Qt.TextFormat.PlainText)  # (a video's title, from the site)
         self.title.setObjectName("DownloadTitle")
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)  # (what room there is: _fit_title)
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)  # (yt-dlp's words, which can quote the site's)
         self.status.setObjectName("DownloadStatus")
@@ -622,13 +720,17 @@ class DownloadRow(QFrame):
 
     def refresh(self):
         item = self.item
-        self.title.setText(self.title.fontMetrics().elidedText(item.title, Qt.TextElideMode.ElideMiddle, 380))
-        self.title.setToolTip(item.path or item.title)
+        self._fit_title()
+        self.title.setToolTip(plain_tip(about(item)))
         if self._file():
             self.setToolTip("Drag it into another app, double-click to open it, or press space for Quick Look"
                             if sys.platform == "darwin" else "Drag it into another app, or double-click to open it")
             self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.status.setText(item.status)
+        if self.status.property("failed") != (failed := item.state == "failed"):
+            self.status.setProperty("failed", failed)
+            self.status.style().unpolish(self.status)  # (red: theme.py)
+            self.status.style().polish(self.status)
         self.bar.setVisible(item.state == "running")
         if item.fraction is None:
             self.bar.setRange(0, 0)  # busy animation
@@ -642,13 +744,29 @@ class DownloadRow(QFrame):
         self.pause.setAccessibleName(self.pause.toolTip())
         if item.paused:
             self.bar.setRange(0, 1000)  # (still: no busy animation while it waits)
-        self.action.setVisible(running or (item.state == "done" and bool(item.path)))
-        self.action.setIcon(qta.icon("ph.x-circle" if running else "ph.magnifying-glass", color=self.color))
-        self.action.setToolTip("Cancel" if running else "Show in Finder" if sys.platform == "darwin" else "Show in Folder")
+        retry = can_retry(item)
+        self.action.setVisible(running or retry or (item.state == "done" and bool(item.path)))
+        self.action.setIcon(qta.icon("ph.x-circle" if running else "ph.arrow-clockwise" if retry else "ph.magnifying-glass",
+                                     color=self.color))
+        self.action.setToolTip("Cancel" if running else "Try Again" if retry else
+                               "Show in Finder" if sys.platform == "darwin" else "Show in Folder")
+        self.action.setAccessibleName(self.action.toolTip())
+
+    def _fit_title(self):
+        room = self.title.width() if self.isVisible() else 380
+        shown = self.title.fontMetrics().elidedText(self.item.title, Qt.TextElideMode.ElideMiddle, max(room, 60))
+        if shown != self.title.text():
+            self.title.setText(shown)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_title()
 
     def _act(self):
         if self.item.state == "running":
             self.item.cancel()
+        elif can_retry(self.item):
+            self.again.emit(self)
         elif self.item.path:
             reveal_in_finder(self.item.path)
 
@@ -673,6 +791,7 @@ class FolderButton(QPushButton):
     def __init__(self, folder):
         super().__init__()
         self.setObjectName("FolderButton")
+        self.setIcon(icons.icon("ph.folder", "#8e8e93"))  # (seen on light and dark)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(200)
         self.set_folder(folder)
@@ -690,7 +809,7 @@ class FolderButton(QPushButton):
     def _refresh_text(self):
         # Long paths shrink in the middle instead of stretching the window
         path = self.folder.replace(str(Path.home()), "~")
-        self.setText("📁  " + self.fontMetrics().elidedText(path, Qt.TextElideMode.ElideMiddle, max(self.width() - 50, 120)))
+        self.setText(" " + self.fontMetrics().elidedText(path, Qt.TextElideMode.ElideMiddle, max(self.width() - 50, 120)))
 
     def _choose(self):
         folder = QFileDialog.getExistingDirectory(self, "Save Downloads To", self.folder)
@@ -736,8 +855,7 @@ class DownloadSettingsForm(QWidget):
         self.embed_thumbnail = QCheckBox("Add the thumbnail as cover art")
         self.embed_thumbnail.setChecked(opts["embed_thumbnail"])
         self.cookies = _combo(COOKIE_BROWSERS, opts["cookies_from"])
-        cookies_help = FittedLabel("Lets yt-dlp use that browser's logins for age-restricted or members-only "
-                              "videos. Safari needs Full Disk Access for this.")
+        cookies_help = FittedLabel(COOKIES_HELP)
         cookies_help.setObjectName("Hint")
         cookies_help.setWordWrap(True)
         cookies_help.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -896,6 +1014,18 @@ class DownloadSettings(QDialog):
 
 # --- The panel ---------------------------------------------------------------------------------
 
+class _Message(QLabel):
+    """What's to be said about the link: no room taken while there's nothing."""
+
+    def __init__(self):
+        super().__init__()
+        self.hide()
+
+    def setText(self, text):
+        super().setText(text)
+        self.setVisible(bool(text))
+
+
 class DownloadsWindow(FadesIn, QWidget):
     def __init__(self, browser):
         super().__init__(None, Qt.WindowType.Window)
@@ -909,6 +1039,7 @@ class DownloadsWindow(FadesIn, QWidget):
         self.setProperty("panel", True)
         self.setWindowTitle("Downloads")
         self.resize(560, 560)
+        self.setMinimumSize(420, 320)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
@@ -921,7 +1052,13 @@ class DownloadsWindow(FadesIn, QWidget):
         self.settings_btn.setObjectName("IconButton")
         self.settings_btn.setToolTip("Download settings: folder, file names, default formats")
         self.settings_btn.clicked.connect(self.open_settings)
+        self.folder_btn = QToolButton()
+        self.folder_btn.setObjectName("IconButton")
+        self.folder_btn.setToolTip("Open the Downloads folder")
+        self.folder_btn.setAccessibleName("Open the Downloads folder")
+        self.folder_btn.clicked.connect(self.open_downloads_folder)
         header.addWidget(title, 1)
+        header.addWidget(self.folder_btn)
         header.addWidget(self.settings_btn)
         layout.addLayout(header)
 
@@ -936,7 +1073,7 @@ class DownloadsWindow(FadesIn, QWidget):
         link_row.addWidget(self.fetch_btn)
         layout.addLayout(link_row)
 
-        self.message = QLabel()
+        self.message = _Message()
         self.message.setTextFormat(Qt.TextFormat.PlainText)  # (yt-dlp's errors, which can quote the site's)
         self.message.setObjectName("Hint")
         self.message.setWordWrap(True)
@@ -989,6 +1126,12 @@ class DownloadsWindow(FadesIn, QWidget):
         for widget in (art, headline, hint):
             ev.addWidget(widget)
         self.list_layout.addWidget(self.empty)
+        self.no_match = QLabel("No downloads match")
+        self.no_match.setObjectName("Hint")
+        self.no_match.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.no_match.setContentsMargins(0, 48, 0, 0)
+        self.no_match.hide()
+        self.list_layout.addWidget(self.no_match)
         # Downloads from before (download_library.py): searched with the field above, newest first
         self.earlier = QLabel("Earlier")
         self.earlier.setObjectName("PanelTitle")
@@ -1076,22 +1219,34 @@ class DownloadsWindow(FadesIn, QWidget):
         theme = self.browser.theme
         self.setStyleSheet(stylesheet(theme))
         self.settings_btn.setIcon(qta.icon("ph.gear-six", color=theme.panel_text))
+        self.folder_btn.setIcon(qta.icon("ph.folder-open", color=theme.panel_text))
         for row in self.findChildren(DownloadRow):
             row.color = theme.panel_text
             row.refresh()
 
+    _tools_said = ""
+
     def _check_tools(self):
+        """Each time it opens: they may have been installed since (it said to reopen it, and that did nothing)."""
+        had, self.exe = self.exe, find_tool("yt-dlp")
+        said = ""
         if not self.exe:
-            self.message.setText(f"yt-dlp isn't installed. Install it ({install_hint('yt-dlp', 'ffmpeg')}), "
-                                 "then reopen this window.")
+            said = (f"yt-dlp isn't installed. Install it ({install_hint('yt-dlp', 'ffmpeg')}), "
+                    "then reopen this window.")
             self.fetch_btn.setEnabled(False)
         elif not find_tool("ffmpeg"):
-            self.message.setText("ffmpeg isn't installed, so video and audio can't be combined or converted. "
-                                 f"Install it with: {install_hint('ffmpeg')}")
+            said = ("ffmpeg isn't installed, so video and audio can't be combined or converted. "
+                    f"Install it with: {install_hint('ffmpeg')}")
+        if self.exe and not had:
+            self.fetch_btn.setEnabled(True)
+        if said or self.message.text() == self._tools_said:  # (nothing else it's saying is lost)
+            self.message.setText(said)
+        self._tools_said = said
 
     # --- Opening ---------------------------------------------------------------------------
 
     def open(self, url=""):
+        self._check_tools()
         self.show_past()
         self.show()
         self.raise_()
@@ -1156,7 +1311,7 @@ class DownloadsWindow(FadesIn, QWidget):
         self.info_meta.setText("  ·  ".join(m for m in meta if m))
 
         has_video = info["playlist"] or info["has_video"]
-        self.video_btn.setEnabled(has_video)
+        allow(self.video_btn, has_video, "There's only sound here")
         (self.video_btn if opts["kind"] == "video" and has_video else self.audio_btn).setChecked(True)
 
         self.video_format.clear()
@@ -1168,6 +1323,8 @@ class DownloadsWindow(FadesIn, QWidget):
         for h in [0] + heights:
             self.quality.addItem(_quality_label(h), h)
         self.quality.setCurrentIndex(max(0, self.quality.findData(opts["max_height"])))
+        self.quality.setToolTip("“Best available” as MP4 is the best that plays everywhere, often 1080p. Choose 1440p "
+                                "or 4K by name for that, which some older apps and computers can't play.")
         self.audio_format.clear()
         for value, label in AUDIO_FORMATS:
             self.audio_format.addItem(label, value)
@@ -1218,6 +1375,7 @@ class DownloadsWindow(FadesIn, QWidget):
         self.empty.hide()
         row = DownloadRow(item, self.browser.theme.panel_text)
         row.removed.connect(self._remove)
+        row.again.connect(lambda row: self.try_again(row.item))
         row.more = self._more
         self.list_layout.insertWidget(0, row)
         item.changed.connect(lambda: self._announce(item))
@@ -1281,10 +1439,18 @@ class DownloadsWindow(FadesIn, QWidget):
                 row.setVisible(all(w in row.item.title.lower() for w in words))
         nothing = not self.items and not self.past
         self.empty.setVisible(nothing and not words)
+        self.no_match.setVisible(bool(words) and not self.past and
+                                 not any(all(w in i.title.lower() for w in words) for i in self.items))
+        self._can_clear()
+
+    def _can_clear(self):
+        allow(self.clear_btn, any(i.state != "running" for i in self.items), "Nothing's finished yet")
 
     def file_actions(self, item) -> list:
-        """What the features can do with a finished one's file: [(label, action)]."""
-        return self.browser.gather("file_actions", item.path) if item.state == "done" and item.path else []
+        """What the features can do with a finished one's file: [(label, action)]. (The first is what the notice offers: Mark
+        Up, for a PDF, and keeping it as a source after.)"""
+        found = self.browser.gather("file_actions", item.path) if item.state == "done" and item.path else []
+        return sorted(found, key=lambda action: action[0].startswith("Add to "))
 
     def do_file_action(self, item, index):
         actions = self.file_actions(item) if os.path.exists(item.path or "") else []
@@ -1308,11 +1474,28 @@ class DownloadsWindow(FadesIn, QWidget):
         self.browser.download_again(item.url, getattr(item, "page_url", ""),
                                     video=getattr(item, "records_each_file", False))
 
+    def try_again(self, item):
+        """One that failed or was cancelled, from the start: the new one's in its place (a video's is asked about first)."""
+        if not can_retry(item):
+            return
+        self.download_again(item)
+        row = next((r for r in self.findChildren(DownloadRow) if r.item is item), None)
+        if row is not None and not getattr(item, "records_each_file", False):
+            self._remove(row)
+
+    def open_downloads_folder(self):
+        folder = ytdlp_settings(self.store)["folder"]
+        if os.path.isdir(folder):
+            open_folder(folder)
+        else:
+            self.browser.toast(f"{folder} isn't there. Choose another in Settings → Downloads")
+
     def always_here(self, item):
         self.browser.toast(always_here(self.browser.store, always_host(item), os.path.dirname(item.path)))
 
     def _announce(self, item):
         self._badge()
+        self._can_clear()
         if item.state == "done" and not getattr(item, "_announced", False):
             item._announced = True
             actions = self.file_actions(item)
@@ -1321,7 +1504,9 @@ class DownloadsWindow(FadesIn, QWidget):
             else:
                 self.browser.toast(f"Downloaded {item.title}")
             if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
-                QApplication.alert(self.browser, 0)  # (one bounce of the Dock icon: it's ready, while you're elsewhere)
+                # (one bounce of the Dock icon: it's ready, while you're elsewhere. With no time given, 0, it went on
+                # bouncing till you came back)
+                QApplication.alert(self.browser, 1000)
 
     def _badge(self):
         """The Dock icon counts the downloads still coming ("↓2"; unread messages from your sites come first)."""

@@ -40,7 +40,7 @@ struct LibraryView: View {
             Group {
                 if entries.isEmpty {
                     VStack(spacing: 10) {
-                        Image(systemName: currentSymbol).font(.system(size: 40, weight: .light))
+                        Image(systemName: currentSymbol).font(.system(size: 40, weight: .light)).accessibilityHidden(true)
                             .foregroundStyle(.tertiary)
                         Text(model.string("empty")).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
@@ -135,6 +135,7 @@ struct EntryRow: View {
                 }
             }
             .frame(width: 18, height: 18)
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.str("title")).lineLimit(1).truncationMode(.tail)
                 if !entry.str("subtitle").isEmpty {
@@ -145,6 +146,6 @@ struct EntryRow: View {
             Text(entry.str("when")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
         .padding(.vertical, 2)
-        .help(entry.str("url"))
+        .help(entry.str("tip"))
     }
 }

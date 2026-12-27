@@ -80,3 +80,77 @@ def test_turning_dark_pages_back_on_for_a_subdomain_of_a_light_site_works():
     assert not dark_pages.wanted(settings, "https://docs.example.com/")
     dark_pages.set_skipped(settings, "docs.example.com", False)
     assert dark_pages.wanted(settings, "https://docs.example.com/")
+
+
+def test_zapping_with_that_sites_boost_off_still_hides_it(store):
+    from browser.boosts import Boost, BoostManager
+    manager = BoostManager(store, None)
+    off = Boost("a.example", css="x{}", enabled=False)
+    manager.save(off)
+    made = manager.add_zapped("a.example", "#ad")
+    assert made is not off and made.enabled and made.zapped == ["#ad"] and not off.zapped
+    assert manager.add_zapped("a.example", "#ad2") is made
+
+
+def test_a_zap_can_be_taken_back_and_a_newer_boost_still_loads(store):
+    manager = BoostManager(store, None)
+    mine = Boost("a.example", css="h1 { color: red }")
+    manager.save(mine)
+    manager.add_zapped("a.example", "#ad")
+    manager.unzap(mine, "#ad")
+    assert mine.zapped == [] and manager.boosts == [mine]  # (your own Boost stays)
+    made = manager.add_zapped("b.example", "#ad")
+    manager.unzap(made, "#ad")
+    assert manager.boosts == [mine]  # (one made only for that zap goes)
+    store.settings["boosts"] = [{"site": "c.example", "css": "", "from_a_newer_version": 1}, "junk", {"name": "no site"}]
+    assert [b.site for b in BoostManager(store, None).boosts] == ["c.example"]
+
+
+def test_whats_pasted_from_a_page_looks_like_the_note(data_dir):
+    from PyQt6.QtCore import QMimeData
+    from browser.notes import NoteEditor, new_note_url, to_markdown
+    editor = NoteEditor(new_note_url())
+    editor.insertPlainText("Mine: ")
+    copied = QMimeData()
+    copied.setHtml('<p style="color:#000;background:#fff;font:22px Times">Black <a href="https://example.com/a">link</a> '
+                   '<b>bold</b></p><img src="https://example.com/x.png"><ul><li>one<li>two</ul>')
+    editor.insertFromMimeData(copied)
+    block, words = editor.document().firstBlock(), ""
+    while block.isValid():
+        pieces = block.begin()
+        while not pieces.atEnd():
+            piece = pieces.fragment()
+            fmt = piece.charFormat()
+            words += piece.text()
+            P = fmt.Property
+            assert not fmt.hasProperty(P.BackgroundBrush) and not fmt.hasProperty(P.FontPixelSize)
+            assert fmt.isAnchor() or not fmt.hasProperty(P.ForegroundBrush), piece.text()
+            pieces += 1
+        block = block.next()
+    assert words == "Mine: Black link boldonetwo"
+    said = to_markdown(editor.document())
+    assert "[link](https://example.com/a)" in said and "**bold**" in said and "- one" in said and "x.png" not in said
+
+
+def test_links_in_a_note_open(data_dir):
+    from PyQt6.QtCore import QEvent, QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent, QTextCursor
+    from browser.notes import NoteEditor, load, new_note_url
+    editor = NoteEditor(new_note_url())
+    editor.resize(700, 400)
+    load(editor.document(), "See www.example.com/a. And [this](https://example.org/b)\n\nplain")
+    editor.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    editor.show()  # (laid out)
+    opened = []
+    editor.link_opened.connect(opened.append)
+
+    def over(word):
+        cursor = QTextCursor(editor.document())
+        cursor.setPosition(editor.toPlainText().index(word) + len(word) // 2)
+        return editor.cursorRect(cursor).center()
+    assert editor.link_at(over("example.com")) == "https://www.example.com/a"  # (without the sentence's full stop)
+    assert editor.link_at(over("this")) == "https://example.org/b" and editor.link_at(over("plain")) == ""
+    for keys in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ControlModifier):
+        editor.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(over("this")), QPointF(over("this")),
+                                           Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, keys))
+    assert opened == ["https://example.org/b"]  # (only with ⌘: a click alone puts the cursor there)

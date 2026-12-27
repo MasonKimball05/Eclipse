@@ -20,6 +20,8 @@ PART = "moons"  # (its name among the start page's parts: start_view.PARTS)
 SHOWN = 3       # in a row; the rest are in a menu
 PICTURE = QSize(178, 96)
 CAPTION, RADIUS = 28, 10
+GAP = 12
+ROOM_FOR_ALL = 330  # (narrower, Show All is under More)
 SHORTEST = 34   # (a long thin one is shown at least this tall, and cut off at its end)
 STOP_AFTER_MS = 800  # (the start page is made again each time it's shown: what's on it needn't start again)
 
@@ -69,6 +71,8 @@ class MoonCard(QWidget):
         return " · ".join(filter(None, (self.title(), about(self.moon) if self.live is None else "")))
 
     def picture(self) -> QPixmap | None:
+        if self.moons.window.store.settings.get("moon_unshared") is True:
+            return None  # (it's in what you share of Eclipse's window: moon_settings.py)
         if self.live is None:
             return self.moons.look(self.moon)
         natural, widget = self.live.size(), self.live.widget
@@ -117,6 +121,10 @@ class MoonCard(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
             self.bring_out()
 
+    def pick_again(self):
+        self.bring_out()  # (so you see it change)
+        self.moons.window.feature("moons").pick_again(self.moon["what"])
+
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             self.bring_out()
@@ -130,6 +138,8 @@ class MoonCard(QWidget):
         act = self.moons.window._act
         act(menu, "ph.eye", "Show Its Group" if len(self.moons.mates(self.moon)) > 1 else "Show Moon", self.bring_out)
         act(menu, "ph.eye", "Show All Moons", lambda: self.moons.set_hidden(False))
+        if self.moon["kind"] == "page":
+            act(menu, "ph.crosshair", "Pick It Again…", self.pick_again)
         menu.addSeparator()
         self.moons.alerts.fill_menu(menu, self.moon, self.moons.class_of(self.moon))
         self.moons.fill_spaces(menu, self.moon)
@@ -149,27 +159,48 @@ class HiddenMoons(QWidget):
         self.moons = moons
         grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(12)
+        grid.setHorizontalSpacing(GAP)
         grid.setVerticalSpacing(6)
         head = QHBoxLayout()
         title = QLabel("HIDDEN MOONS")
         title.setObjectName("StartHeading")
         head.addWidget(title, 1)
-        rest = away[SHOWN:]
-        if rest:
-            self.rest = self._link(f"{len(rest)} More", self._show_rest)
-            head.addWidget(self.rest)
-        if len(away) > 1:
-            head.addWidget(self._link("Show All", lambda: moons.set_hidden(False)))
+        self.away = away
+        self.rest = self._link("", self._show_rest)
+        head.addWidget(self.rest)
+        self.all = self._link("Show All", lambda: moons.set_hidden(False))
+        head.addWidget(self.all)
         self.new = self._link("New…", lambda: moons.window.feature("moons").open_panel())
         self.new.setAccessibleName("New Moon")
         head.addWidget(self.new)
         grid.addLayout(head, 0, 0, 1, SHOWN + 1)
-        self.away_rest = rest
         self.cards = [MoonCard(moons, moon, moons.live_one(moon)) for moon in away[:SHOWN]]
         for i, card in enumerate(self.cards):
             grid.addWidget(card, 1, i)
         grid.setColumnStretch(SHOWN, 1)
+        self._show(SHOWN)
+
+    def _show(self, most):
+        """As many cards as there's room for: the others are under More."""
+        for i, card in enumerate(self.cards):
+            card.setVisible(i < most)
+        self.away_rest = self.away[min(most, SHOWN):]
+        self.rest.setText(f"{len(self.away_rest)} More")
+        self.rest.setVisible(bool(self.away_rest))
+        self.all.setVisible(len(self.away) > 1 and not (self.away_rest and self.width() < ROOM_FOR_ALL))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._show(max((self.width() + GAP) // (PICTURE.width() + GAP), 1))
+
+    # (its size doesn't go by the cards that are out: it'd never be given the room for more)
+
+    def sizeHint(self):
+        wide = len(self.cards) * (PICTURE.width() + GAP) - GAP
+        return QSize(max(wide, super().sizeHint().width()), super().sizeHint().height())
+
+    def minimumSizeHint(self):
+        return QSize(PICTURE.width(), super().minimumSizeHint().height())
 
     @staticmethod
     def _link(text, slot):
@@ -181,6 +212,9 @@ class HiddenMoons(QWidget):
 
     def _show_rest(self):
         menu = self.moons.window._menu(self)
+        if self.all.isHidden():
+            menu.addAction("Show All Moons", lambda: self.moons.set_hidden(False))
+            menu.addSeparator()
         for moon in self.away_rest:
             menu.addAction(" · ".join(filter(None, (called(moon), about(moon))))[:60].replace("&", "&&"),
                            lambda key=moon["id"]: self.moons.show_one(key))

@@ -16,6 +16,9 @@
 // fresh, badge, audio ("playing", "muted"), selected, marked, insplit, close ("close", "unload", "" for none), tip,
 // label, hint (VoiceOver's)} or a folder {id, kind: "folder", name, icon, count, expanded, fixed (a Live Folder's
 // own), locked (nothing's dropped in), size, tip, children}.
+// A Space also has its "constellations": [{id, name, sign_name, progress, short, count, stars: [[x, y, size]], lines: [[a,
+// b]]}] (a row each: browser/constellations.py); inside one, there's one page only, with "room": the same, and {back (its
+// Space's name), keys, lit}, in place of the Space's name.
 // "drop_test" (the tests'): {ids, x, y, width, height} drops tabs at a point as a drag would, with "hover_only" holds
 // one there, or without ids, says where every drop spot is (SidebarDrops). "dragging": the tab being carried.
 
@@ -33,6 +36,8 @@ private func rowFont(_ size: CGFloat) -> CGFloat { (size * rowScale).rounded() }
 /// have a gap between them. The row itself is still rowHeight, with no dead strip between rows to click or drop on.
 private let rowInset: CGFloat = 1.5
 private let indent: CGFloat = 16
+/// The room above and below an open folder's card. (A tab dropped in it goes to the row nearest: SidebarDrops.spot)
+private let cardGap: CGFloat = 3
 
 private func rgba(_ value: Any?) -> Color {
     let v = (value as? [NSNumber] ?? []).map(\.doubleValue)
@@ -47,6 +52,7 @@ struct SidebarLook: Equatable {
     let accentText: Color
     let hover: Color
     let selected: Color
+    let contrast: Bool
 
     init(_ json: JSON) {
         text = rgba(json["text"])
@@ -54,7 +60,13 @@ struct SidebarLook: Equatable {
         accentText = rgba(json["accent_text"])
         hover = rgba(json["hover"])
         selected = rgba(json["selected"])
+        contrast = json.flag("contrast")
     }
+
+    /// The text's color, fainter: but for who's asked for more contrast, words nearly as strong as the rest (theme.py's
+    /// ink) and lines to be seen (its line).
+    func ink(_ alpha: Double) -> Color { text.opacity(contrast && alpha >= 0.4 && alpha < 1 ? max(alpha, 0.88) : alpha) }
+    func line(_ alpha: Double) -> Color { text.opacity(contrast ? max(alpha, 0.5) : alpha) }
 }
 
 /// What every row draws from besides its own node, handed down as values. The rows hold the model only to tell Python
@@ -647,6 +659,7 @@ final class FingerLeash {
             if composite(view) { return }
             started = CACurrentMediaTime() - 1.0 / 120  // (a frame's worth at once: no pause as your fingers let go)
             let link = view.displayLink(target: self, selector: #selector(tick(_:)))
+            if let range = Frames.range { link.preferredFrameRateRange = range }
             link.add(to: .main, forMode: .common)
             self.link = link
             let backup = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
@@ -694,6 +707,7 @@ final class FingerLeash {
             spring.toValue = NSValue(rect: layer.bounds)
             spring.duration = min(spring.settlingDuration, 0.9 * max(slower, 1))
             spring.isRemovedOnCompletion = true
+            if let range = Frames.range { spring.preferredFrameRateRange = range }
             layer.add(spring, forKey: Self.key)
             CATransaction.flush()  // (to the render server now: not at the end of this turn of the main thread, however long)
             animating = layer
@@ -961,11 +975,11 @@ private struct SpaceList: View, Equatable {
                     // (to the tab, or once there, back the way you came)
                     Image(systemName: edge == 0 ? "arrow.uturn.backward" : edge < 0 ? "arrow.up" : "arrow.down")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(look.text.opacity(0.75))
+                        .foregroundStyle(look.ink(0.75))
                 }
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(look.text.opacity(0.12), lineWidth: 1))
+                .overlay(Capsule().strokeBorder(look.line(0.12), lineWidth: 1))
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -982,11 +996,23 @@ private struct SpaceList: View, Equatable {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if !shared.nameAtTop { header }
+                    if let room = space["room"] as? JSON {
+                        RoomHeader(room: room, look: look, model: model, compact: shared.compact, space: space.spaceId)
+                            .equatable()
+                    } else if !shared.nameAtTop { header }
+                    ForEach(space.list("constellations"), id: \.nodeId) { one in
+                        ConstellationRow(one: one, look: look, model: model, compact: shared.compact, scale: shared.scale)
+                            .equatable()
+                            .modifier(DropAway(model: model, look: look, space: space.spaceId, into: one.str("id")))
+                            .transition(.opacity.combined(with: .move(edge: .leading)))
+                    }
+                    if space.flag("new_constellation") {
+                        NewTabRow(look: look, model: model, compact: shared.compact, scale: shared.scale, constellation: true)
+                    }
                     if pinned.isEmpty, !space.str("hint").isEmpty {
                         Text(space.str("hint"))
                             .font(.system(size: 12))
-                            .foregroundStyle(look.text.opacity(0.5))
+                            .foregroundStyle(look.ink(0.5))
                             .frame(maxWidth: .infinity, minHeight: rowHeight)
                             .modifier(DropAt(model: model, look: look, space: space.str("id"), place: "hint",
                                              section: "pinned", index: 0))
@@ -1022,7 +1048,7 @@ private struct SpaceList: View, Equatable {
                 .padding(.top, 2)
                 .background(ScrollViewProbe { scroller.view = $0 })
                 // Rows grow in and shrink out, folders open and close, Clear sweeps Today away (as Qt's do)
-                .animation(.snappy(duration: 0.22), value: structure(pinned + today))
+                .animation(.snappy(duration: 0.22), value: structure(space.list("constellations") + pinned + today))
             }
             .scrollIndicators(.automatic)
             .coordinateSpace(.named("spaceList"))
@@ -1092,9 +1118,9 @@ private struct SpaceList: View, Equatable {
                 if !space.str("profile").isEmpty && !shared.compact {
                     Text(space.str("profile"))
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(look.text.opacity(0.6))
+                        .foregroundStyle(look.ink(0.6))
                         .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(look.text.opacity(0.1), in: Capsule())
+                        .background(look.ink(0.1), in: Capsule())
                         .help(space.str("profile_tip"))
                 }
             }
@@ -1103,15 +1129,15 @@ private struct SpaceList: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(HoverButtonStyle(look: look))
-        .help("Edit Space: name, icon, color, profile")
-        .overlay(RightClick { model.act("space_title") } middle: {})  // (as Qt's: right-click edits it too)
+        .help("Your Spaces (right-click to edit this one)")
+        .overlay(RightClick { model.act("space_edit") } middle: {})  // (as Qt's)
         .padding(.bottom, 4)
     }
 
     /// The line between Pinned and Today, with Tidy and Clear; a tab dropped on it goes at the end of Pinned.
     private func divider() -> some View {
         HStack(spacing: 4) {
-            Rectangle().fill(look.text.opacity(0.10)).frame(height: 1)
+            Rectangle().fill(look.line(0.10)).frame(height: 1)
             let tidy = space["tidy"] as? JSON ?? [:]
             if !tidy.str("label").isEmpty {
                 Button(tidy.str("label")) { model.act("tidy") }
@@ -1120,14 +1146,14 @@ private struct SpaceList: View, Equatable {
                     .help(tidy.str("tip"))
             }
             if space.flag("clear") {
-                Button("↓ Clear") { model.act("clear") }
+                Button("↓ Clear") { model.act("clear") }.accessibilityLabel("Clear Today's Tabs")
                     .buttonStyle(SmallButtonStyle(look: look))
                     .help("Archive all of today's tabs in this Space")
             }
             // (room for them kept whether or not they show: shown only on the Space you're on, they came as a swipe
             // landed, and every row under them moved down)
             // (its own size, taking no width: squeezed to none instead, its words stood a letter to a line, a tall gap)
-            Button("↓ Clear") {}.buttonStyle(SmallButtonStyle(look: look)).fixedSize().hidden().frame(width: 0)
+            Button("↓ Clear") {}.buttonStyle(SmallButtonStyle(look: look)).fixedSize().hidden().frame(width: 0).accessibilityHidden(true)
         }
         .padding(.leading, 6).padding(.top, 8).padding(.bottom, 2)
         .contentShape(Rectangle())
@@ -1173,9 +1199,8 @@ private struct NodeView: View, Equatable {
 
     private var folderCard: some View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        return shape.fill(look.text.opacity(0.05))
-            .overlay(shape.strokeBorder(look.text.opacity(0.09), lineWidth: 1))
-            .padding(.vertical, -1.5)
+        return shape.fill(look.ink(0.05))
+            .overlay(shape.strokeBorder(look.line(0.09), lineWidth: 1))
             .allowsHitTesting(false)
     }
 
@@ -1201,8 +1226,9 @@ private struct NodeView: View, Equatable {
                 }
             }
             .background { if card { folderCard } }  // (an open folder: one card holding it and its tabs, as Dia's)
-            .animation(.snappy(duration: 0.22), value: card)
             .modifier(FolderClip())  // (its tabs slide out from under it as it opens)
+            .padding(.vertical, card ? cardGap : 0)  // (two open folders, one above the other, don't touch)
+            .animation(.snappy(duration: 0.22), value: card)
         } else {
             TabRow(tab: node, depth: depth, look: look, model: model, compact: shared.compact,
                    dragging: !shared.dragging.isEmpty, scale: shared.scale)
@@ -1247,7 +1273,7 @@ private struct DropRoom: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .fill(look.text.opacity(0.08))
+            .fill(look.ink(0.08))
             .frame(height: dropGap - 4)
             .padding(.vertical, 2)
             .padding(.leading, CGFloat(depth) * indent)
@@ -1277,7 +1303,7 @@ private struct RowDrop: ViewModifier {
         content
             .overlay {
                 if self.into {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(look.text.opacity(0.7), lineWidth: 1.5)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(look.ink(0.7), lineWidth: 1.5)
                         .padding(.horizontal, 1).padding(.vertical, rowInset)
                 }
             }
@@ -1342,7 +1368,10 @@ private struct RowDrop: ViewModifier {
         let id = folder.str("id")
         opening = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 600_000_000)
-            if !Task.isCancelled { model.act("folder", ["id": id]) }
+            if !Task.isCancelled {
+                drops?.folderOpens()
+                model.act("folder", ["id": id])
+            }
         }
     }
 
@@ -1400,12 +1429,49 @@ private struct DropAt: ViewModifier {
     }
 }
 
+/// A Constellation, or the way out of the one you're in (`into` ""), that tabs drop on: outlined while they're held over it.
+private struct DropAway: ViewModifier {
+    let model: PageModel
+    let look: SidebarLook
+    let space: String
+    let into: String
+    @Environment(\.sidebarDrops) private var drops
+    @State private var over = false
+
+    func body(content: Content) -> some View {
+        let over = $over
+        content
+            .overlay {
+                if self.over {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(look.ink(0.7), lineWidth: 1.5)
+                        .padding(.horizontal, 1).padding(.vertical, rowInset)
+                }
+            }
+            .modifier(DropSpotPlace(key: "at \(space) \(into.isEmpty ? "out" : "into " + into)", look: look, spot: DropSpot(
+                section: "pinned",  // (above the divider)
+                over: { _ in
+                    let carried = drops?.carrying ?? model.string("dragging")
+                    over.wrappedValue = drops?.tabs(carried, space, model) == true
+                    return over.wrappedValue ? .away : nil
+                },
+                left: { over.wrappedValue = false },
+                drop: { _, ids in
+                    over.wrappedValue = false
+                    model.merge(["dragging": ""])
+                    guard drops?.tabs(ids, space, model) == true else { return false }
+                    model.act("constellation_drop", ["ids": ids, "into": into])
+                    return true
+                })))
+    }
+}
+
 /// What a spot shows for a tab held over it: room made for it (above the spot, or below), an outline (into a folder),
 /// or the tab's own row lit up (its spot's key), where a drop would leave it where it is.
 enum DropShow: Equatable {
     case home(String)
     case room(top: Bool, depth: Int)
     case outline
+    case away  // (out of this list altogether, outlined: any room made in it closes)
 }
 
 /// Where a dragged tab can be dropped, and what it does there: `over` with where in it the pointer is, from its
@@ -1453,7 +1519,27 @@ final class SidebarDrops: ObservableObject {
     private var current: String?  // (the spot the pointer's over, showing what a drop there does)
     private var roomFor: (key: String, at: CGPoint)?  // (the spot that made the room: a drop in it goes where it says)
 
+    private var opening = Date.distantPast  // (a folder held over is opening until then)
+
+    /// A folder held over is about to open, maybe with room made above it: until its rows are where they'll be, every
+    /// spot's place is taken afresh, and the room stays put. (They kept the places they had partway through: a tab
+    /// dropped among the folder's own went in under the folder instead.)
+    func folderOpens() { opening = Date().addingTimeInterval(0.6) }
+
     func place(_ key: String, _ rect: CGRect, _ spot: DropSpot) {
+        if let room, Date() < opening {
+            // (drawn a room lower than it's laid out, from the room down)
+            let slid = spots[key] == nil ? rect.minY >= room.y - 0.5 : shifts(key)
+            let laid = slid ? rect.offsetBy(dx: 0, dy: -dropGap) : rect
+            let above = roomFor?.key == key && spots[key].map { abs($0.rect.minY - room.y) < 0.5 } == true
+            spots[key] = (laid, spot)
+            if above, abs(laid.minY - room.y) >= 0.5 {  // (the room above it goes with it: its card has a gap over it)
+                DispatchQueue.main.async {  // (not while the rows are being drawn)
+                    if self.room == room { self.room = Room(y: laid.minY, depth: room.depth) }
+                }
+            }
+            return
+        }
         // (while room's made, rows that slid keep where they were laid out)
         spots[key] = (room == nil ? rect : spots[key]?.rect ?? rect, spot)
     }
@@ -1493,6 +1579,20 @@ final class SidebarDrops: ObservableObject {
         guard let at = place(list.list(section), nil), at.folder == parent,
               index == at.index || index == at.index + 1 else { return nil }
         return key
+    }
+
+    /// Whether `ids` (comma-separated) are all tabs in the Space's own list (not a folder, nor a Favorite).
+    func tabs(_ ids: String, _ space: String, _ model: PageModel) -> Bool {
+        guard let list = (model.state["spaces"] as? [JSON] ?? []).first(where: { $0.str("id") == space }) else { return false }
+        var known = Set<String>()
+        func add(_ nodes: [JSON]) {
+            for node in nodes {
+                if node.str("kind") == "tab" { known.insert(node.str("id")) }
+                add(node.list("children"))
+            }
+        }
+        add(list.list("pinned") + list.list("today"))
+        return !ids.isEmpty && ids.split(separator: ",").allSatisfy { known.contains(String($0)) }
     }
 
     /// Whether the spot `key` slides down out of the way (laid out where the rows part, or below).
@@ -1537,8 +1637,18 @@ final class SidebarDrops: ObservableObject {
         let showing = spots.filter { shows($0.key) && bounds.intersects($0.value.rect) }
         let found = showing.filter { $0.value.rect.contains(point) }
             .min { $0.value.rect.width * $0.value.rect.height < $1.value.rect.width * $1.value.rect.height }
+            ?? beside(point, showing)
             ?? showing.max { $0.value.rect.maxY < $1.value.rect.maxY }.flatMap { $0.value.rect.maxY <= point.y ? $0 : nil }
         return found.map { ($0.key, $0.value.rect, $0.value.spot) }
+    }
+
+    /// The row nearest `point`, in the gap round an open folder's card: with nothing there, the room made for a
+    /// dragged tab closed as it crossed, and opened again.
+    private func beside(_ point: CGPoint, _ showing: [String: (rect: CGRect, spot: DropSpot)]) -> (key: String, value: (rect: CGRect, spot: DropSpot))? {
+        func away(_ rect: CGRect) -> CGFloat { max(rect.minY - point.y, point.y - rect.maxY) }
+        return showing.filter { $0.value.rect.minX <= point.x && point.x <= $0.value.rect.maxX && away($0.value.rect) <= 2 * cardGap }
+            .min { away($0.value.rect) < away($1.value.rect) }
+            .map { (key: $0.key, value: $0.value) }
     }
 
     /// Where `point` (on screen) is in the layout: below the room, the rows are drawn a room lower than they're laid
@@ -1593,6 +1703,8 @@ final class SidebarDrops: ObservableObject {
             return true
         }
         if home != nil { home = nil }
+        if Date() < opening { return true }  // (the room stays put: folderOpens)
+        if show == .away { closeRoom() }
         if case .room(let top, let depth) = show {
             let made = Room(y: top ? found.rect.minY : found.rect.maxY, depth: depth)
             if room != made { room = made }
@@ -1715,6 +1827,13 @@ extension EnvironmentValues {
     }
 }
 
+/// The row clicked last, and when: a second click soon after is a double-click.
+@MainActor private enum LastClick {
+    static var id = ""
+    static var at = 0.0
+    static var count = 0
+}
+
 @available(macOS 14, *)
 private struct TabRow: View {
     let tab: JSON
@@ -1739,6 +1858,21 @@ private struct TabRow: View {
         model.act("hover", now ? ["id": id, "y": frame.rect.minY, "height": frame.rect.height] : ["id": ""])
     }
 
+    /// Clicked: gone to. The second of two clicks renames it, so which it is goes too, with where the row is.
+    private func clicked() {
+        // (as macOS counts them; or, busy, it may be on to another event by now: by how soon after the last one it was)
+        let now = ProcessInfo.processInfo.systemUptime
+        let counted = NSApp.currentEvent.map { $0.type == .leftMouseUp ? $0.clickCount : 1 } ?? 1
+        let soon = LastClick.id == id && now - LastClick.at < NSEvent.doubleClickInterval
+        let clicks = max(counted, soon ? LastClick.count + 1 : 1)
+        LastClick.id = id
+        LastClick.at = now
+        LastClick.count = clicks
+        model.act("activate", ["id": id, "clicks": clicks,
+                               "x": frame.rect.minX, "y": frame.rect.minY, "width": frame.rect.width,
+                               "height": frame.rect.height, "depth": depth])
+    }
+
     var body: some View {
         if compact { compactRow } else { fullRow }
     }
@@ -1751,7 +1885,8 @@ private struct TabRow: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: rowHeight)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(rowFill).padding(.vertical, rowInset))
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(rowFill)
+                .strokeBorder(look.text.opacity(look.contrast && tab.flag("selected") ? 0.7 : 0), lineWidth: 1.5).padding(.vertical, rowInset))
             .contentShape(Rectangle())
             .onHover(perform: hovered)
             .onChange(of: dragging) { now in if now { hovered(false) } }
@@ -1761,7 +1896,7 @@ private struct TabRow: View {
             })
             .gesture(TapGesture().modifiers(.command).onEnded { model.act("activate", ["id": id, "mark": "add"]) })
             .gesture(TapGesture().modifiers(.shift).onEnded { model.act("activate", ["id": id, "mark": "extend"]) })
-            .onTapGesture { model.act("activate", ["id": id]) }
+            .onTapGesture(perform: clicked)
             .overlay(RightClick { model.act("menu", ["id": id, "kind": "tab"]) } middle: { model.act("middle", ["id": id]) })
             .onDrag { TabDrag.provider(id, model: model) } preview: { dragPicture }
             .help(tab.str("tip").isEmpty ? "" : tab.str("tip"))
@@ -1769,6 +1904,7 @@ private struct TabRow: View {
             .accessibilityLabel(tab.str("label").isEmpty ? tab.str("title") : tab.str("label"))
             .accessibilityHint(tab.str("hint"))
             .accessibilityAddTraits(tab.flag("selected") ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction(.default, clicked)  // (else VoiceOver's press could be a ⌘-click's: the first of its taps)
         // (its menu and its close button, for VoiceOver too: the menu only came from a right click, and the button
         // only showed under the pointer)
         .accessibilityAction(named: Text("Show Menu")) { model.act("menu", ["id": id, "kind": "tab"]) }
@@ -1791,11 +1927,11 @@ private struct TabRow: View {
         HStack(spacing: 9) {
             icon
             if tab.flag("away") {
-                Text("/").font(.system(size: rowFont(11))).foregroundStyle(look.text.opacity(0.4))
+                Text("/").font(.system(size: rowFont(11))).foregroundStyle(look.ink(0.4))
             }
             FadingTitle(text: tab.str("title"), fills: true)
                 .font(.system(size: rowFont(13), weight: tab.flag("fresh") ? .bold : .medium))
-                .foregroundStyle(look.text.opacity(tab.flag("dim") ? 0.72 : 1))
+                .foregroundStyle(look.ink(tab.flag("dim") ? 0.72 : 1))
             if !tab.str("badge").isEmpty {
                 Text(tab.str("badge"))
                     .font(.system(size: 10, weight: .bold))
@@ -1807,21 +1943,22 @@ private struct TabRow: View {
             if !tab.str("audio").isEmpty {
                 RowButton(symbol: tab.str("audio") == "muted" ? "speaker.slash.fill" : "speaker.wave.2.fill",
                           look: look) { model.act("audio", ["id": id]) }
-                    .help(tab.str("audio") == "muted" ? "Unmute Tab" : "Mute Tab")
+                    .tipped(tab.str("audio") == "muted" ? "Unmute Tab" : "Mute Tab")
             }
             if !tab.str("close").isEmpty && (hovering || tab.flag("selected")) {
                 WhilePointed(always: hovering) {
                     RowButton(symbol: tab.str("close") == "unload" ? "minus" : "xmark", look: look) {
                         model.act("close", ["id": id])
                     }
-                    .help(tab.str("close") == "unload" ? "Unload Tab" : tab.flag("selected") ? "Close Tab (⌘W)" : "Close Tab")
+                    .tipped(tab.str("close") == "unload" ? "Unload Tab" : tab.flag("selected") ? model.string("close_tip") : "Close Tab")
                 }
             }
         }
         .padding(.leading, 10 + CGFloat(depth) * indent)
         .padding(.trailing, 5)
         .frame(height: rowHeight)
-        .background { RoundedRectangle(cornerRadius: 9, style: .continuous).fill(rowFill).padding(.vertical, rowInset) }
+        .background { RoundedRectangle(cornerRadius: 9, style: .continuous).fill(rowFill)
+                .strokeBorder(look.text.opacity(look.contrast && tab.flag("selected") ? 0.7 : 0), lineWidth: 1.5).padding(.vertical, rowInset) }
         .contentShape(Rectangle())
         .background(GeometryReader { geometry in
             // (where the row is, kept without redrawing it: its tab preview opens beside it)
@@ -1833,7 +1970,7 @@ private struct TabRow: View {
         .animation(.easeOut(duration: 0.12), value: hovering)
         .gesture(TapGesture().modifiers(.command).onEnded { model.act("activate", ["id": id, "mark": "add"]) })
         .gesture(TapGesture().modifiers(.shift).onEnded { model.act("activate", ["id": id, "mark": "extend"]) })
-        .onTapGesture { model.act("activate", ["id": id]) }
+        .onTapGesture(perform: clicked)
         .overlay(RightClick { model.act("menu", ["id": id, "kind": "tab"]) } middle: { model.act("middle", ["id": id]) })
         .onDrag { TabDrag.provider(id, model: model) } preview: { dragPicture }
         .help(tab.str("tip"))
@@ -1841,6 +1978,7 @@ private struct TabRow: View {
         .accessibilityLabel(tab.str("label").isEmpty ? tab.str("title") : tab.str("label"))
         .accessibilityHint(tab.str("hint"))
         .accessibilityAddTraits(tab.flag("selected") ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction(.default, clicked)  // (else VoiceOver's press could be a ⌘-click's: the first of its taps)
         // (its menu and its close button, for VoiceOver too: the menu only came from a right click, and the button
         // only showed under the pointer)
         .accessibilityAction(named: Text("Show Menu")) { model.act("menu", ["id": id, "kind": "tab"]) }
@@ -1856,7 +1994,7 @@ private struct TabRow: View {
             } else if let picture {
                 Image(nsImage: picture).resizable().interpolation(.high)
             } else {
-                RoundedRectangle(cornerRadius: 4).fill(look.text.opacity(0.15))
+                RoundedRectangle(cornerRadius: 4).fill(look.ink(0.15))
             }
         }
         .frame(width: rowIcon, height: rowIcon)
@@ -1972,13 +2110,13 @@ private struct FolderRow: View {
                 if folder.flag("live") {  // (a Live Folder: fills itself from its feed)
                     Image(systemName: "dot.radiowaves.left.and.right")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(look.text.opacity(0.5))
+                        .foregroundStyle(look.ink(0.5))
                         .help(folder.str("live_tip"))
                 }
             }
             Spacer(minLength: 0)
             if !compact && !folder.str("count").isEmpty {
-                Text(folder.str("count")).font(.system(size: rowFont(11))).foregroundStyle(look.text.opacity(0.55))
+                Text(folder.str("count")).font(.system(size: rowFont(11))).foregroundStyle(look.ink(0.55))
             }
         }
         .padding(.leading, compact ? 0 : 10 + CGFloat(depth) * indent)
@@ -1999,6 +2137,8 @@ private struct FolderRow: View {
         .accessibilityAction(named: Text("Show Menu")) { model.act("menu", ["id": folder.str("id"), "kind": "folder"]) }
         .modifier(DraggableUnless(model: model, fixed: folder.flag("fixed"), id: folder.str("id"), title: folder.str("name")))
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { model.act("folder", ["id": folder.str("id")]) }
         .accessibilityLabel("\(folder.str("name")), \(folder.flag("live") ? "Live Folder" : "folder"), \(folder.flag("expanded") ? "open" : "closed")")
     }
 }
@@ -2018,25 +2158,256 @@ private struct DraggableUnless: ViewModifier {
     }
 }
 
+/// A Constellation's star sign (star_signs.py: its stars in a square from 0 to 1, and which are joined).
+/// Pointed at, a bright line is drawn through it, `trace` of the way, each star swelling as it's reached (as in paint()).
+private struct StarSign: View, Animatable {
+    let one: JSON
+    let color: Color
+    var star: CGFloat = 1  // (how big its stars are, times what suits its size)
+    var trace: Double = 0
+    var shine: Double = 0  // (how bright that line is)
+
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(trace, shine) }
+        set { trace = newValue.first; shine = newValue.second }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let stars = (one["stars"] as? [[NSNumber]] ?? []).map { $0.map { CGFloat($0.doubleValue) } }.filter { $0.count == 3 }
+            let side = min(size.width, size.height), big = max(1.3, side * 0.055) * star, room = side - 2 * big
+            let at = stars.map { CGPoint(x: size.width / 2 + ($0[0] - 0.5) * room, y: size.height / 2 + ($0[1] - 0.5) * room) }
+            var lines = Path(), bright = Path()
+            let pairs = one["lines"] as? [[NSNumber]] ?? []
+            var reached = [Double](repeating: 1, count: at.count)
+            let gone = trace * 1.3 * Double(pairs.count)  // (1.3: the last star swells and settles too)
+            var i = -1.0
+            for pair in pairs where pair.count == 2 {
+                i += 1
+                let a = pair[0].intValue, b = pair[1].intValue
+                guard at.indices.contains(a), at.indices.contains(b) else { continue }
+                lines.move(to: at[a])
+                lines.addLine(to: at[b])
+                reached[a] = min(reached[a], i / Double(pairs.count))
+                reached[b] = min(reached[b], (i + 1) / Double(pairs.count))
+                let part = min(1, gone - i)
+                if part > 0 {
+                    bright.move(to: at[a])
+                    bright.addLine(to: CGPoint(x: at[a].x + (at[b].x - at[a].x) * part, y: at[a].y + (at[b].y - at[a].y) * part))
+                }
+            }
+            context.stroke(lines, with: .color(color.opacity(0.45)), lineWidth: max(0.8, side * 0.018))
+            if shine > 0 {
+                context.stroke(bright, with: .color(color.opacity(shine)), lineWidth: max(1.1, side * 0.026))
+            }
+            for (n, point) in at.enumerated() {
+                let since = min(1, max(0, (trace * 1.3 - reached[n]) / 0.3))
+                let r = big * stars[n][2] * (1 + shine * (0.7 * sin(.pi * since) + 0.12 * since))
+                context.fill(Path(ellipseIn: CGRect(x: point.x - r, y: point.y - r, width: 2 * r, height: 2 * r)), with: .color(color))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The sign, coming alive while it's pointed at; `pointed` says when it is, for its real name to be shown.
+@available(macOS 14, *)
+private struct LiveSign: View {
+    let one: JSON
+    let color: Color
+    var star: CGFloat = 1
+    @Binding var pointed: Bool
+    @State private var trace = 0.0
+    @State private var shine = 0.0
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.sidebarTrack) private var track
+
+    var body: some View {
+        StarSign(one: one, color: color, star: star, trace: trace, shine: shine)
+            .contentShape(Rectangle())
+            .onHover { now in point(now && !track.moving) }
+            .help(one.str("sign_name"))
+            .onAppear { if one.flag("pointed") { point(true) } }  // (only a test says so)
+    }
+
+    private func point(_ now: Bool) {
+        guard now != pointed else { return }
+        withAnimation(still ? nil : .easeOut(duration: 0.15)) { pointed = now }
+        if now {
+            var at_once = Transaction()
+            at_once.disablesAnimations = true
+            withTransaction(at_once) { trace = 0; shine = 1 }
+            withAnimation(still ? nil : .easeInOut(duration: 1.1)) { trace = 1 }
+        } else {
+            withAnimation(still ? nil : .easeOut(duration: 0.26)) { shine = 0 }
+        }
+    }
+}
+
+private func sameConstellation(_ a: JSON, _ b: JSON) -> Bool { NSDictionary(dictionary: a).isEqual(to: b) }
+
+/// One of a Space's Constellations: click it to go inside.
+@available(macOS 14, *)
+private struct ConstellationRow: View, Equatable {
+    let one: JSON
+    let look: SidebarLook
+    let model: PageModel  // (not watched: see SidebarShared)
+    let compact: Bool
+    let scale: Double
+    @State private var hovering = false
+    @State private var pointed = false  // (at its stars)
+    @Environment(\.sidebarTrack) private var track
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        sameConstellation(a.one, b.one) && a.look == b.look && a.compact == b.compact && a.scale == b.scale
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if compact { Spacer(minLength: 0) }
+            LiveSign(one: one, color: look.text, star: 1.35, pointed: $pointed).frame(width: 24 * scale, height: 24 * scale)
+            if !compact {
+                Text(one.str("name")).font(.system(size: rowFont(13), weight: .medium)).foregroundStyle(look.text).lineLimit(1)
+                Spacer(minLength: 4)
+                Text(pointed ? one.str("sign_name") : one.str("count")).font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(look.ink(0.55)).lineLimit(1).fixedSize().contentTransition(.opacity)
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.leading, compact ? 0 : 6).padding(.trailing, compact ? 0 : 10)
+        .frame(height: rowHeight)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? look.hover : .clear)
+            .padding(.vertical, rowInset))
+        .contentShape(Rectangle())
+        .onHover { now in
+            hovering = now && !track.moving && model.string("dragging").isEmpty
+            if hovering { track.unhovered = { hovering = false } }
+        }
+        .onTapGesture { model.act("constellation", ["id": one.str("id")]) }
+        .overlay(RightClick { model.act("constellation_menu", ["id": one.str("id")]) } middle: {})
+        .help(one.str("name") + "\n" + one.str("progress"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(one.str("name") + ", Constellation, " + one.str("progress"))
+        .accessibilityAction { model.act("constellation", ["id": one.str("id")]) }
+        .accessibilityAction(named: Text("Show Menu")) { model.act("constellation_menu", ["id": one.str("id")]) }
+    }
+}
+
+/// Inside a Constellation: the way back to its Space, then its star sign and name, which go to its own page.
+@available(macOS 14, *)
+private struct RoomHeader: View, Equatable {
+    let room: JSON
+    let look: SidebarLook
+    let model: PageModel  // (not watched: see SidebarShared)
+    let compact: Bool
+    let space: String
+    @State private var hovering = false
+    @State private var pointed = false  // (at its stars)
+    @State private var there = false  // (it comes in as you do)
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        sameConstellation(a.room, b.room) && a.look == b.look && a.compact == b.compact
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button { model.act("leave") } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.left").font(.system(size: 10, weight: .bold))
+                    if !compact { Text(room.str("back")).font(.system(size: 12, weight: .semibold)).lineLimit(1) }
+                }
+                .foregroundStyle(look.ink(0.65))
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .frame(maxWidth: compact ? .infinity : nil)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(HoverButtonStyle(look: look))
+            .modifier(DropAway(model: model, look: look, space: space, into: ""))
+            .help(room.str("back_tip"))
+            .accessibilityLabel("Back to \(room.str("back"))")
+            HStack(spacing: 10) {
+                if compact { Spacer(minLength: 0) }
+                LiveSign(one: room, color: look.text, pointed: $pointed)
+                    .frame(width: compact ? 30 : 46, height: compact ? 30 : 46)
+                    .scaleEffect(there || still ? 1 : 0.55)
+                if !compact {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(room.str("name")).font(.system(size: 14, weight: .semibold)).foregroundStyle(look.text).lineLimit(2)
+                        Text(pointed ? room.str("sign_name") : room.str("short")).font(.system(size: 11)).contentTransition(.opacity).foregroundStyle(look.ink(0.65)).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(room.flag("lit") ? look.selected : hovering ? look.hover : .clear))
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .onTapGesture { model.act("constellation", ["id": room.str("id")]) }
+            .overlay(RightClick { model.act("constellation_menu", ["id": room.str("id")]) } middle: {})
+            .help(room.str("name") + ": its sources and citations (its star sign is " + room.str("sign_name") + ")")
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(room.str("name") + ", Constellation, " + room.str("short"))
+            .accessibilityAction { model.act("constellation", ["id": room.str("id")]) }
+            .accessibilityAction(named: Text("Show Menu")) { model.act("constellation_menu", ["id": room.str("id")]) }
+            if let offer = room["offer"] as? JSON, !offer.str("does").isEmpty { offered(offer) }
+        }
+        .animation(still ? nil : .snappy(duration: 0.2), value: (room["offer"] as? JSON)?.str("does") ?? "")
+        .padding(.bottom, 4)
+        .opacity(there || still ? 1 : 0)
+        .onAppear { withAnimation(.snappy(duration: 0.35)) { there = true } }
+    }
+
+    /// Add This Page, or Quote Selected Words: what the page on screen can give it.
+    private func offered(_ offer: JSON) -> some View {
+        let added = offer.str("does") == "show"
+        let symbol = added ? "checkmark.circle" : offer.str("does") == "quote" ? "quote.opening" : "plus.circle"
+        return Button { model.act("constellation_offer") } label: {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
+                if !compact {
+                    Text(offer.str("says")).font(.system(size: 13, weight: added ? .medium : .semibold)).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+            .foregroundStyle(added ? look.ink(0.6) : look.text)
+            .padding(.horizontal, compact ? 0 : 10).padding(.vertical, 7)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(added ? .clear : look.ink(0.12)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HoverButtonStyle(look: look))
+        .help(offer.str("about"))
+        .accessibilityLabel(offer.str("says"))
+        .accessibilityHint(offer.str("about"))
+    }
+}
+
 @available(macOS 14, *)
 private struct NewTabRow: View {
     let look: SidebarLook
     let model: PageModel  // (not watched: see SidebarShared)
     let compact: Bool
     var scale: Double = 1  // (the tab size, as TabRow's)
+    var constellation = false  // (New Constellation, under those there are)
     @State private var hovering = false
     @Environment(\.sidebarTrack) private var track
+    private var name: String { constellation ? "New Constellation" : "New Tab" }
 
     var body: some View {
         HStack(spacing: 9) {
             if compact { Spacer() }
-            Image(systemName: "plus").font(.system(size: rowFont(12), weight: .medium)).frame(width: rowIcon, height: rowIcon)
-            if !compact { Text("New Tab").font(.system(size: rowFont(13), weight: .medium)) }
+            Image(systemName: constellation ? "sparkle" : "plus").font(.system(size: rowFont(12), weight: .medium)).frame(width: rowIcon, height: rowIcon)
+            if !compact { Text(name).lineLimit(1).font(.system(size: rowFont(13), weight: .medium)) }
             Spacer()
         }
-        .foregroundStyle(look.text.opacity(0.65))
+        .foregroundStyle(look.ink(0.65))
         .padding(.leading, compact ? 0 : 10)
-        .help(compact ? "New Tab" : "")
+        .help(compact ? name : constellation ? "A paper or a project kept whole: its sources, notes and tabs in a place of their own" : "")
         .frame(height: rowHeight)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? look.hover : .clear)
             .padding(.vertical, rowInset))
@@ -2045,9 +2416,14 @@ private struct NewTabRow: View {
             hovering = now && !track.moving && model.string("dragging").isEmpty
             if hovering { track.unhovered = { hovering = false } }  // (put out if a swipe begins under it)
         }
-        .onTapGesture { model.act("new_tab") }
+        .onTapGesture { model.act(constellation ? "new_constellation" : "new_tab") }
+        .overlay {
+            if constellation { RightClick { model.act("new_constellation_menu") } middle: {} }
+        }
+        .accessibilityElement(children: .ignore)  // (its sign and its words were each a "New Tab")
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("New Tab")
+        .accessibilityLabel(name)
+        .accessibilityAction { model.act(constellation ? "new_constellation" : "new_tab") }
     }
 }
 
@@ -2066,9 +2442,9 @@ private struct RowButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(look.text.opacity(hovering ? 0.9 : 0.6))
+                .foregroundStyle(look.ink(hovering ? 0.9 : 0.6))
                 .frame(width: 22, height: 22)
-                .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? look.text.opacity(0.1) : .clear))
+                .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? look.ink(0.1) : .clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -2095,7 +2471,7 @@ private struct SmallButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(look.text.opacity(hovering ? 1 : 0.55))
+            .foregroundStyle(look.ink(hovering ? 1 : 0.55))
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? look.hover : .clear))
             .onHover { hovering = $0 }

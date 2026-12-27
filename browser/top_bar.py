@@ -13,15 +13,15 @@ import sys
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QTimer, Qt
-from PyQt6.QtGui import QColor, QPainterPath
+from PyQt6.QtGui import QColor, QPainterPath, QRegion
 from PyQt6.QtWidgets import (QHBoxLayout, QPushButton, QSizePolicy, QSpacerItem, QToolButton, QVBoxLayout,
                              QWidget)
 
-from . import macos, motion
+from . import linux_frame, macos, motion
 from .address_pill import PLAIN_SETTING
 from .features import Feature
 from .floating_sidebar import MARGIN as FLOATING_MARGIN
-from .sidebar_common import COMPACT_WIDTH, SIDEBAR_ICON, IconButton
+from .sidebar_common import COMPACT_WIDTH, SIDEBAR_ICON, IconButton, TipButton
 from .theme import rgba
 from .window_layout import SIDEBAR_WIDTH
 
@@ -29,6 +29,7 @@ SETTING = "top_bar"
 ADD_SETTING = "top_bar_add"
 HEIGHT = 40
 PANEL_TOP, PANEL_RADIUS, PANEL_PAD = 4, 10, 6  # the page's part of the bar: see TopBarFeature.panel
+AFTER = 10  # (between the sidebar's last button up here and the page's part)
 LIGHTS_ROOM = 78  # (off macOS, or before the window's there to ask: room for the traffic lights)
 
 
@@ -41,7 +42,7 @@ class TopBar(QWidget):
         row = self.row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 10, 0)
         row.setSpacing(4)
-        self.lights = QSpacerItem(LIGHTS_ROOM if sys.platform == "darwin" else 8, 0, QSizePolicy.Policy.Fixed)
+        self.lights = QSpacerItem(LIGHTS_ROOM if linux_frame.IN_SIDEBAR else 8, 0, QSizePolicy.Policy.Fixed)
         row.addItem(self.lights)
         self.toggle_btn = IconButton(SIDEBAR_ICON, "Toggle Sidebar (⌘S)", icon_size=17)
         self.back_btn = IconButton("ph.arrow-left", "Back (⌘[)", icon_size=19)
@@ -62,11 +63,12 @@ class TopBar(QWidget):
         row.addWidget(self.toggle_btn)  # (and the Space's name after it: space_name.py)
         self.before = QSpacerItem(0, 0, QSizePolicy.Policy.Fixed)  # (to where the page's part begins)
         row.addItem(self.before)
+        self.after = QSpacerItem(0, 0, QSizePolicy.Policy.Fixed)  # (after the sidebar's buttons there: space_name.py)
         for button in (self.back_btn, self.forward_btn, self.reload_btn):
             row.addWidget(button)
         row.addSpacing(8)
         self.address_at = row.count()  # (where the address goes)
-        self.add_btn = QPushButton("+  Add")
+        self.add_btn = TipButton("+  Add")
         self.add_btn.setObjectName("TopBarAdd")
         self.add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_btn.setToolTip("New Tab (⌘T)")
@@ -93,13 +95,17 @@ class TopBar(QWidget):
             QTimer.singleShot(0, self.window_.feature("top_bar").place_panel)
         return super().event(event)
 
-    def names_end(self, named=True) -> int:
-        """Where the sidebar's part of it ends at the least: after its button and (`named`) the Space's name."""
+    def names_end(self, named=True, buttons=False) -> int:
+        """Where the sidebar's part of it ends at the least: after its button, (`named`) the Space's name and (`buttons`)
+        the start page's and extensions'."""
         x = self.row.contentsMargins().left() + self.lights.sizeHint().width()
         name = self.name()
         for widget in (self.toggle_btn, name if named else None):
             if widget is not None:
                 x += widget.width() + self.row.spacing()
+        names = self.window_.feature("space_name")
+        if buttons and names is not None and (wide := names.buttons_width()):
+            x += wide + AFTER
         return x
 
     def name(self):
@@ -113,7 +119,7 @@ class TopBar(QWidget):
             self.lights.changeSize(8, 0, QSizePolicy.Policy.Fixed)
             self.row.setContentsMargins(0, 0, self.row.contentsMargins().right(), 0)
             self.row.invalidate()
-            self.window_.feature("top_bar").place_panel()
+            self.fit_names()
             return
         lights = macos.traffic_lights(self) if self.isVisible() else None
         if lights is None:
@@ -125,7 +131,12 @@ class TopBar(QWidget):
         self.row.setContentsMargins(margins.left(), max(off, 0), margins.right(), max(-off, 0))
         self.lights.changeSize(max(round(right + 10), 0), 0, QSizePolicy.Policy.Fixed)
         self.row.invalidate()
-        self.window_.feature("top_bar").place_panel()  # (what's before the page's part is wider, or narrower)
+        self.fit_names()  # (what's before the page's part is wider, or narrower)
+
+    def fit_names(self):
+        if (names := self.window_.feature("space_name")) is not None:
+            names.update()
+        self.window_.feature("top_bar").place_panel()
 
 
 class _SameEnabled(QObject):
@@ -230,12 +241,20 @@ class TopBarFeature(Feature):
         window, bar = self.window, self.bar
         if bar is None or sip.isdeleted(bar):
             return
+        if (downloads := window.feature("downloads_button")) is not None:
+            downloads.place()  # (its ring's here while the sidebar's hidden)
         panel = self.panel()
         if panel is not None:
-            named = window.sidebar_on_right or panel.left() + PANEL_PAD >= bar.names_end()
+            right, at = window.sidebar_on_right, panel.left() + PANEL_PAD
+            named = right or at >= bar.names_end()
+            buttons = named and (self.reach() > 0 if right else at >= bar.names_end(True, True))
             if (names := window.feature("space_name")) is not None:
-                names.make_room(named)
-            gap = 0 if window.sidebar_on_right else max(panel.left() + PANEL_PAD - bar.names_end(named), 0)
+                names.make_room(named, buttons)
+                after = AFTER if buttons and names.buttons_width() else 0
+                if after != bar.after.sizeHint().width():
+                    bar.after.changeSize(after, 0, QSizePolicy.Policy.Fixed)
+                    bar.row.invalidate()
+            gap = 0 if right else max(at - bar.names_end(named, buttons), 0)
             if gap != bar.before.sizeHint().width():
                 bar.before.changeSize(gap, 0, QSizePolicy.Policy.Fixed)
                 bar.row.invalidate()
@@ -281,7 +300,18 @@ class TopBarFeature(Feature):
             shade = QColor(0, 0, 0, 46) if theme.dark else QColor(255, 255, 255, 107)
         else:
             shade = QColor(0, 0, 0, 72) if theme.dark else QColor(255, 255, 255, 120)
+        # Below the bar only over the page's own width, and on to the sidebar's side, behind its card's round corner:
+        # beside the page on its other side (Ask, the web panel) its end cut through their titles. (A region rather than
+        # one more path: with edges on top of each other, intersecting paths lost the bar's whole shade)
+        round_page, all_of = page.boundingRect().toRect(), at.toAlignedRect()
+        above = QRect(all_of.left(), all_of.top(), all_of.width(), max(round_page.top() - all_of.top(), 0))
+        reach = 2 * PANEL_RADIUS
+        beside = round_page.adjusted(0, 0, reach, 0) if self.window.sidebar_on_right else \
+            round_page.adjusted(-reach, 0, 0, 0)
+        p.save()
+        p.setClipRegion(QRegion(above) | QRegion(beside), Qt.ClipOperation.IntersectClip)
         p.fillPath(path, shade)
+        p.restore()
 
     def ready(self):
         window = self.window

@@ -14,7 +14,7 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QApplication
 
 from . import native
-from .downloads import (DownloadRow, PastDownload, _file_mime, again_url, always_host, quick_look,
+from .downloads import (DownloadRow, PastDownload, _file_mime, about, again_url, always_host, can_retry, quick_look,
                         reveal_in_finder)
 
 POLL_MS = 250  # (while it's open: progress moves smoothly)
@@ -43,7 +43,9 @@ class NativeDownloads(QObject):
         self._poll = QTimer(self, interval=POLL_MS, timeout=self.refresh)
         history = getattr(browser, "download_history", None)
         if history is not None:  # (one remembered, forgotten or renamed: Earlier made again, while it's open)
-            history.changed.connect(lambda: self.qt.show_past() if self.isVisible() else None)
+            # (not that moment: a download just done is remembered before it's known to be the one listed above, and it
+            # was under Earlier as well)
+            history.changed.connect(lambda: self.qt._past_soon.start() if self.isVisible() else None)
 
     @property
     def qt(self):
@@ -52,6 +54,7 @@ class NativeDownloads(QObject):
     def open(self, url=""):
         qt = self.qt
         qt.drawn_natively = True
+        qt._check_tools()
         qt.show_past()  # (their files looked at again)
         if url and url.startswith(("http://", "https://")):
             qt.url.setText(url)
@@ -114,12 +117,12 @@ class NativeDownloads(QObject):
         there = getattr(item, "checked", False) or (item.path and os.path.exists(item.path))  # (Earlier's: looked at)
         path = item.path if item.state == "done" and item.path and there else ""
         page = getattr(item, "page_url", "") or getattr(item, "url", "")
-        return {"id": _row_id(item), "title": item.title, "status": item.status, "state": item.state,
+        return {"id": _row_id(item), "title": item.title, "status": item.status, "state": item.state, "tip": about(item),
                 "fraction": item.fraction, "can_pause": item.can_pause, "paused": bool(item.paused), "path": path,
                 "symbol": SYMBOLS.get(item.icon, "arrow.down.circle"),
                 "from_page": page.startswith(("http://", "https://")),
                 "actions": [label for label, _ in self.qt.file_actions(item)] if path else [],
-                "can_again": bool(again_url(item)), "always": always_host(item)}
+                "can_again": bool(again_url(item)), "retry": can_retry(item), "always": always_host(item)}
 
     def refresh(self):
         if self.page is None or sip.isdeleted(self.qt):
@@ -147,12 +150,14 @@ class NativeDownloads(QObject):
         elif qt.info is not None and name in ("kind", "video_format", "quality", "audio_format", "subs", "embed",
                                                "folder", "download"):
             self._option(name, value)
+        elif name == "show_folder":
+            qt.open_downloads_folder()
         elif name == "clear":
             qt.clear_finished()
         elif name == "search" and isinstance(value, str):
             qt.search.setText(value)
             qt.show_past()  # (now, not after the Qt field's pause: this is the window you're typing in)
-        elif name in ("open", "reveal", "look", "copy", "pause", "cancel", "remove", "open_page", "again", "always",
+        elif name in ("open", "reveal", "look", "copy", "pause", "cancel", "remove", "open_page", "again", "retry", "always",
                       "file_action"):
             item = next((i for i in [*qt.items, *qt.past] if _row_id(i) == event.get("id")), None)
             if item is not None:
@@ -198,6 +203,8 @@ class NativeDownloads(QObject):
             page = getattr(item, "page_url", "") or getattr(item, "url", "")
             if page.startswith(("http://", "https://")):
                 self.browser.open_url(page)
+        elif name == "retry":
+            self.qt.try_again(item)
         elif name == "again" and again_url(item):
             self.qt.download_again(item)
         elif name == "always" and always_host(item):

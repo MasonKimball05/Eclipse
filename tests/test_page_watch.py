@@ -178,6 +178,10 @@ class _FakePage:
     def isLoading(self):
         return self.loading
 
+    def url(self):
+        from PyQt6.QtCore import QUrl
+        return QUrl("https://www.shop.example/there")
+
     def setAudioMuted(self, muted):
         pass
 
@@ -196,7 +200,7 @@ def test_a_watch_loads_with_its_spaces_profile_and_a_first_load_given_up_isnt_a_
     first load given up for another (a sign-in's redirect) counted as a failure, backing off further each look."""
     from PyQt6.QtCore import QTimer
     from tests.live.live_helpers import wait_until
-    monkeypatch.setattr(page_watch, "QWebEnginePage", _FakePage)
+    monkeypatch.setattr(page_watch.webengine, "new_page", _FakePage)
     monkeypatch.setattr(page_watch, "SETTLE_MS", 300)  # (longer than the wait after a failed load)
     monkeypatch.setattr(page_watch, "ABANDONED_MS", 100)
     window = _Window()
@@ -321,3 +325,28 @@ def test_a_long_question_is_scheduled_once(qapp):
     long = "Tell me about this. " * 400
     assert watcher.add("https://news.example/", "News", question=long) is not None
     assert watcher.add("https://news.example/", "News", question=long) is None
+
+
+def test_versions_and_words_like_months_are_changes():
+    for before, after in (("Version 3.12.10", "Version 3.12.11"), ("26.1.10", "26.1.12"), ("Market 45", "Market 99"),
+                          ("Only 3 marked down", "Only 9 marked down"), ("12 decks left", "2 decks left")):
+        assert changed(before, after), before
+    for before, after in (("5 March 2026", "6 March 2026"), ("Updated Sept. 3, 2026", "Updated Oct. 4, 2026"),
+                          ("05.03.2026", "06.03.2026"), ("3/4/26", "3/5/26"), ("May 3rd", "May 4th")):
+        assert not changed(before, after), before
+
+
+def test_an_empty_page_or_a_sign_in_isnt_the_page_changing(qapp):
+    window = _Window()
+    watcher = Watcher(window, start=False)
+    watch = watcher.add("https://shop.example/", "Shop")["id"]
+    look = lambda text, landed="shop.example": _looked(watcher, watch, {"text": text, "landed": landed})  # noqa: E731
+    look("Openings: 3")
+    look("  ")
+    assert watcher.get(watch)["text"] == "Openings: 3" and "empty" in watcher.get(watch)["error"]
+    look("Please sign in", "login.example")
+    kept = clean_watch(watcher.get(watch))
+    assert kept["text"] == "Openings: 3" and "login.example" in kept["error"] and kept["landed"] == "shop.example"
+    assert window.notifications.shown == []
+    look("Openings: 4")
+    assert len(window.notifications.shown) == 1 and watcher.get(watch)["summary"] == "“3” → “4”"

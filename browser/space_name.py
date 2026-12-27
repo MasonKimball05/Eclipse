@@ -1,17 +1,20 @@
 # The top of the sidebar, a blend of Arc's and Dia's: the Space's name beside the traffic lights (as Dia has the
 # profile's), then back, forward and, when it's narrow, a ⋯ with what there's no room for (as Arc's). The wider the
-# sidebar, the more comes out of the ⋯: forward, then reload and the sidebar's own button, and then there's no ⋯.
+# sidebar, the more comes out of the ⋯: forward, reload, then the start page's and extensions' (sidebar_buttons.py) and
+# the sidebar's own button, and then there's no ⋯.
 # In the top bar (top_bar.py) the name's beside the bar's toggle while the sidebar's there, and the bar's buttons are
 # all there.
 #
-# With the name up here, the row that said it over the tabs goes. Click it to edit the Space or, with more than one
-# profile, for those too: a profile belongs to a Space here, so picking one goes to the Space you last used it in, or
-# makes one for it.
+# With the name up here, the row that said it over the tabs goes. Click it (either one) for a list of your Spaces, to go to
+# another; right-click to edit this one. With more than one profile, the list says whose each is, and has them too: a profile
+# belongs to a Space here, so picking one goes to the Space you last used it in, or makes one for it.
 
 from PyQt6.QtCore import QEvent, QObject, QPoint, Qt
 from PyQt6.QtWidgets import QSizePolicy, QToolButton
 
 from .features import Feature
+from .icons import space_icon
+from .sidebar_buttons import EXTENSIONS, SidebarButtons
 from .sidebar_common import IconButton, LIGHTS_ROW_SPACING
 from .theme import rgba
 
@@ -19,6 +22,7 @@ SETTING = "space_name_top"
 WIDEST, NARROWEST = 160, 40  # (shortened to fit; with less room than the second, it's over the tabs as before)
 PADDING = 6
 CLOSER = 4  # (the name starts this much nearer the traffic lights than a button does: a button has room round its icon)
+KEPT = 90  # (this much of a long name is kept before the start page's and extensions' buttons are)
 GAP = 2  # (at least this much between it and the arrows)
 
 
@@ -33,7 +37,7 @@ class SpaceName(QToolButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setFixedHeight(26)
-        self.clicked.connect(lambda: feature.clicked(self))
+        self.clicked.connect(lambda: feature.open_menu())
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)  # (as the name over the tabs: to edit it)
         self.customContextMenuRequested.connect(lambda _pos: feature.window.edit_space())
         self.hide()
@@ -71,6 +75,8 @@ class SpaceNameFeature(Feature, QObject):
         QObject.__init__(self, window)
         Feature.__init__(self, window)
         self.in_sidebar = self.in_bar = None
+        self.buttons = self.bar_buttons = None  # (the start page's and extensions': the sidebar's row's, the top bar's)
+        self.buttons_room = True  # (in the top bar, as `room`)
         self.room = True  # (in the top bar: not while the sidebar's hidden, make_room)
         self.there = False  # (at the top: not over the tabs too)
         self._used = {}  # profile: the Space it was last used in (its id)
@@ -83,13 +89,22 @@ class SpaceNameFeature(Feature, QObject):
         self.more.hide()
         row = sidebar.top_row
         row.insertWidget(row.indexOf(sidebar.toggle_btn) + 1, self.in_sidebar)
+        self.buttons = SidebarButtons(self)
+        at = row.indexOf(sidebar.back_btn)
+        row.insertWidget(at, self.buttons.house)
+        row.insertWidget(at + 1, self.buttons.puzzle)
         row.addWidget(self.more)
         sidebar.installEventFilter(self)
         bar = getattr(self.window.feature("top_bar"), "bar", None)
         if bar is not None:
             self.in_bar = SpaceName(self)
             bar.row.insertWidget(bar.row.indexOf(bar.toggle_btn) + 1, self.in_bar)
-            bar.address_at += 1
+            self.bar_buttons = SidebarButtons(self)
+            at = bar.row.indexOf(bar.back_btn)  # (after the room that's before the page's part: at the sidebar's edge)
+            bar.row.insertWidget(at, self.bar_buttons.house)
+            bar.row.insertWidget(at + 1, self.bar_buttons.puzzle)
+            bar.row.insertItem(at + 2, bar.after)
+            bar.address_at += 4
         self.update()
 
     def eventFilter(self, obj, event):
@@ -100,14 +115,63 @@ class SpaceNameFeature(Feature, QObject):
     def theme_changed(self):  # (another Space, too)
         self.update()
 
+    def tab_shown(self, tab):  # (the house is filled in on the start page)
+        for buttons in (self.buttons, self.bar_buttons):
+            if buttons is not None:
+                buttons.set_color(self.window.theme.text)
+
+    # --- The start page's and extensions' buttons (sidebar_buttons.py) ---------------------------------------
+
+    def has(self, setting) -> bool:
+        if setting == EXTENSIONS and self.window.feature("extensions") is None:
+            return False
+        return bool(self.window.store.settings.get(setting, True))
+
+    def set_button(self, setting, on):
+        self.window.store.settings[setting] = on
+        self.window.store.schedule_save()
+        self.update()
+        self.window.feature("top_bar").place_panel()
+
+    def extensions_button(self):
+        """The sidebar's puzzle piece, if it's out now, or None (the address has its own)."""
+        for buttons in (self.buttons, self.bar_buttons):
+            if buttons is not None and not buttons.puzzle.isHidden() and not self.window.sidebar.isHidden():
+                return buttons.puzzle
+        return None
+
+    def buttons_width(self) -> int:
+        """How much of the top bar's sidebar part those that fit take."""
+        fitted = self.bar_buttons.fitted if self.bar_buttons is not None else []
+        return sum(b.width() + self.bar_spacing() for b in fitted)
+
+    def bar_spacing(self) -> int:
+        return self.window.feature("top_bar").bar.row.spacing()
+
+    def _fit_bar_buttons(self, name) -> int:
+        """As many as there's room for in the top bar beside a name this wide. How wide the name may be."""
+        from .top_bar import AFTER, PANEL_PAD
+        bar, buttons, sidebar = self.window.feature("top_bar").bar, self.bar_buttons, self.window.sidebar
+        room = sidebar.width() + PANEL_PAD - bar.names_end(False) - AFTER - (bar.row.spacing() if name else 0)
+        each, count = buttons.house.width() + bar.row.spacing(), len(buttons.wanted())
+        while count and room - count * each < min(name, KEPT):
+            count -= 1
+        buttons.fit(0 if sidebar.compact else count, self.buttons_room)
+        return min(room - count * each, WIDEST) if buttons.fitted else WIDEST
+
     def shown(self):
         """The name at the top that's there now (the sidebar's or the top bar's), or None."""
         if not self.there:
             return None
         return self.in_bar if self.window.sidebar.in_top_bar else self.in_sidebar
 
-    def make_room(self, room):
-        """Whether it shows in the top bar: it goes with the sidebar's part of that (top_bar.py)."""
+    def make_room(self, room, buttons=True):
+        """Whether it shows in the top bar, and the `buttons` after it: they go with the sidebar's part of that
+        (top_bar.py)."""
+        if buttons != self.buttons_room:
+            self.buttons_room = buttons
+            if self.bar_buttons is not None and self.window.sidebar.in_top_bar:
+                self.bar_buttons.show(buttons)
         if room != self.room:
             self.room = room
             if self.in_bar is not None and self.window.sidebar.in_top_bar:
@@ -117,28 +181,36 @@ class SpaceNameFeature(Feature, QObject):
         if self.in_sidebar is None:
             return
         window, sidebar = self.window, self.window.sidebar
-        space = window.store.active_space
+        space = window.store.outer_space
+        inside = space is not window.store.active_space  # (a Constellation: its Space's name is the way out of it)
         self._used[space.profile] = space.id
         wanted, color, there = window.store.settings.get(SETTING, True), window.theme.text, False
-        tip = "Edit Space: name, icon, color, profile"
+        tip = "Your Spaces (right-click to edit this one)"
         if len(window.profile_names()) > 1:
-            tip = f"{space.name} uses the “{shown_name(space.profile)}” profile (its own logins and cookies)"
+            tip += f"\n{space.name} uses the “{shown_name(space.profile)}” profile (its own logins and cookies)"
         self.more.set_color(color)
+        self.buttons.set_color(color)
         if self.in_bar is not None:
+            self.bar_buttons.set_color(color)
+            if sidebar.in_top_bar:
+                bar_room = self._fit_bar_buttons(self.in_bar.natural(space.name) if wanted else 0)
+            else:
+                self.bar_buttons.fit(0)
             if wanted and sidebar.in_top_bar:
-                there = self.in_bar.show_name(space, color, WIDEST, tip, self.room)
+                there = self.in_bar.show_name(space, color, bar_room, tip, self.room)
             else:
                 self.in_bar.hide()
         if sidebar.in_top_bar or sidebar.compact:
             self.in_sidebar.hide()
             self.more.hide()
+            self.buttons.fit(0)
         else:
             room = self._fit_buttons(self.in_sidebar.natural(space.name) if wanted else 0)
             there = bool(wanted) and self.in_sidebar.show_name(space, color, room, tip)
             if not there:
                 self.in_sidebar.hide()
-        sidebar.space_title.setVisible(not there)
-        sidebar.profile_badge.setVisible(space.profile != "default" and not sidebar.compact and not there)
+        sidebar.space_title.setVisible(not there and not inside)
+        sidebar.profile_badge.setVisible(space.profile != "default" and not sidebar.compact and not there and not inside)
         if there != self.there:
             self.there = there
             if sidebar.native is not None:
@@ -152,15 +224,21 @@ class SpaceNameFeature(Feature, QObject):
         room = sidebar.width() - margins.left() - margins.right() - sidebar.lights_room() - GAP
         size = self.more.width()
         name_first = room + CLOSER if name else room  # (with the sidebar's button in the ⋯)
-        out = 4 if room >= name + 4 * size + 2 * LIGHTS_ROW_SPACING else 2 if name_first >= name + 3 * size else 1
-        sidebar.toggle_btn.setVisible(out == 4)
-        sidebar.reload_btn.setVisible(out == 4)
-        sidebar.forward_btn.setVisible(out >= 2)
-        self.more.setVisible(out < 4)
-        sidebar.set_lights_closer(CLOSER if out < 4 and name else 0)
-        if out < 4:
-            room = name_first
-        return room - (4 if out == 4 else out + 1) * size
+        # In the order they come out: forward, reload, the extensions', then the last two at once, and there's no ⋯
+        extras = len(self.buttons.wanted())
+        everything = room >= name + (4 + extras) * size + 2 * LIGHTS_ROW_SPACING
+        spare = name_first - name - 3 * size  # (beside back, forward and the ⋯)
+        forward = everything or spare >= 0
+        reload = everything or spare >= size + 2 * LIGHTS_ROW_SPACING
+        extra = extras if everything else min(max((spare - 2 * LIGHTS_ROW_SPACING) // size - 1, 0), extras)
+        sidebar.toggle_btn.setVisible(everything)
+        sidebar.reload_btn.setVisible(reload)
+        sidebar.forward_btn.setVisible(forward)
+        self.more.setVisible(not everything)
+        self.buttons.fit(extra)
+        sidebar.set_lights_closer(CLOSER if name and not everything else 0)
+        # (back, then the sidebar's button or the ⋯)
+        return (room if everything else name_first) - (2 + forward + reload + extra) * size
 
     # --- The ⋯ ---------------------------------------------------------------------------------
 
@@ -169,25 +247,43 @@ class SpaceNameFeature(Feature, QObject):
         window, sidebar = self.window, self.window.sidebar
         if sidebar.forward_btn.isHidden():
             menu.addAction("Forward\t⌘]", window.go_forward).setEnabled(sidebar.forward_btn.isEnabled())
-        menu.addAction("Reload\t⌘R", window.reload).setEnabled(sidebar.reload_btn.isEnabled())
+        if sidebar.reload_btn.isHidden():
+            menu.addAction("Reload\t⌘R", window.reload).setEnabled(sidebar.reload_btn.isEnabled())
         menu.addAction(("Keep Sidebar Open" if window.floating_sidebar.active else "Hide Sidebar") + "\t⌘S",
                        window.toggle_sidebar)
+        left = [b for b in self.buttons.wanted() if b not in self.buttons.fitted]
+        if left:
+            menu.addSeparator()
+        if self.buttons.house in left:
+            menu.addAction("Start Page\t⇧⌘H", window.show_start_page)
+        if self.buttons.puzzle in left:
+            from .ext.ui import extensions_menu
+            extensions_menu(window, window._submenu(menu, "ph.puzzle-piece", "Extensions"), self.more)
 
     def open_more(self):
         menu = self.window._menu(self.more)
         self.fill_more(menu)
         menu.exec(self.more.mapToGlobal(QPoint(0, self.more.height() + 4)))
 
-    def clicked(self, button):
-        if len(self.window.profile_names()) > 1:
-            self.open_menu(button)
-        else:  # (nothing to choose)
-            self.window.edit_space()
-
     # --- Its menu ----------------------------------------------------------------------------
 
     def fill(self, menu):
-        window, space = self.window, self.window.store.active_space
+        """Your Spaces (inside a Constellation too: picking the one it's in goes back out to it)."""
+        window, space = self.window, self.window.store.outer_space
+        several = len(window.profile_names()) > 1
+        for i, one in enumerate(window.store.spaces):
+            words = one.name + (f"  ·  {shown_name(one.profile)}" if several else "") + ("  ✓" if one is space else "") + (f"\t⌃{i + 1}" if i < 9 else "")
+            act = menu.addAction(space_icon(one, window.theme.panel_text, 32), words, lambda s=one: window.switch_space(s))
+            act.setCheckable(True)
+            act.setChecked(one is space)  # (for VoiceOver: Qt draws no check beside an icon, so it's in the words)
+        menu.addSeparator()
+        if several:
+            self._fill_profiles(window._submenu(menu, "ph.user-circle", "Profiles"))
+        window._act(menu, "ph.plus", "New Space…", window.new_space)
+        window._act(menu, "ph.pencil-simple", f"Edit {space.name}…", lambda: window.edit_space())
+
+    def _fill_profiles(self, menu):
+        window, space = self.window, self.window.store.outer_space
         for name in window.profile_names():
             spaces = [s.name for s in window.store.spaces if s.profile == name]
             act = menu.addAction(shown_name(name) + (f"  ·  {', '.join(spaces)}" if spaces else ""),
@@ -196,12 +292,12 @@ class SpaceNameFeature(Feature, QObject):
             act.setChecked(name == space.profile)
         menu.addSeparator()
         menu.addAction(f"New Profile for {space.name}…", lambda: window.set_space_profile(space, None))
-        menu.addAction("Edit Space…", lambda: window.edit_space())
 
-    def open_menu(self, button):
-        menu = self.window._menu(button)
+    def open_menu(self):
+        """Under the name, wherever it is now."""
+        menu = self.window._menu()
         self.fill(menu)
-        menu.exec(button.mapToGlobal(QPoint(0, button.height() + 4)))
+        menu.exec(self.window.sidebar.space_title_anchor())
 
     def go_to(self, profile):
         """The Space you last used this profile in (the first that has it, if you haven't yet); a new Space for one

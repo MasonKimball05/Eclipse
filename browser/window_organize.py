@@ -3,16 +3,19 @@
 # (A part of MainWindow, kept in a file of its own: window.py's MainWindow takes it in. Its methods use the
 # window's own attributes as if they were written there.)
 
+from PyQt6 import sip
+from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QColor
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 
 import qtawesome as qta
 
-from . import motion, prompts
+from . import motion, prompts, webengine
 from .icons import space_icon
-from .models import FAVORITES, PINNED, TODAY, Tab, node_path, walk_folders, walk_tabs
+from .models import FAVORITES, ONE_EDITOR, PINNED, TODAY, Tab, node_path, walk_folders, walk_tabs
 from .sidebar import FOLDER_COLORS, FOLDER_ICONS
 from .split import MAX_PANES
+
+ANSWER_MS = 1500  # (for a page to say whether something's typed in it)
 
 
 class TabOrganizing:
@@ -134,6 +137,9 @@ class TabOrganizing:
             # (not a pinned tab: taken for one, ⌃D put it in Today, its name and home page gone, archived in a day)
             self.toast("Favorites stay put: remove it from Favorites to move it")
             return
+        if self.store.is_front(tab):
+            self.toast("A Constellation's own page stays where it is")
+            return
         if loc[0] == TODAY:
             self.store.move_tab(tab, PINNED, loc[1], len(loc[1].pinned))
             self.toast("Pinned")
@@ -147,6 +153,9 @@ class TabOrganizing:
         loc = tab and self.store.locate(tab)
         if not loc:
             return
+        if self.store.is_front(tab):
+            self.toast("A Constellation's own page stays where it is")
+            return
         if loc[0] == FAVORITES:
             self.store.move_tab(tab, PINNED, self.store.active_space)
         else:
@@ -158,11 +167,12 @@ class TabOrganizing:
         into a Space with its own): its page made again there. Kept, it went on with the other profile's logins,
         a work account showing in every Space, until it happened to reload."""
         view = tab.view
-        if not isinstance(view, QWebEngineView) or view.page().profile() is self.profile_for_tab(tab):
+        if not webengine.is_page(view) or view.page().profile() is self.profile_for_tab(tab):
             return
         if view.page().profile().isOffTheRecord():
             return  # (a private window's: never moved by these)
         current = tab is self.current_tab
+        self._note_scroll(tab)
         self._destroy_view(tab)
         if current:
             self.activate_tab(tab)
@@ -177,7 +187,7 @@ class TabOrganizing:
         was_current = tab is self.current_tab
         in_split = bool(self.store.split_of(tab))
         self.store.remove_from_split(tab)  # (a Split View doesn't span two Spaces)
-        if isinstance(tab.view, QWebEngineView) and tab.view.page().profile() is not self.profile_named(space.profile):
+        if webengine.is_page(tab.view) and tab.view.page().profile() is not self.profile_named(space.profile):
             self._destroy_view(tab)  # reopen it with the other Space's profile
         self.store.move_tab(tab, PINNED if kind == PINNED else TODAY, space, 0 if kind == TODAY else None)
         if was_current:
@@ -187,12 +197,17 @@ class TabOrganizing:
             self._relayout_split()  # (the panes left behind)
 
     def rename_tab(self, tab):
-        def named(name):
-            tab.custom_title = name.strip() or None
-            tab.changed.emit()
-            self.store.schedule_save()
-        prompts.ask_text(self, "Rename Tab", "Name (leave blank to use the page title):", named,
+        prompts.ask_text(self, "Rename Tab", "Name (leave blank to use the page title):", lambda name: self.name_tab(tab, name),
                          text=tab.custom_title or "", placeholder=tab.title, action="Rename")
+
+    def name_tab(self, tab, name):
+        """What you call a tab; nothing for its page's own title."""
+        if self.store.locate(tab) is None:
+            return  # (closed as it was being typed)
+        tab.custom_title = name.strip() or None
+        tab.named = tab.custom_title is not None
+        tab.changed.emit()
+        self.store.schedule_save()
 
     def clear_today(self):
         space = self.store.active_space
@@ -201,38 +216,69 @@ class TabOrganizing:
         current_cleared = self.current_tab in tabs
         shape = self.store.today_shape(space)  # (to put it all back, folders and all, if you Undo)
         current = self.current_tab
+        beside = [t for t in self.store.split_here(current) or () if t not in tabs]
+        splits = self.store.splits_with(tabs)
         archived = []
         for tab in tabs:
             self.store.remove_from_split(tab)  # (left in it, a gone tab took one of its four places)
+            self._note_scroll(tab)
             self._remove_view(tab)
             entry = self.store.archive_tab(tab, space)
             if entry is not None:  # (exactly these: an empty tab adds none, so a count would take older ones)
                 archived.append(entry)
         if current_cleared:
-            self._activate_fallback()
+            self._activate_fallback(beside)
         else:
             self._relayout_split()
         if count:
             self.toast(f"Archived {count} tab{'s' if count != 1 else ''}",
-                       lambda: self._undo_clear(space, shape, archived, current if current_cleared else None))
+                       lambda: self._undo_clear(space, shape, archived, current if current_cleared else None, splits))
 
-    def _undo_clear(self, space, shape, archived, current):
+    def _undo_clear(self, space, shape, archived, current, splits=()):
         """Clear, taken back: Today as it was (anything opened since stays on top), out of the archive."""
-        if space not in self.store.spaces:  # (put back into a Space that's gone, they'd be nowhere you could see)
+        if space not in self.store.everywhere:  # (put back into a Space that's gone, they'd be nowhere you could see)
             self.toast(f"“{space.name}” was deleted, so its tabs stay in the archive")
             return
-        self.store.restore_today(space, shape, archived)
-        if current is not None and space is self.store.active_space:
-            self.activate_tab(current)
+        instead = self.store.restore_today(space, shape, archived)
+        self.store.put_splits_back([[instead[i].id if i in instead else i for i in group] for group in splits])
+        current = current and instead.get(current.id, current)
+        if space is self.store.active_space:
+            if current is not None and self.store.locate(current):
+                self.activate_tab(current)
+            elif self.store.split_here(self.current_tab):
+                self.activate_tab(self.current_tab)  # (its other panes are back)
         self.toast("Brought your tabs back")
 
-    def archive_stale_tabs(self):
-        on_screen = self.store.split_of(self.current_tab) or [self.current_tab] if self.current_tab else []
+    def archive_stale_tabs(self, fine=None):
+        on_screen = self.store.split_here(self.current_tab) or [self.current_tab] if self.current_tab else []
         on_screen = [*on_screen, *getattr(self, "_kept_from_launch", [])]  # (what you were on before a launch)
         # Nor anything playing sound, or kept awake (a dashboard, a chat): they're in use without being looked at
-        busy = [t for t in self.store.all_tabs() if t.awake or (isinstance(t.view, QWebEngineView)
+        busy = [t for t in self.store.all_tabs() if t.awake or (webengine.is_page(t.view)
                                                                 and t.view.page().recentlyAudible())]
         stale = self.store.stale_today_tabs(exclude=[*on_screen, *busy])
+        # Not one with something typed in it and not sent, as it isn't put to sleep either (window_sleep.py): its page is
+        # asked first, and the ones that say no go once it's answered
+        ready, ask = [], []
+        for tab, space in stale:
+            page = tab.view.page() if webengine.is_page(tab.view) else None
+            if page is None or webengine.is_asleep(page) or tab in (fine or ()):
+                ready.append((tab, space))
+            elif not webengine.is_frozen(page):
+                ask.append(page)
+            elif not getattr(tab, "typed_when_frozen", False):  # (it can't answer: what it said before it was)
+                ready.append((tab, space))
+        self._archive_now(ready)
+        if not ask or fine is not None:
+            return
+        from .window import TYPED_IN  # (window imports this module)
+        said = []
+        for tab, _space in stale:
+            if webengine.is_page(tab.view) and tab.view.page() in ask:
+                tab.view.page().runJavaScript(TYPED_IN, webengine.OURS, lambda typed, t=tab: typed is not True and said.append(t))
+        # (looked at afresh then: you may have gone to one of them)
+        QTimer.singleShot(ANSWER_MS, lambda: said and not sip.isdeleted(self) and self.archive_stale_tabs(fine=said))
+
+    def _archive_now(self, stale):
         for tab, space in stale:
             self.store.remove_from_split(tab)  # (left in it, a gone tab took one of its four places)
             self._remove_view(tab)
@@ -240,6 +286,33 @@ class TabOrganizing:
         if stale:
             self._relayout_split()
             self.toast(f"Archived {len(stale)} inactive tab{'s' if len(stale) != 1 else ''}")
+
+    def pin_menu(self, tab):
+        """Where a tab's kept (a tab's preview has it: tab_preview.py): pinned, a Favorite, in a folder."""
+        kind, _space = self.store.locate(tab)
+        menu = self._menu()
+        self._pin_acts(menu, tab, kind)
+        self._folder_acts(menu, tab, kind)
+        return menu
+
+    def _pin_acts(self, menu, tab, kind):
+        if kind == TODAY:
+            self._act(menu, "ph.push-pin", "Pin Tab", lambda: self.toggle_pin(tab))
+        if kind == PINNED:
+            self._act(menu, "ph.push-pin-slash", "Unpin Tab", lambda: self.toggle_pin(tab))
+        self._act(menu, "ph.star", "Remove from Favorites" if kind == FAVORITES else "Add to Favorites",
+                  lambda: self.toggle_favorite(tab))
+
+    def _folder_acts(self, menu, tab, kind):
+        if kind != FAVORITES:
+            folders = [f for f in walk_folders(self.store.active_space.pinned) if not f.live and not self.store.live_folder_of(f)]  # feeds fill those
+            into = self._submenu(menu, "ph.folder", "Move to Folder")
+            for folder in folders:
+                if folder is not self.store.folder_of(tab):
+                    into.addAction(folder.name, lambda f=folder: self.move_tab(tab, PINNED, None, f))
+            if folders:
+                into.addSeparator()
+            self._act(into, "ph.folder-plus", "New Folder…", lambda: self.new_folder(tab))
 
     def show_tab_menu(self, tab, pos):
         kind, space = self.store.locate(tab)
@@ -249,10 +322,10 @@ class TabOrganizing:
         if tab.url.startswith(("http://", "https://")):
             self._act(menu, "ph.share", "Share…", lambda: self.share_page(tab))
             self._act(menu, "ph.sliders-horizontal", "Site Settings…", lambda: self.show_site_settings(tab=tab))
-        if not tab.url.startswith(("note:", "easel:")):  # two editors on one file would fight over it
+        if not tab.url.startswith(ONE_EDITOR):  # two editors on one file would fight over it
             self._act(menu, "ph.copy", "Duplicate", lambda: self.open_url(tab.url))
         self._act(menu, "ph.download-simple", "Download Video…", lambda: self.download_video(tab))
-        split = self.store.split_of(tab)
+        split = self.store.split_here(tab)
         if split:
             self._act(menu, "ph.square-half", "Remove from Split View", lambda: self.remove_from_split(tab))
         elif self.current_tab is not None and tab is not self.current_tab:
@@ -271,26 +344,12 @@ class TabOrganizing:
         self._act(menu, "ph.moon-stars" if tab.awake else "ph.sun", "Let Tab Sleep" if tab.awake else "Keep Tab Awake",
                   lambda: self.toggle_awake(tab))
         menu.addSeparator()
-        if kind == TODAY:
-            self._act(menu, "ph.push-pin", "Pin Tab", lambda: self.toggle_pin(tab))
-        if kind == PINNED:
-            self._act(menu, "ph.push-pin-slash", "Unpin Tab", lambda: self.toggle_pin(tab))
-        self._act(menu, "ph.star", "Remove from Favorites" if kind == FAVORITES else "Add to Favorites",
-                  lambda: self.toggle_favorite(tab))
+        self._pin_acts(menu, tab, kind)
         self.emit("tab_menu", menu, tab, kind)
-        if kind != TODAY:
-            self._act(menu, "ph.pencil-simple", "Rename…", lambda: self.rename_tab(tab))
-            if tab.home_url and tab.url != tab.home_url:
-                self._act(menu, "ph.arrow-u-up-left", "Go Back to Pinned URL", lambda: self.go_home(tab))
-        if kind != FAVORITES:
-            folders = [f for f in walk_folders(self.store.active_space.pinned) if not f.live]  # feeds fill those
-            into = self._submenu(menu, "ph.folder", "Move to Folder")
-            for folder in folders:
-                if folder is not self.store.folder_of(tab):
-                    into.addAction(folder.name, lambda f=folder: self.move_tab(tab, PINNED, None, f))
-            if folders:
-                into.addSeparator()
-            self._act(into, "ph.folder-plus", "New Folder…", lambda: self.new_folder(tab))
+        self._act(menu, "ph.pencil-simple", "Rename…", lambda: self.rename_tab(tab))
+        if kind != TODAY and tab.home_url and tab.url != tab.home_url:
+            self._act(menu, "ph.arrow-u-up-left", "Go Back to Pinned URL", lambda: self.go_home(tab))
+        self._folder_acts(menu, tab, kind)
         others = [s for s in self.store.spaces if s is not space]
         if kind != FAVORITES and others:
             move = self._submenu(menu, "ph.arrows-left-right", "Move to Space")
@@ -357,7 +416,7 @@ class TabOrganizing:
         space = self.store.active_space
         place = {id(t): i for i, t in enumerate(walk_tabs(space.today))}
         paths = {id(t): node_path(space.today, t, leaving=tabs) for t in tabs}
-        closed = []
+        closed, splits = [], self.store.splits_with(tabs)
         self._keep_closed = max(30, len(tabs))  # (Undo brings back all of them, however many)
         for tab in sorted(tabs, key=lambda t: t is self.current_tab):  # yours last: one move to the next
             today = self.store.locate(tab)[0] == TODAY
@@ -367,9 +426,9 @@ class TabOrganizing:
         closed = [(entry, path) for _, entry, path in sorted(closed, key=lambda c: c[0])]  # (in sidebar order)
         if closed:
             self.toast(f"Closed {len(closed)} tab{'s' if len(closed) != 1 else ''}",
-                       lambda: self._reopen_entries(space.id, closed))
+                       lambda: self._reopen_entries(space.id, closed, splits))
 
-    def _reopen_entries(self, space_id, entries):
+    def _reopen_entries(self, space_id, entries, splits=()):
         """Undo for close_tabs: each tab back where it was, folders and all."""
         space = self.store.space(space_id)
         for entry, path in entries:  # (top down, so each lands where it was)
@@ -379,8 +438,13 @@ class TabOrganizing:
                 self.reopen_closed_tab(self._closed.index(entry), activate=False)
                 continue
             self._closed.remove(entry)
+            if self.open_editor(entry[0].get("url") or "") is not None:
+                continue  # (open in a tab since)
             self.store.put_back(space, path, Tab.from_dict(entry[0]))
         self._keep_closed = 30
+        self.store.put_splits_back(splits)
+        if self.store.split_here(self.current_tab):
+            self.activate_tab(self.current_tab)
         today = (space or self.store.active_space).today
         if self.current_tab is None and entries:  # (you'd closed everything)
             first = next(iter(walk_tabs(today)), None)

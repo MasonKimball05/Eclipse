@@ -104,17 +104,28 @@ def _tell(pin: str):
         call(pin)
 
 
-def unlock(pin: str) -> int | None:
-    """Bring back what this Mac is missing, with the PIN: how many things came back, or None if it isn't the
-    right PIN. (The key is kept on this Mac from then on.)"""
+def _opened(pin: str) -> bytes | None:
+    """The key the PIN makes, if it's the right PIN."""
     saved = storage.read_json(_path())
     if not saved:
         return None
-    found = _derive(pin, bytes.fromhex(saved["salt"]), saved["n"], saved["r"], saved["p"])
     try:
-        if unseal(found, saved["check"], b"check") != CHECK:
-            return None
-    except Exception:  # (InvalidTag: the wrong PIN)
+        found = _derive(pin, bytes.fromhex(saved["salt"]), saved["n"], saved["r"], saved["p"])
+        return found if unseal(found, saved["check"], b"check") == CHECK else None
+    except Exception:  # (InvalidTag: the wrong PIN; or the file's damaged)
+        return None
+
+
+def verify(pin: str) -> bool:
+    """Whether it's the right PIN, and nothing else: nothing's brought back or kept (owner.py asks). About half a second."""
+    return _opened(pin) is not None
+
+
+def unlock(pin: str) -> int | None:
+    """Bring back what this Mac is missing, with the PIN: how many things came back, or None if it isn't the
+    right PIN. (The key is kept on this Mac from then on.)"""
+    found = _opened(pin)
+    if found is None:
         return None
     secure_store.store(KEY_ACCOUNT, found)
     brought = sum(restore(found) for _reseal, restore in _stores)

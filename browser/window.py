@@ -1,34 +1,29 @@
 # The main window doubles as the controller: it owns the Store (data), the
 # web views, and every user action. Sidebar/command bar widgets call into it.
 
-import re
 import sys
 import time
 from collections import OrderedDict
 
 from PyQt6 import sip
 from PyQt6.QtCore import QByteArray, QEvent, QRect, Qt, QTimer, QUrl
-from PyQt6.QtGui import QAction, QColor, QCursor, QDesktopServices, QGuiApplication, QIcon
-from PyQt6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEngineNewWindowRequest, QWebEnginePage,
-                                   QWebEngineSettings)
-from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QApplication, QHBoxLayout, QInputDialog, QMainWindow, QSplitter, QWidget
+from PyQt6.QtGui import QAction, QCursor, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QShortcut
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QSplitter, QWidget
 
 
-from . import (brand, clean_links, dark_pages, macos, memory, motion, prompts, shortcuts, native, sidebar_native,
-               spelling, storage)
+from . import brand, clean_links, linux_frame, linux_system, macos, motion, prompts, screens, shortcuts, sidebar_native, storage, webengine
 from .adblock import AdBlocker
 from .command_bar import CUSTOM_SETTING, CommandBar, use_custom_sites
 from .content import ContentFrame
-from .downloads import (BrowserDownload, DownloadsWindow, edit_settings as edit_download_settings, mark_downloaded,
-                        risky as downloads_risky)
+from .downloads import DownloadsWindow
+from .letting_go import LettingGo
 from .library import LibraryWindow
 from .air_traffic import route
 from . import little_sites
 from .little import LittleWindow, in_one_already_open
 from .mini_player import SKIP, MiniPlayer
 from .notify import NotificationCenter
-from .devmode import DevMode, is_dev_url
+from .devmode import DevMode
 from .cert_errors import CertificateGuard
 from .crash import CrashWatcher, log_exception, logs_dir as crash_logs_dir
 from .page_index import PageIndex
@@ -40,8 +35,7 @@ from .sidebar_edge import SidebarEdge
 from .favicons import Favicons
 from .floating_sidebar import EDGE as FLOAT_EDGE, SPREAD_SETTING, FloatingSidebar, SpreadSidebar
 from .traffic_lights import TrafficLights
-from .space_slide import slide_region
-from .tab_preview import ASPECT, TabPreview
+from .tab_preview import ASPECT, TabPreview, blank
 from .tab_switcher import TabSwitcher
 from . import download_library, page_keys, page_menu
 # (MainWindow, in parts: each a file of its own)
@@ -58,13 +52,20 @@ from .window_spaces import SpaceEditing
 from .passkeys import Passkeys
 from .passwords import Passwords
 from .permissions import PermissionManager
+from .pdf_tabs import PdfTabs
 from .peek import PeekOverlay
-from .split import MAX_PANES
-from .models import FAVORITES, PINNED, TODAY, Folder, Tab, display_host, node_path, walk_tabs
+from .models import display_host, FAVORITES, node_path, ONE_EDITOR, PINNED, Room, Tab, TODAY, walk_tabs
 from .settings import SettingsWindow
 from .sidebar import COMPACT_WIDTH, Sidebar
-from .theme import PlainMenu, ThemedBackground, theme_for_space
-from .webview import DEFAULT_PROFILE, WebPage, WebView, build_profile, open_in
+from .site_asks import SiteAsks
+from .unreachable import UnreachablePages
+from .theme import theme_for_space, ThemedBackground
+from .webview import DEFAULT_PROFILE, open_in, WebPage
+from .window_views import _save_editor, AUTOPLAY_SETTING, DARK_PAGE_BLANK, page_address, WebViews
+from .window_audio import Audio
+from .window_downloads import PageDownloads
+from .window_split import SplitTabs
+from .window_switching import SpaceSwitching, SWIPE_SETTLE_MS, UNLOADED_TAB_WAIT_MS
 
 MAC = sys.platform == "darwin"
 # Qt maps "Ctrl" to ⌘ on macOS; the physical Control key is "Meta" there
@@ -80,29 +81,15 @@ PAGE_ITEMS = {"Print…", "Save as PDF…", "Save Page As…", "Share…", "Copy
               "Download Video…", "Copy URL", "Copy as Markdown Link", "Find…", "Find Next", "Find Previous",
               "Toggle Sidebar", "Collapse Sidebar to Icons", "Reload", "Hard Reload", "Zoom In", "Zoom Out",
               "Actual Size", "Reader View", "Developer Tools", "Developer Console", "Back", "Forward",
-              "Pin / Unpin Tab", "Add / Remove Favorite", "Clear Today's Tabs", "Put Other Tabs to Sleep",
+              "Pin / Unpin Tab", "Add / Remove Favorite", "Add to Constellation", "Clear Today's Tabs", "Put Other Tabs to Sleep",
               "Separate Split View", "Next Tab", "Previous Tab", "Last Tab", "Close Tab", "Open Location…",
               "Next Space", "Previous Space", "Block Ads & Trackers"}
 MINI_PLAYER_ITEMS = ("Play / Pause", f"Skip Back {SKIP} Seconds", f"Skip Ahead {SKIP} Seconds", "Next Video",
                      "Back to Video's Tab", "Close Mini Player")
 RECENT_PAGES = 12  # (at the bottom of the History menu)
-THUMBNAILS = memory.kept(40, 20)  # (small pictures of pages, for previews and ⌃Tab)
-DARK_PAGE_BLANK = "#1b1b1e"  # (theme.py's page-area color on a dark Space)
 KEEP_RUNNING = "keep_running"  # (closing the window leaves Eclipse open, on a Mac)
-AUTOPLAY_SETTING = "media_waits_for_click"  # (Settings → Privacy: videos don't play until you click)
 PAGE_MIN = 320  # the page's narrowest
 SIDEBAR_GAP = 12     # between the sidebar's contents and the page: all of it is the resize edge
-
-
-def _save_editor(view):
-    """A tab that isn't a web page (a note, an easel) keeps its work: saved before it goes. One that can't be saved
-    never stops the rest being (quitting saved each in turn, and stopped at the first that failed)."""
-    if view is not None and not isinstance(view, QWebEngineView) and hasattr(view, "save"):
-        try:
-            view.save()
-        except Exception:
-            import traceback
-            traceback.print_exc()
 
 
 def _delete(obj):
@@ -115,23 +102,10 @@ MRU_KEPT = 300  # (tabs remembered in the order you last used them, for ⌃Tab)
 
 
 SAVE_FAILED_GAP_S = 60  # (a save failing every few seconds says so once a minute)
-# After a swipe's let go, before the window lands on its Space (its text colors, its tab): some 60 ms of work. Swiping on
-# through several, the next one starts about 80 ms after, and that work, for a Space only passed, held it up under your
-# fingers. The Space's own colors show behind meanwhile, and it's still gliding in when this is up
-SWIPE_SETTLE_MS = 150
-UNLOADED_TAB_WAIT_MS = 350  # (after a swipe lands, before a Space's tab whose page was never made is opened)
 
 
-def page_address(view) -> str:
-    """Where a view's page is, or is going: until it commits (a Peek or Little window opened as a tab at once), its
-    address is empty, and a tab made from that was blank (opened again in another Space's profile, from nothing)."""
-    url = view.url()
-    if url.isEmpty():
-        url = view.page().requestedUrl()
-    return url.toString()
-
-class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, PageActions, TabSleep, Backups,
-                 SpaceEditing, Menus, QMainWindow):
+class MainWindow(SpaceSwitching, SplitTabs, PageDownloads, Audio, WebViews, TabOrganizing, Layout, CurrentPage,
+                 FullScreen, SiteControls, PageActions, TabSleep, Backups, SpaceEditing, Menus, QMainWindow):
     PAGE_MIN = PAGE_MIN  # (for features laying things out beside the page: the web panel)
 
     def __init__(self, store, profile):
@@ -168,6 +142,9 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self.devmode = DevMode(self)  # localhost and file pages: console drawer, reload on save
         self.crashes = CrashWatcher(self)  # pages whose renderer crashed get a Reload card
         self.certificates = CertificateGuard(self)  # "This connection isn't private"
+        self.pdf_tabs = PdfTabs(self)  # PDFs shown in a tab, and read there
+        self.site_asks = SiteAsks(self)  # a site's own sign-in box, and saving to a file you opened with it
+        self.unreachable = UnreachablePages(self)  # "Can't find example.com", with Try Again
         self.private = PrivateSession(self)  # ⇧⌘P: windows that remember nothing
         self.page_index = PageIndex(self)  # the text of pages you've read, searchable from ⌘T
         use_custom_sites(store.settings.get(CUSTOM_SETTING, []))  # your own search shortcuts
@@ -197,6 +174,10 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             # Arc-style chrome: no title bar, the traffic lights sit inside the sidebar
             self.setWindowFlag(Qt.WindowType.ExpandedClientAreaHint, True)
             self.setWindowFlag(Qt.WindowType.NoTitleBarBackgroundHint, True)
+        if linux_frame.HERE:
+            linux_frame.dress(self)
+            self.setMenuBar(linux_frame.NoBar(self))
+            QShortcut(QKeySequence("F10"), self, lambda: linux_frame.open_menus(self, self.sidebar.menu_btn))
         self.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
         self.setMinimumSize(*MIN_SIZE)
 
@@ -236,13 +217,16 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self._dress_handle()
         root_layout.addWidget(self.splitter)
         self.setCentralWidget(root)
+        self.letting_go = LettingGo(self)
 
+        self.content.find_bar.room_changed.connect(lambda: self.notifications.relayout(glide=True))
         self.peek = PeekOverlay(self, root)
         self.command_bar = CommandBar(self, root)
         self.tab_switcher = TabSwitcher(self, root)
         self.sidebar_edge = SidebarEdge(self)  # (the resize edge, on the page's edge)
         self.tab_preview = TabPreview(self)
         self.thumbnails: OrderedDict[str, object] = OrderedDict()  # tab id → a small picture of its page
+        self._places: dict[str, tuple] = {}  # tab id → (how far along its Back and Forward, address): its last visit kept
 
         self.sidebar.setVisible(store.settings.get("sidebar_visible", True))
         self._update_content_margins()
@@ -272,6 +256,10 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         # macOS switching between light and dark: the window crossfades into its new colors
         QGuiApplication.styleHints().colorSchemeChanged.connect(
             lambda _: motion.crossfade(self.centralWidget(), self.centralWidget(), self.apply_theme, ms=280))
+        # …and asked for more contrast, or for less motion
+        asked = QGuiApplication.styleHints().accessibility()
+        asked.contrastPreferenceChanged.connect(self.apply_theme)
+        asked.motionPreferenceChanged.connect(motion.forget)
         self.apply_theme()
         # The native macOS menu bar is slow to build (~150 ms), so draw the window first
         QTimer.singleShot(0, self._build_menus)
@@ -279,10 +267,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self.apply_keep_running()
         QApplication.instance().applicationStateChanged.connect(self._app_state_changed)
 
-        if store.window_geometry:
-            self.restoreGeometry(QByteArray.fromBase64(store.window_geometry.encode()))
-        else:
-            self.resize(1280, 820)
+        screens.reopen(self, store.window_geometry)
 
         self._archive_timer = QTimer(self, interval=15 * 60 * 1000, timeout=self.archive_stale_tabs)
         self._archive_timer.start()
@@ -346,6 +331,8 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.command_bar.setGeometry(self.centralWidget().rect())
+        if self.command_bar.native is not None and self.command_bar.native.shown:
+            self.command_bar._place_panel()  # (Qt's own isn't shown, so it isn't told it's another size)
         if self.peek.isVisible():
             self.peek.setGeometry(self.centralWidget().rect())
         if self.floating_sidebar.active:
@@ -355,11 +342,20 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         elif self.sidebar_on_right:
             self.place_traffic_lights()  # (the sidebar's edge, where they are, moved with the window's)
         self.notifications.relayout()
+        linux_frame.lay_out(self)
 
     def setWindowTitle(self, title):
         super().setWindowTitle(title)
         if getattr(self, "traffic_lights", None) is not None:
             self.traffic_lights.keep()  # (a new title has macOS lay the lights out again)
+
+    def isActiveWindow(self) -> bool:
+        """The one you're using: with ⌘T's own panel up over it, too, which has the keyboard then (command_native.py)."""
+        if super().isActiveWindow():
+            return True
+        bar = getattr(self, "command_bar", None)
+        return bar is not None and bar.native is not None and bar.native.shown and \
+            QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -367,6 +363,10 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         if kind == QEvent.Type.ActivationChange:
             self.traffic_lights.activity()
         elif kind == QEvent.Type.WindowStateChange:  # (out of full screen: macOS lays the lights out anew)
+            if self._fullscreen and event.oldState() & Qt.WindowState.WindowFullScreen and not self.isFullScreen():
+                # (the green button, under a video that filled the screen: the video's page comes out of it too)
+                self._state_before_fullscreen &= ~Qt.WindowState.WindowFullScreen
+                self._leave_page_fullscreen()
             QTimer.singleShot(0, self.place_traffic_lights)
             QTimer.singleShot(800, self.place_traffic_lights)  # (and again once its animation's over)
             for ms in (0, 800):  # (the top row back beside the lights, or up top in full screen)
@@ -379,136 +379,28 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             macos.hide_title_text(self)  # otherwise the page title is drawn over the sidebar
             QTimer.singleShot(0, self.place_traffic_lights)  # (now that there are native buttons to place)
             self.sidebar.align_with_traffic_lights()
+        elif linux_frame.HERE:
+            linux_frame.lay_out(self)
+            QTimer.singleShot(0, self.place_traffic_lights)
+            self.sidebar.align_with_traffic_lights()
         if getattr(self, "floating_sidebar", None) is not None:
             self.floating_sidebar.resume()
 
     # Empty areas of the chrome drag the window, since there is no title bar
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.windowHandle():
+        if linux_frame.HERE:
+            linux_frame.press(self, event)
+        elif event.button() == Qt.MouseButton.LeftButton and self.windowHandle():
             self.windowHandle().startSystemMove()
+
+    def mouseMoveEvent(self, event):
+        if linux_frame.HERE:
+            linux_frame.drag(self, event)
 
     def mouseDoubleClickEvent(self, event):
         self.showNormal() if self.isMaximized() else self.showMaximized()
 
     # --- Web views -----------------------------------------------------------------------
-
-    # --- Profiles -------------------------------------------------------------------------
-
-    def _register_profile(self, name, profile):
-        self._profiles[name] = profile
-        profile.downloadRequested.connect(self._on_download)
-        self.adblock.attach(profile)
-        self.permissions.attach_profile(profile)
-        self.passkeys.attach_profile(profile)
-        self.passwords.attach_profile(profile)
-        self.notifications.attach_profile(profile)
-        self.emit("profile_ready", profile)
-        spelling.apply([profile], self.store.settings)
-        self.apply_autoplay([profile])
-
-    def apply_autoplay(self, profiles=None):
-        """Videos and sound wait for a click (Settings → Privacy), or play when a page starts them."""
-        wait = self.store.settings.get(AUTOPLAY_SETTING, False)
-        if profiles is None:
-            profiles = list(self._profiles.values()) + ([self.private.profile] if self.private.profile else [])
-        for profile in profiles:
-            profile.settings().setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, wait)
-
-    def apply_spelling(self) -> bool:
-        profiles = list(self._profiles.values()) + ([self.private.profile] if self.private.profile else [])
-        return spelling.apply(profiles, self.store.settings)
-
-    def profile_named(self, name):
-        if name not in self._profiles:
-            self._register_profile(name, build_profile(QApplication.instance(), name))
-        return self._profiles[name]
-
-    def profile_for_tab(self, tab):
-        loc = self.store.locate(tab)
-        space = loc[1] if loc else None  # favorites use the default profile
-        return self.profile_named(space.profile if space else DEFAULT_PROFILE)
-
-    def profile_names(self) -> list[str]:
-        return sorted({DEFAULT_PROFILE, *(s.profile for s in self.store.spaces), *self._profiles},
-                      key=lambda n: (n != DEFAULT_PROFILE, n.lower()))
-
-    def set_space_profile(self, space, name):
-        if name is None:
-            def named(typed):
-                if cleaned := re.sub(r"[^a-z0-9_-]+", "-", typed.strip().lower()).strip("-"):
-                    self.set_space_profile(space, cleaned)
-            prompts.ask_text(self, "New Profile", "Profile name (e.g. Work, School):", named, action="Create")
-            return
-        if space.profile == name:
-            return
-        space.profile = name
-        for tab in list(walk_tabs(space.pinned + space.today)):
-            self._destroy_view(tab)  # pages reload with the new profile's cookies
-        self.store._changed()
-        if space is self.store.active_space:
-            self._restore_space_tab()
-        self.toast(f"{space.name} now uses the “{name}” profile")
-
-    # --- Web views -----------------------------------------------------------------------
-
-    def create_view(self, profile=None) -> WebView:
-        view = WebView(profile or self.profile)
-        view.page().dark_rule = lambda url: dark_pages.wanted(self.store.settings, url)
-        self.permissions.attach(view)
-        self.passkeys.attach(view)
-        self.passwords.attach(view)
-        self.devmode.attach(view)
-        self.crashes.attach(view)
-        self.certificates.attach(view)
-        view.urlChanged.connect(lambda _url, v=view: self._apply_site_zoom(v))
-        view.loadFinished.connect(lambda _ok, v=view: self._apply_site_zoom(v))  # pages can reset it
-        self.emit("view_created", view, None)
-        # A site's own Print button: only the main frame's (Qt says a main frame's on both signals: taken from both,
-        # the dialog came twice; and a frame's, an ad's, printed the whole page), and only the page you're looking at
-        view.printRequested.connect(lambda v=view: self._page_asks_to_print(v))
-        view.context_menu_hook = self._extend_context_menu
-        self._count_loading(view)
-        self._dark_until_painted(view)
-        return view
-
-    def _dark_until_painted(self, view):
-        """A new page is blank until its first frame (half a second or more: longer for a big site), and Qt
-        paints that blank white: on a dark Space, a white flash each time a Space's tab (or a sleeping one) opens.
-        So until it's about to draw its first frame, the blank is the page area's own dark color; from then it's
-        the web's white again (the color of pages that leave their background to the browser)."""
-        if not self.theme.dark:
-            return
-        page = view.page()
-        page.setBackgroundColor(QColor(DARK_PAGE_BLANK))
-
-        def white():
-            page.first_paint = None
-            if not sip.isdeleted(page):
-                page.setBackgroundColor(QColor(Qt.GlobalColor.white))
-        page.first_paint = white
-
-        def loaded(_ok):  # (a page in the background doesn't draw: white once it's loaded, whatever)
-            view.loadFinished.disconnect(loaded)
-            QTimer.singleShot(600, lambda: page.first_paint is not None and white())
-        view.loadFinished.connect(loaded)
-
-    @staticmethod
-    def _count_loading(view):
-        # While a page loads, macOS mustn't nap the app (see macos.busy); once per load, however it ends
-        state = {"loading": False}
-
-        def started():
-            if not state["loading"]:
-                state["loading"] = True
-                macos.busy(True)
-
-        def stopped(*_):
-            if state["loading"]:
-                state["loading"] = False
-                macos.busy(False)
-        view.loadStarted.connect(started)
-        view.loadFinished.connect(stopped)
-        view.destroyed.connect(stopped)
 
     def _extend_context_menu(self, view, menu, request):
         tab = next((t for t in self.store.all_tabs() if t.view is view), None)
@@ -517,7 +409,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             self._selection_actions(view, menu, selected)
         self.emit("page_menu", menu, request, view, tab)
         link = request.linkUrl()
-        copy_link = view.page().action(QWebEnginePage.WebAction.CopyLinkToClipboard)
+        copy_link = webengine.copy_link_action(view.page())
         if link.isValid() and copy_link in menu.actions():  # copied without its tracking tags
             clean_copy = page_menu.menu_item(QAction("Copy Link", menu), "link more", "ph.link")
             clean_copy.triggered.connect(lambda _=False, u=bytes(link.toEncoded()).decode(): QGuiApplication.clipboard()
@@ -537,7 +429,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         short = selected if len(selected) <= 28 else selected[:26].rstrip() + "…"
         first = menu.actions()[0] if menu.actions() else None
         added = self.gather("selection_menu", menu, view, selected)
-        if len(selected.split()) <= 3 and len(selected) <= 40:  # a word or a term: the Mac's own Dictionary
+        if sys.platform == "darwin" and len(selected.split()) <= 3 and len(selected) <= 40:  # a word or a term: the Mac's own Dictionary
             action = page_menu.menu_item(QAction(f"Look Up “{short}” in Dictionary", menu), "selection", "ph.book-open")
             action.triggered.connect(lambda: QDesktopServices.openUrl(
                 QUrl("dict://" + QUrl.toPercentEncoding(selected).data().decode())))
@@ -550,67 +442,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         if added and first:
             menu.insertSeparator(first)
 
-    def _ensure_view(self, tab, load=True):
-        if tab.view is None and not tab.url.startswith(("http://", "https://", "file:", "about:", "data:")):
-            view = self.first("view_for", tab)  # (a feature's own kind of tab: a note, an easel)
-            if view is not None:
-                tab.view = view
-                if hasattr(view, "title_changed"):
-                    view.title_changed.connect(lambda title: self._on_title(tab, title))
-                tab.title = getattr(view, "title", tab.title)
-                self.content.stack.addWidget(view)
-                tab.changed.emit()
-        if tab.view is None:
-            tab.view = self.create_view(self.profile_for_tab(tab))
-            self._wire(tab, tab.view)
-            self.content.stack.addWidget(tab.view)
-            if load and tab.url:
-                tab.view.load(QUrl(tab.url))
-            tab.changed.emit()
-        return tab.view
-
-    def _wire(self, tab, view):
-        page = view.page()
-        view.urlChanged.connect(lambda url: self._on_url(tab, url))
-        view.titleChanged.connect(lambda title: self._on_title(tab, title))
-        view.iconChanged.connect(lambda icon: self._on_icon(tab, icon))
-        view.loadStarted.connect(lambda: self._on_load_started(tab))
-        view.loadProgress.connect(lambda p: tab is self.current_tab and self.content.set_progress(p))
-        view.loadFinished.connect(lambda ok: self._on_load_finished(tab, ok))
-        page.linkHovered.connect(lambda url: tab is self.current_tab and self._on_link_hovered(url))
-        page.newWindowRequested.connect(lambda req: self.handle_new_window(tab, req))
-        page.windowCloseRequested.connect(lambda: self.close_tab(tab))
-        page.fullScreenRequested.connect(lambda request, v=view: self._on_fullscreen(request, v))
-        page.console_message.connect(lambda message: self._on_console(tab, message))
-        page.lifecycleStateChanged.connect(lambda _state: tab.changed.emit())  # dim/undim in the sidebar
-        page.recentlyAudibleChanged.connect(lambda _audible: self._on_audible(tab))  # the speaker icon
-        page.audioMutedChanged.connect(lambda _muted: tab.changed.emit())
-        page.findTextFinished.connect(
-            lambda r: tab is self.current_tab and self.content.find_bar.show_result(r.activeMatch(),
-                                                                                   r.numberOfMatches()))
-
-    def _destroy_view(self, tab):
-        if self._fullscreen and tab.view is not None and tab.view is getattr(self, "_fullscreen_view", None):
-            self._set_fullscreen(False)  # its page was the one filling the screen (current or not)
-        self.thumbnails.pop(tab.id, None)
-        self.mini_player.release(tab)
-        self.emit("view_destroyed", tab)
-        view, tab.view = tab.view, None
-        tab.opened_from = None  # (its way back went with its page: Back would close it from wherever you'd got to)
-        _save_editor(view)
-        if view is not None:
-            self.content.remove_view(view)
-            view.deleteLater()
-            tab.changed.emit()  # (its row: unloaded, nothing playing, nothing to close)
-
     # --- Audio ---------------------------------------------------------------------------------
-
-    def tab_audio(self, tab) -> tuple[bool, bool]:
-        """(playing sound, muted) for a tab with a loaded page."""
-        if not isinstance(tab.view, QWebEngineView):
-            return False, False
-        page = tab.view.page()
-        return page.recentlyAudible(), page.isAudioMuted()
 
     def _ctrl_tab(self, direction):
         """⌃Tab: recent tabs (Arc's way, with the switcher) or plain sidebar order, per Settings."""
@@ -619,184 +451,28 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         else:
             self.visible_tab_step(direction)
 
-    def toggle_dnd(self):
-        on = not self.store.settings.get("notifications_dnd", False)
-        self.store.settings["notifications_dnd"] = on
-        self.store.schedule_save()
-        self.toast("Do Not Disturb is on: no notification banners" if on else "Notification banners are back on")
-
-    def toggle_mute(self, tab=None):
-        tab = tab or self.current_tab
-        if tab is not None and isinstance(tab.view, QWebEngineView):
-            page = tab.view.page()
-            page.setAudioMuted(not page.isAudioMuted())
-
-    def mute_other_tabs(self, tab=None):
-        """Quiet everything else that's playing; Undo turns them back up."""
-        tab = tab or self.current_tab
-        muted = []
-        for other in self.store.all_tabs():
-            if other is not tab and isinstance(other.view, QWebEngineView):
-                page = other.view.page()
-                if page.recentlyAudible() and not page.isAudioMuted():
-                    page.setAudioMuted(True)
-                    muted.append(other)
-        if not muted:
-            self.toast("No other tabs are playing sound")
-            return
-        self.toast(f"Muted {len(muted)} tab{'s' if len(muted) != 1 else ''}", lambda: self._unmute(muted))
-
-    def _unmute(self, tabs):
-        for tab in tabs:
-            if isinstance(tab.view, QWebEngineView):
-                tab.view.page().setAudioMuted(False)
-
-    def others_audible(self, tab) -> bool:
-        return any(t is not tab and self.tab_audio(t) == (True, False) for t in self.store.all_tabs())
-
-    def toggle_awake(self, tab=None):
-        tab = tab or self.current_tab
-        if tab is None:
-            return
-        tab.awake = not tab.awake
-        self._wake(tab)
-        tab.changed.emit()
-        self.store.schedule_save()
-        self.toast("This tab will stay awake" if tab.awake else "This tab can sleep again when it's idle")
-
     def reload_tabs(self, tabs):
         """Reload the open ones (a folder's): tabs that aren't loaded load fresh when you go to them anyway."""
         reloaded = 0
         for tab in tabs:
-            if isinstance(tab.view, QWebEngineView) and not self.is_sleeping(tab):
+            if webengine.is_page(tab.view) and not self.is_sleeping(tab):
                 tab.view.reload()
                 reloaded += 1
         self.toast(f"Reloaded {reloaded} tab{'s' if reloaded != 1 else ''}" if reloaded
                    else "None of these tabs are open")
 
-    def _on_audible(self, tab):
-        if sip.isdeleted(tab):
-            return  # (its page went quiet after the tab itself was gone: closing, or the window shutting)
-        tab.changed.emit()
-        self.mini_player.audible_changed(tab)
-        self.emit("audible_changed", tab)
-
-    def _on_url(self, tab, url):
-        if self.reader.is_open_for(tab) and \
-                url.adjusted(QUrl.UrlFormattingOption.RemoveFragment) != getattr(self.reader, "page_url", None):
-            # The page under it went somewhere else (back, a redirect, a link in it): left up, Reader went on showing
-            # the article from before over it. (Not a #section of the same page)
-            self.reader.close_reader()
-        blocked = getattr(tab.view.page(), "eclipse_blocked", None) if isinstance(tab.view, QWebEngineView) else None
-        if blocked and url.scheme() in ("data", "about", ""):
-            # Space Rules' blocked page, drawn in its place: the tab keeps where it was going (saved as the page's own
-            # address, it was lost, Open Anyway the only thing that still had it)
-            url = QUrl(blocked)
-        elif blocked:
-            tab.view.page().eclipse_blocked = None
-        tab.url = url.toString()
-        tab.changed.emit()
-        if tab is self.current_tab:
-            self.sidebar.update_nav()
-        self.store.schedule_save()
-        self.emit("url_changed", tab, url)
-
-    def _on_title(self, tab, title):
-        tab.title = title
-        self.notifications.title_changed(tab)  # "(3) Inbox" → a badge on the tab, and on the Dock
-        tab.changed.emit()
-        if tab is self.current_tab:
-            self.setWindowTitle(tab.label)
-            if self.store.settings.get("address_shows_title"):
-                self.sidebar.update_nav()  # (the address shows the page's title: a new one, as it comes)
-        self.store.schedule_save()
-
-    def _want_icons(self):
-        """Icons for your own tabs' sites: not for a Live Folder's items (a feed's links are sites you
-        haven't chosen to visit), nor for pages you're building (localhost: one icon for every port)."""
-        store = self.store
-
-        def own(nodes):
-            for node in nodes:
-                if isinstance(node, Folder):
-                    if not node.live:
-                        yield from own(node.children)
-                else:
-                    yield node
-        tabs = [*store.favorites, *(t for space in store.spaces for t in own(space.pinned)),
-                *(t for space in store.spaces for t in own(space.today))]
-        self.favicons.want([u for u in (t.home_url or t.url for t in tabs) if not is_dev_url(u)])
-
-    def _icon_fetched(self, home):
-        host = QUrl(home).host().lower().removeprefix("www.")
-        for tab in self.store.all_tabs():
-            if QUrl(tab.url).host().lower().removeprefix("www.") == host:
-                tab.changed.emit()
-
-    def _on_icon(self, tab, icon):
-        storage.save_favicon(tab.url, icon)
-        tab.changed.emit()
-
-    def _on_load_started(self, tab):
-        tab.loading = True
-        if tab is self.current_tab:
-            self.content.set_progress(5)
-
-    def _note_scroll(self, tab):
-        """Where its page is scrolled to, kept with the tab: a page that sleeps, or comes back after a
-        restart, reloads at the top otherwise."""
-        view = tab.view
-        if not isinstance(view, QWebEngineView) or not tab.url:
-            return
-        if view.page().lifecycleState() != QWebEnginePage.LifecycleState.Active:
-            return  # (asleep: what it noted before it slept still stands)
-        at = view.page().scrollPosition()
-        tab.scroll = {"url": view.url().toString(), "x": round(at.x()), "y": round(at.y())} if at.y() > 40 or at.x() > 40 else None
-
-    def _put_scroll_back(self, tab):
-        scroll, view = tab.scroll, tab.view
-        if not scroll or not isinstance(view, QWebEngineView):
-            return
-        tab.scroll = None  # (once, on the first load: after that it's wherever you scroll it)
-        if view.url().toString() != scroll.get("url"):
-            return  # it ended up somewhere else
-        x, y = int(scroll.get("x", 0)), int(scroll.get("y", 0))
-        page = view.page()
-        if page.scrollPosition().y() > 40:
-            return  # it scrolled itself (an anchor, the site's own restore): leave it
-        script = f"window.scrollTo({x}, {y})"
-        page.runJavaScript(script)
-        # A page that grows as it loads (images, feeds) may not be tall enough yet: once more, shortly
-        QTimer.singleShot(450, lambda v=view: not sip.isdeleted(v) and v.page().scrollPosition().y() < y - 40
-                          and v.page().runJavaScript(script))
-
-    def _on_load_finished(self, tab, ok):
-        tab.loading = False
-        if ok and tab.scroll:
-            self._put_scroll_back(tab)
-        if ok:
-            self.store.record_history(tab.url, tab.title)
-        self.page_index.page_loaded(tab, ok)
-        if tab is self.current_tab:
-            self.content.set_progress(100)
-            self.sidebar.update_nav()
-        self.mini_player.page_loaded(tab)  # (a floated tab that went to a new page: its video again, or back)
-        self.emit("load_finished", tab, ok)
-
     def handle_new_window(self, source_tab, request, profile=None, page=None):
-        Dest = QWebEngineNewWindowRequest.DestinationType
-        dest = request.destination()
         if request.requestedUrl().scheme() in ("note", "easel", "article"):
             return  # (a web page doesn't get to open your notes, easels or kept articles)
-        opener = source_tab.view.url().scheme() if source_tab is not None and isinstance(source_tab.view, QWebEngineView) else ""
+        opener = source_tab.view.url().scheme() if source_tab is not None and webengine.is_page(source_tab.view) else ""
         if request.requestedUrl().scheme() in ("pbext", "file") and opener not in ("pbext", "file"):
             return  # (nor an extension's own pages or your files: kept as a tab, it'd load later as if you'd opened it)
         # The new page must share the opener's profile (and so its logins)
-        if source_tab is not None and isinstance(source_tab.view, QWebEngineView):
+        if source_tab is not None and webengine.is_page(source_tab.view):
             page = source_tab.view.page()
             profile = page.profile()
         profile = profile or self.profile
-        if dest == Dest.InNewDialog:
+        if webengine.opens_dialog(request):
             # window.open() popups (sign-in flows etc.) go to a Little window
             self._track(LittleWindow(self, request=request, profile=profile)).show()
             return
@@ -805,12 +481,13 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             self._track(LittleWindow(self, request=request, profile=profile)).show()
             return
         loc = source_tab is not None and self.store.locate(source_tab)
-        if (chosen != "tab" and loc and loc[0] in (PINNED, FAVORITES) and dest in (Dest.InNewTab, Dest.InNewWindow)
+        if (chosen != "tab" and loc and loc[0] in (PINNED, FAVORITES) and webengine.opens_in_front(request)
                 and self.store.settings.get("peek_enabled", True)):
             # Arc's Peek: links out of pinned tabs and favorites float over the page
             self.peek.open(profile, request=request)
             return
         tab = Tab(request.requestedUrl().toString())
+        tab.came_from = page.url().toString() if page is not None else source_tab.url if source_tab is not None else ""
         # In the opener's Space (it may be a page in another Space, loading in the background)
         located = self.store.locate(source_tab) if source_tab is not None else None
         space = located[1] if located and located[1] is not None else self.store.active_space
@@ -831,137 +508,16 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         if chosen == "tab":  # (you stay where you are, told where it went; Back from it comes back here)
             in_peek = self.peek.view is not None and self.peek.view.page() is page
             tab.opened_from = self.current_tab if in_peek else source_tab
-            self.notifications.tab_opened(tab, QWebEngineView.forPage(page))
-        elif dest != Dest.InNewBackgroundTab:
+            self.notifications.tab_opened(tab, webengine.view_of(page))
+        elif not webengine.opens_behind(request):
             self.activate_tab(tab)
-
-    def room_in_split(self) -> bool:
-        base = self.current_tab
-        return base is not None and len(self.store.split_of(base) or [base]) < MAX_PANES
-
-    def adopt_view(self, view, space=None, split=False):
-        """Take a live view from a Little window and make it a Today tab: in `space` (this one, unless given), or
-        beside the tab you're on (`split`). Returns the tab."""
-        beside = self.current_tab if split and self.room_in_split() else None
-        space = space if space in self.store.spaces and beside is None else self.store.active_space
-        tab = Tab(page_address(view), view.title())
-        self.store.add_tab(tab, TODAY, space, 0)
-        show = self.activate_tab if beside is None else lambda new: self.add_to_split(new, beside)
-        if view.page().profile() is not self.profile_for_tab(tab):
-            # This Space signs in with another profile: the page opens again there, rather than its
-            # sign-ins landing in the wrong one
-            view.setParent(None)
-            view.deleteLater()
-            show(tab)
-        else:
-            tab.view = view
-            self._wire(tab, view)
-            self.content.stack.addWidget(view)
-            show(tab)
-        # (shown too: put away with the red button, or minimized, it stayed so, and the page seemed to vanish)
-        self.bring_to_front()
-        return tab
 
     def _track(self, window):
         self._extra_windows.append(window)
         window.destroyed.connect(lambda: self._extra_windows.remove(window) if window in self._extra_windows else None)
         return window
 
-    def _on_download(self, download):
-        if download.isSavePageDownload():  # Save Page As: you already chose where it goes
-            download.accept()
-            download.isFinishedChanged.connect(lambda: self.toast(
-                f"Saved {download.downloadFileName()}"
-                if download.state() == QWebEngineDownloadRequest.DownloadState.DownloadCompleted
-                else "Couldn't save the page"))
-            return
-        if not self._download_allowed(download):
-            download.cancel()
-            return
-        private = self.private.is_private_download(download)  # noted now: the session forgets it when done
-        # (Download Again: the page it first came from, not the tab that's downloading it now)
-        again_from = self._downloading_again.pop(download.url().toString(), None)
-        if not download_library.go_ahead(self, download, private, again=again_from is not None):
-            download.cancel()  # (a copy you already have: shown instead)
-            return
-        # The Save-to folder (Download Settings, ~/Downloads at first), or one your rules pick
-        folder = download_library.place(self, download, private, page_url=again_from)
-        download.accept()
-        item = BrowserDownload(download)
-        item.private = private
-        if again_from is not None:
-            item.page_url, item.page_title = again_from, ""
-        self.downloads_window.add(item)
-        download.isFinishedChanged.connect(lambda: self._download_finished(item, download))
-        self.emit("download_started", item, download)  # (its icon flies to the search button: download_arc.py)
-        text = f"Downloading {download.downloadFileName()}" + (f" into “{folder}”" if folder else "") + "…"
-        if (little := self._little_showing(download.page())) is not None:
-            little._say(text, 4000)  # (said in the main window, it was said behind it)
-        else:
-            self.toast(text + "  (⌥⌘L shows downloads)")
-
-    def _little_showing(self, page):
-        """The Little window `page` is in, or None."""
-        return next((w for w in self._extra_windows if isinstance(w, LittleWindow) and w.view is not None
-                     and page is not None and w.view.page() is page), None)
-
-    def download_again(self, url, page_url="", video=False):
-        """A file downloaded before, downloaded again (from the Downloads window): by the page you're on, or in a
-        new tab if there isn't one. Not asked whether you meant to; still checked as any download is, and sorted by
-        the page it first came from. A video goes back to yt-dlp, in the Downloads window."""
-        if video:
-            self.show_downloads(url)
-            return
-        self._downloading_again[url] = page_url
-        view = self._current_view()
-        if view is not None:
-            view.page().download(QUrl(url))
-        else:
-            self.open_url(url)
-
-    def _download_allowed(self, download) -> bool:
-        """Whether a page's download goes ahead. Not from a page that isn't in a tab or window (Browse for Me's and
-        Live Folders' readers); a file that can run things on your Mac (an app, a script, an installer) asks first; and so
-        does a page's second file within a few seconds, so a page can't fill your Downloads folder."""
-        page = download.page()
-        view = QWebEngineView.forPage(page) if page is not None else None
-        if page is not None and view is None:  # (a tab in the background is still yours: ⌘-clicking a file's link)
-            print(f"Refused a download from a page with no window: {download.url().toString()[:120]}")
-            return False
-        name = download.downloadFileName()
-        host = display_host(download.url().toString()) or "A page"
-        over = self._little_showing(page) or self  # (asked on the window it's from)
-        if downloads_risky(name):
-            return prompts.confirm_now(over, "Download File", f"“{name}” can run programs on your Mac. Download it "
-                                       f"from {host} anyway?\n\nOnly download it if you trust where it came from.",
-                                       action="Download")
-        now, key = time.monotonic(), id(page)
-        # (the pages done with let go: kept, the table grew with every page that downloaded, and a new page given
-        # an old one's number was taken for it)
-        self._recent_downloads = {k: v for k, v in self._recent_downloads.items() if v and now - v[-1] < 8}
-        recent = [t for t in self._recent_downloads.get(key, []) if now - t < 8]
-        self._recent_downloads[key] = recent + [now]
-        if recent:
-            return prompts.confirm_now(over, "Download Files", f"{host} wants to download several files. Allow "
-                                       f"“{name}”?", action="Allow")
-        return True
-
-    def _download_finished(self, item, download):
-        # Tidy Downloads: Claude gives the file a readable name (not for a private window's: that would
-        # send where it came from to Claude)
-        private = getattr(item, "private", False)
-        if download.state() == download.DownloadState.DownloadCompleted:
-            mark_downloaded(item.path)  # (from the internet: checked before it opens; Qt doesn't mark it)
-        if download.state() == download.DownloadState.DownloadCompleted:
-            self.emit("download_done", item, download)  # (Claude's readable names, say)
-
     # --- Downloads & yt-dlp --------------------------------------------------------------------
-
-    @property
-    def downloads_window(self) -> DownloadsWindow:
-        if self._downloads is None:
-            self._downloads = DownloadsWindow(self)
-        return self._downloads
 
     def assistant(self, other=False):
         """Who answers questions (features.py: Claude's), or None."""
@@ -971,19 +527,6 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
     def assistant_name(self, ai) -> str:
         claude = self.feature("claude")
         return claude.assistant_name(ai) if claude is not None else ""
-
-    def show_downloads(self, url=""):
-        if self._native_downloads is None:
-            from .downloads_native import chooser
-            self._native_downloads = chooser(self)
-        (self._native_downloads or self.downloads_window).open(url)
-
-    def download_video(self, tab=None):
-        tab = tab or self.current_tab
-        self.show_downloads(tab.url if tab else "")
-
-    def download_settings(self):
-        edit_download_settings(self, self)
 
     # --- Toasts ----------------------------------------------------------------------------------
 
@@ -1013,7 +556,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         if previous is not tab and previous is not None:
             self._note_scroll(previous)  # (to put it back if it sleeps, or after a restart)
         wanted = self.store.settings.get("tab_previews", True) or self.store.settings.get("ctrl_tab", "recent") == "recent"
-        if (previous is not tab and isinstance(previous and previous.view, QWebEngineView) and previous.view.isVisible()
+        if (previous is not tab and webengine.is_page(previous and previous.view) and previous.view.isVisible()
                 and wanted):
             # A thumbnail of the page you're leaving, for the ⌃Tab switcher and tab previews
             left = getattr(self, "_left_picture", None)
@@ -1023,11 +566,11 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
                 # (only the top, 16:10, is ever shown, in previews and ⌃Tab: grabbing just that takes a quarter less)
                 width = previous.view.width()
                 whole = previous.view.grab(QRect(0, 0, width, min(previous.view.height(), round(width * ASPECT))))
-            self.thumbnails[previous.id] = whole.scaledToWidth(
-                520, Qt.TransformationMode.SmoothTransformation)  # (260 points: sharp in a preview)
-            self.thumbnails.move_to_end(previous.id)
-            while len(self.thumbnails) > THUMBNAILS:
-                self.thumbnails.popitem(last=False)
+            small = whole.scaledToWidth(520, Qt.TransformationMode.SmoothTransformation)  # (260 points: sharp in a preview)
+            if not blank(small):  # (left before it had drawn: its icon, or its last picture, says more than a black card)
+                self.thumbnails[previous.id] = small
+                self.thumbnails.move_to_end(previous.id)
+                self._trim_thumbnails()
         if tab.notified:
             tab.notified = False
             tab.changed.emit()
@@ -1044,11 +587,9 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self._mru.insert(0, tab.id)
         del self._mru[MRU_KEPT:]  # (every tab ever looked at, closed or not, otherwise)
 
-        split = self.store.split_of(tab)
-        if split and not all(any(t is v for v in self.store.visible_tabs()) for t in split):
-            # A Favorite's split made in another Space: shown here, that Space's tab came along beside it, and
-            # clicking into it took the window back there. Here, the Favorite alone
-            split = None
+        # (not a Favorite's made in another Space: shown here, that Space's tab came along beside it, and clicking into
+        # it took the window back there. Here, the Favorite alone)
+        split = self.store.split_here(tab)
         for shown in split or [tab]:
             self.mini_player.release(shown)  # a split partner floating in the mini player comes back too
             self._wake(shown)
@@ -1080,6 +621,9 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self._prepare_soon()
 
     def _show_nothing(self):
+        if isinstance(self.store.active_space, Room):  # (inside a Constellation there's always its own page)
+            self.activate_tab(self.store.active_space.front)
+            return
         if self.peek.isVisible():
             self.peek.close_peek(animate=False)
         # The tab you're leaving, as activate_tab sees to it: in use until now, and where you'd scrolled to. Not, a
@@ -1090,6 +634,9 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             self._stamp_on_screen()
         self.current_tab = None
         self.content.show_view(None)
+        self.permissions.flush(None)
+        for cards in (self.external_links, self.passkeys, self.passwords):
+            cards.view_shown()  # (a card over the page left goes with it, and is back when it is)
         self.reader.close_reader()
         self.devmode.update_for_current()
         self.emit("tab_shown", None)
@@ -1108,6 +655,9 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             if tab is not None and any(t is tab for t in self.store.visible_tabs()):
                 self.activate_tab(tab)
             return
+        if isinstance(self.store.active_space, Room):
+            self.activate_tab(self.store.active_space.front)
+            return
         self._left_for_start = self.current_tab
         if self._fullscreen:
             self._leave_page_fullscreen()
@@ -1115,8 +665,6 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self._show_nothing()
         self.store.active_space.active_tab_id = None  # (coming back to this Space, it's where you left it: here)
         self.store.schedule_save()
-        for cards in (self.external_links, self.passkeys, self.passwords):
-            cards.view_shown()  # (a card over the page left goes with it)
 
     def _float_if_empty(self, tries=3):
         """No tab open and the sidebar hidden: it comes out over the page, as if pointed at, and stays (there's
@@ -1134,8 +682,13 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             return
         self.floating_sidebar.keep(True)
 
-    def _activate_fallback(self):
+    def _activate_fallback(self, beside=()):
+        """After the tab you were on goes: one that was `beside` it in Split View, or the last you were on."""
         visible = self.store.visible_tabs()
+        left = [t for t in beside if any(t is v for v in visible)]
+        if left:  # (on screen already. The one you were on last, if you'd clicked into any)
+            self.activate_tab(min(left, key=lambda t: self._mru.index(t.id) if t.id in self._mru else len(self._mru)))
+            return
         for tab_id in self._mru:
             tab = self.store.find_tab(tab_id)
             if tab in visible and tab.view is not None:
@@ -1144,6 +697,10 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self._show_nothing()
 
     def open_url(self, url, background=False):
+        room, feature = self.store.room(url.removeprefix("constellation:")), self.feature("constellations")
+        if room is not None and feature is not None:
+            feature.enter_front(room)  # (never a tab: it's where that Constellation is)
+            return room.front
         tab = Tab(url)
         self.store.add_tab(tab, TODAY, self.store.active_space, 0)
         if background:
@@ -1171,8 +728,11 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             return
         kind, space = loc
         was_current = tab is self.current_tab
+        beside = [t for t in self.store.split_here(tab) or () if t is not tab]
         self.tab_preview.dismiss()
         self.store.remove_from_split(tab)
+        if kind == TODAY:
+            self._note_scroll(tab)  # (⇧⌘T brings it back where you'd got to, not where you were the time before)
         self._destroy_view(tab)
         self.emit("tab_closed", tab)
         if kind == TODAY:
@@ -1189,7 +749,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             self.notifications.update_dock()
             self.store.schedule_save()
         if was_current:
-            self._activate_fallback()
+            self._activate_fallback(beside)
         elif self.content.splitting and self.current_tab is not None:
             self.activate_tab(self.current_tab)  # lay the remaining panes out again
         else:
@@ -1202,18 +762,19 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
 
     def delete_tab(self, tab):
         was_current = tab is self.current_tab
+        beside = [t for t in self.store.split_here(tab) or () if t is not tab]
         self.store.remove_from_split(tab)
         self._remove_view(tab)
         self.store.remove_tab(tab)
         if was_current:
-            self._activate_fallback()
+            self._activate_fallback(beside)
         else:
             self._relayout_split()
 
-    def _relayout_split(self):
-        # A tab in the visible Split View went away: lay the remaining panes out again
-        if self.content.splitting and self.current_tab is not None and self.store.locate(self.current_tab):
-            self.activate_tab(self.current_tab)
+    def open_editor(self, url):
+        """The tab a note, board or Constellation is open in (from the Library, say), or None: go to that one, never a
+        second editor on the same file, where the one saved last wrote over the other's changes."""
+        return next((t for t in self.store.all_tabs() if t.url == url), None) if url.startswith(ONE_EDITOR) else None
 
     def reopen_closed_tab(self, index=-1, activate=True):
         """Bring back the last tab you closed (or the one at `index` in the closed list)."""
@@ -1221,14 +782,10 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             return
         data, space_id, *where = self._closed.pop(index)
         url = data.get("url") or ""
-        if url.startswith(("note:", "easel:")):
-            # Open in a tab already (from the Library, since): that one, never a second editor on the same file,
-            # where the one saved last wrote over the other's changes
-            already = next((t for t in self.store.all_tabs() if t.url == url), None)
-            if already is not None:
-                if activate:
-                    self.activate_tab(already)
-                return
+        if (already := self.open_editor(url)) is not None:
+            if activate:
+                self.activate_tab(already)
+            return
         tab = Tab.from_dict(data)
         space = self.store.space(space_id)
         if space is not None and where and where[0]:
@@ -1349,9 +906,11 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(crash_logs_dir())))
 
     def send_feedback(self, crashed=False):
-        from .feedback import FeedbackWindow
-        self._feedback = FeedbackWindow(self, crashed)
-        self._feedback.show()
+        from . import feedback
+        # (the one that's open, with what's typed in it, rather than a second: but about a crash, one that says so)
+        shown = getattr(self, "_feedback", None)
+        self._feedback = self._show_once(shown if shown is not None and shown.crashed == crashed else None,
+                                         lambda w: feedback.window_for(w, crashed))
 
     def open_command_bar(self, mode="new"):
         text = self.current_tab.url if mode == "current" and self.current_tab else ""
@@ -1395,12 +954,20 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self.raise_()
         macos.activate_app()  # (Qt's own way doesn't make the app active on macOS 14+)
         self.activateWindow()
+        linux_system.come_forward(self)
 
     def _set_external_links(self, mode):
         self.store.settings["external_links"] = mode
         self.store.schedule_save()
 
     def set_as_default_browser(self):
+        if sys.platform == "linux":
+            done = linux_system.set_default_browser()
+            self.toast(f"Links from other apps open in {brand.NAME} now" if done else
+                       "Your desktop didn't accept the change. You can choose it in its own settings, under Default Apps")
+            if self._settings is not None:
+                self._settings._refresh()
+            return
         if not macos.is_built_app():
             prompts.tell(
                 self, "Set as Default Browser",
@@ -1449,11 +1016,13 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             # the mouse happens to rest on a link doesn't trigger one
             self._shift_alone = event.key() == Qt.Key.Key_Shift
             zapping = getattr(self.feature("boosts"), "zap_tab", None) is not None  # (Esc is Zap's then)
+            if event.key() == Qt.Key.Key_Escape and any(w.isActiveWindow() and w.leave_fullscreen() for w in self.private.windows):
+                return True  # (a private window's video)
             if event.key() == Qt.Key.Key_Escape and self._fullscreen:
                 self._leave_page_fullscreen()  # (always, as the notice says: a page can't keep you in)
                 return True
             if event.key() == Qt.Key.Key_Escape and self.peek.isVisible() and not zapping:
-                self.peek.close_peek()
+                self.peek.escape()
                 return True
             if (event.key() == Qt.Key.Key_Escape and self.sidebar.marked and QApplication.activePopupWidget() is None
                     and QApplication.activeModalWidget() is None):
@@ -1484,50 +1053,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
                 self._reveal_sidebar()
         return False
 
-    # --- Tidy Tabs (Arc Max) ----------------------------------------------------------------------
-
     # --- Split View ------------------------------------------------------------------------------
-
-    def add_to_split(self, tab, base=None):
-        base = base or self.current_tab
-        if base is None or tab is base:
-            self.activate_tab(tab)
-            return
-        def change():
-            if not self.store.add_to_split(base, tab, MAX_PANES):
-                self.toast(f"Split View holds up to {MAX_PANES} tabs")
-                return
-            self.activate_tab(tab)
-        motion.crossfade(self.centralWidget(), self.content, change)  # (the panes settle in, not jump)
-
-    def open_in_split(self, url):
-        base = self.current_tab
-        if base is not None and len(self.store.split_of(base) or []) >= MAX_PANES:
-            # (full: told so, before a tab's made for it, which was left behind, never opened, at the top of Today)
-            self.toast(f"Split View holds up to {MAX_PANES} tabs")
-            return
-        tab = Tab(url)
-        self.store.add_tab(tab, TODAY, self.store.active_space, 0)
-        self.add_to_split(tab, base)
-
-    def remove_from_split(self, tab):
-        rest = [t for t in (self.store.split_of(tab) or []) if t is not tab]
-
-        def change():
-            self.store.remove_from_split(tab)
-            current = self.current_tab
-            if current is not None:
-                # (the tab taken out was the current one, as a click on its pane's × makes it: the panes left, not
-                # it alone, the rest gone from the screen)
-                self.activate_tab(rest[0] if current is tab and rest else current)
-        motion.crossfade(self.centralWidget(), self.content, change)
-
-    def separate_split(self):
-        if self.current_tab is not None and self.store.split_of(self.current_tab):
-            def change():
-                self.store.separate_split(self.current_tab)
-                self.activate_tab(self.current_tab)
-            motion.crossfade(self.centralWidget(), self.content, change)
 
     def _on_focus_changed(self, old, new):
         # Clicking into another pane of a Split View makes that tab the current one
@@ -1538,18 +1064,6 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             self.activate_tab(pane.tab)
 
     # --- Browse for Me -----------------------------------------------------------------------------
-
-    def _stop_watching(self, slot):
-        try:
-            self.store.structure_changed.disconnect(slot)
-        except TypeError:
-            pass  # (already done)
-
-    def _on_console(self, tab, message):
-        """A page said something on the console that might be for us (Zap's picks, the store's Add button)."""
-        for feature in list(self.features.values()):
-            if feature.console_message(tab, message):
-                return
 
     def toggle_peek(self):
         enabled = not self.store.settings.get("peek_enabled", True)
@@ -1566,135 +1080,6 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self.toast("The collapsed sidebar spreads out when you rest on it" if enabled
                    else "The collapsed sidebar stays as icons")
 
-    # --- Import ------------------------------------------------------------------------------
-
-    # --- Spaces --------------------------------------------------------------------------------
-
-    def _set_active_space(self, space):
-        self.store.active_space_id = space.id
-        self.store.schedule_save()
-        self.apply_theme()
-
-    def _restore_space_tab(self):
-        # The page being left, pictured once: held over the page area till the new Space's page has drawn (PageVeil),
-        # and the tab's thumbnail for its preview too
-        leaving = self.current_tab
-        picture = None
-        if isinstance(leaving and leaving.view, QWebEngineView) and leaving.view.isVisible():
-            picture = leaving.view.grab()
-            self._left_picture = (leaving.id, picture)
-        space = self.store.active_space
-        tab = self.store.find_tab(space.active_tab_id)
-        if space.active_tab_id and tab not in self.store.visible_tabs():
-            # Its tab's gone from it (moved to another Space, say): the one used last that's still here, if it's open
-            # (awake, its page there). Not one that isn't: opened then, its page loading as the Space came in, a swipe
-            # there slowed and stuck, for a tab you hadn't asked for. The empty Space instead, as with none remembered
-            own = {t.id: t for t in list(walk_tabs(space.pinned)) + list(walk_tabs(space.today))}
-            tab = next((own[i] for i in self._mru if i in own and own[i].view is not None
-                        and not self.is_sleeping(own[i])), None)
-        if tab in self.store.visible_tabs():
-            self.activate_tab(tab)
-            if picture is not None and tab is not leaving:
-                self.content.veil(picture, tab.view)
-        else:
-            self._show_nothing()
-            if picture is not None:
-                self.content.veil(picture, None)  # (the page left fades into the start view: no cut)
-        self._left_picture = None
-
-    def switch_space(self, space, direction=None, swiped=False):
-        """`swiped`: the native sidebar's own scroll has already moved to it (sidebar_native.py)."""
-        if space.id == self.store.active_space_id:
-            return
-        self.tab_preview.dismiss()
-        if self._fullscreen:
-            self._leave_page_fullscreen()  # (another Space: the video filling the screen gives way)
-        spaces = self.store.spaces
-
-        def change():
-            self._set_active_space(space)
-            self._restore_space_tab()
-        gestures = self.feature("gestures")
-        if gestures is not None:
-            gestures.space_swipe.abandon()  # (a swipe under way gives way to this switch)
-        native = self.sidebar.native
-        if native is not None and native.container.isVisible() and self.isVisible():
-            # The native sidebar scrolls over to it on its own (the system animates it); the window takes the
-            # Space's colors and page as it goes
-            if not swiped:
-                native.go(space)
-            self.store.active_space_id = space.id
-            # (a swipe's scroll has landed; a newer switch meanwhile has the last word)
-            # The rest of the window fades over to the Space's colors, once nothing's moving
-            # (not over the sidebar, a native view Qt's painting can't show over, nor the page, which fades over by
-            # itself: only the window's own colors round them)
-            central = self.centralWidget()
-
-            def land():
-                # The colors, then the Space's tab on the next pass (its page has a fade of its own): together, 35 ms
-                # in one go, two or three frames that never came as the Spaces came to rest
-                # (its fade drawn by Core Animation: Qt's repaints the whole window every frame of it)
-                # The picture, the colors and the tab each on a frame of its own, and only for a Space you're still in
-                here = lambda: self.store.active_space_id == space.id  # noqa: E731
-                wait = motion.FRAME_MS if motion.fade_away(
-                    self, central, lambda: self._set_active_space(space) if here() else None, ms=220,
-                    later=motion.FRAME_MS) else 0
-                # A tab whose page was never made (the first visit since launch): making it holds everything up a
-                # third of a second, so not as the Spaces land, or the swipe after it stalls; not at all when that swipe
-                # has already gone on past this Space
-                remembered = self.store.find_tab(space.active_tab_id)
-                if not (swiped and remembered is not None and remembered.view is None):
-                    QTimer.singleShot(wait * 2, lambda: self._restore_space_tab() if here() else None)
-                    return
-
-                def restore():
-                    if self.store.active_space_id != space.id:
-                        return  # (swiped on past it)
-                    if getattr(native, "_moving", False):  # (a swipe under way: wait for where it stops)
-                        QTimer.singleShot(UNLOADED_TAB_WAIT_MS, restore)
-                        return
-                    self._restore_space_tab()
-                QTimer.singleShot(UNLOADED_TAB_WAIT_MS, restore)
-            self._landing = landing = getattr(self, "_landing", 0) + 1
-            swipes = native._swipes
-
-            def settled():
-                if self._landing != landing or self.store.active_space_id != space.id:
-                    return  # (on to another since: that one's landing has the last word)
-                wait = native.swiping_since(swipes) if swiped else 0
-                if wait:  # (swiping on already: if that goes to another Space, this one was only passed)
-                    QTimer.singleShot(wait, settled)
-                    return
-                land()
-            QTimer.singleShot(SWIPE_SETTLE_MS if swiped else native.CHANGE_AFTER_MS, settled)
-            return
-        if self.sidebar.isVisible() and self.isVisible() and self.store.active_space in spaces:
-            # The sidebar slides over to the new Space, like Arc's
-            direction = direction or (1 if spaces.index(space) > spaces.index(self.store.active_space) else -1)
-            chosen = lambda: setattr(self.store, "active_space_id", space.id)  # noqa: E731 (at once, if it waits)
-            slide_region(self, self.sidebar, change, direction, space, chosen)
-        else:
-            change()
-
-    def cycle_space(self, step):
-        spaces = self.store.spaces
-        i = spaces.index(self.store.active_space)
-        self.switch_space(spaces[(i + step) % len(spaces)], direction=1 if step > 0 else -1)
-
-    def switch_to_space_number(self, n):
-        if n <= len(self.store.spaces):
-            self.switch_space(self.store.spaces[n - 1])
-
-    def new_space(self):
-        from .new_space import new_space
-        return new_space(self)
-
-    def _new_space_named(self, name):
-        if not name.strip():
-            return
-        from .new_space import next_color
-        self.switch_space(self.store.add_space(name.strip(), next_color(self.store)))
-
     # --- Shutdown --------------------------------------------------------------------------
 
     def _stamp_on_screen(self):
@@ -1704,7 +1089,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         if current is None:
             return
         now = time.time()
-        for tab in self.store.split_of(current) or [current]:
+        for tab in self.store.split_here(current) or [current]:
             tab.last_active = now
 
     def closeEvent(self, event):
@@ -1713,7 +1098,7 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
             self._note_scroll(tab)
         self.store.window_geometry = bytes(self.geometry_to_save().toBase64()).decode()
         self.store.save()
-        self.store.save_history()
+        self.store.save_history_too()
         # The red button (a close from the window system, not from quitting): on a Mac, Eclipse stays open, in
         # the Dock and the menu bar, and the window comes back from the Dock as you left it
         if event.spontaneous() and self.keeps_running():
@@ -1732,11 +1117,13 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         """The window closed while Eclipse keeps running: hidden, its tabs kept, but nothing goes on playing in
         a window you've closed."""
         for tab in self.store.all_tabs():
-            if isinstance(tab.view, QWebEngineView):
+            if webengine.is_page(tab.view):
                 tab.view.page().runJavaScript("document.querySelectorAll('video, audio').forEach(m => m.pause())")
         self.mini_player.close()  # (nor floats over everything, paused, after its window's gone)
         if self._fullscreen:
-            self._set_fullscreen(False)
+            self._leave_page_fullscreen()  # (its page told too: it went on filling the window when it came back)
+            if self._fullscreen:
+                self._set_fullscreen(False)  # (at once: the page answers in a moment)
         elif self.isFullScreen():
             self.showNormal()
         self.peek.close_peek() if self.peek.isVisible() else None
@@ -1775,10 +1162,14 @@ class MainWindow(TabOrganizing, Layout, CurrentPage, FullScreen, SiteControls, P
         self.devmode.shutdown()
         self.emit("shutdown")
         # Pages must be destroyed before their profile, or Qt warns and may leak the profile
+        self.letting_go.shutdown()
         if self.peek.view is not None:
             _delete(self.peek.view)
         for window in list(self._extra_windows):
             _delete(window)
+        # (none of them on screen as they're freed: Qt went on to the next page from inside the first one's end, and
+        # crashed there on Linux)
+        self.content.put_away()
         for tab in self.store.all_tabs():
             _save_editor(tab.view)
             if tab.view is not None:

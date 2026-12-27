@@ -3,7 +3,6 @@
 # It also has this Space's switch for the start page (as right-clicking that has),
 # being where you'd look while picking a background.
 
-import re
 import sys
 
 import qtawesome as qta
@@ -12,7 +11,7 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout,
                              QLabel, QLineEdit, QPushButton, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import screens
+from . import motion, screens, storage
 from .icons import EMOJI, SYMBOLS, emoji_icon, is_symbol, space_icon
 from .theme import PALETTE, dot_icon, stylesheet
 from .webview import DEFAULT_PROFILE
@@ -107,7 +106,7 @@ def native_space_editor(browser, space, pos, beside=None):
 
     def act(_form, field, values):
         if field == "create":
-            made = re.sub(r"[^a-z0-9_-]+", "-", str(values.get("new_profile", "")).strip().lower()).strip("-")
+            made = storage.profile_name(values.get("new_profile", ""))
             if made:
                 browser.set_space_profile(space, made)
                 # (the form's menu can't take a new choice: opened again, it shows the profile it now has; else it
@@ -147,7 +146,7 @@ def native_space_editor(browser, space, pos, beside=None):
     return form
 
 
-class SpaceEditor(QWidget):
+class SpaceEditor(motion.FadesIn, QWidget):
     def __init__(self, browser, space):
         super().__init__(browser, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -237,7 +236,7 @@ class SpaceEditor(QWidget):
         color_header.addWidget(self._section("Color"), 1)
         theme_btn = QPushButton("Edit Theme…")
         theme_btn.setObjectName("LinkButton")
-        theme_btn.setToolTip("Gradient, intensity, light/dark and grain")
+        theme_btn.setToolTip("Gradient, intensity, light/dark and texture")
         theme_btn.clicked.connect(self._edit_theme)
         color_header.addWidget(theme_btn)
         layout.addLayout(color_header)
@@ -247,6 +246,7 @@ class SpaceEditor(QWidget):
         layout.addWidget(self._section("Profile  ·  separate logins and cookies"))
         self.profile = QComboBox()
         self.profile.setObjectName("SpaceCombo")
+        self.profile.setAccessibleName("Profile")
         for name in browser.profile_names():
             self.profile.addItem("Default" if name == DEFAULT_PROFILE else name, name)
         self.profile.addItem("New Profile…", NEW_PROFILE)
@@ -365,7 +365,7 @@ class SpaceEditor(QWidget):
             self.browser.set_space_profile(self.space, name)
 
     def _create_profile(self):
-        name = re.sub(r"[^a-z0-9_-]+", "-", self.new_profile.text().strip().lower()).strip("-")
+        name = storage.profile_name(self.new_profile.text())
         if name:
             self.browser.set_space_profile(self.space, name)
             self.profile.insertItem(self.profile.count() - 1, name, name)

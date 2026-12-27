@@ -1,9 +1,11 @@
 # The New Live Folder dialog: what a folder follows, from a feed or GitHub to your own apps'
 # APIs and pages.
 
-from PyQt6.QtCore import QUrl
-from PyQt6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
-                             QRadioButton, QStackedWidget, QVBoxLayout, QWidget)
+import re
+
+from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QVBoxLayout,
+                             QWidget)
 
 from . import forms, keychain, prompts
 from .features import Feature
@@ -11,6 +13,7 @@ from .live_folders import (DEFAULT_ROOT, token_goes_to, GITHUB, JIRA_DEFAULT_JQL
                            LiveFolders, item_limit, jira_site, reaches, refresh_minutes, allow_here, allowed_here, feed_name,
                            github_repo, mark_seen, token_account)
 from .models import walk_tabs
+from .shortcuts import for_here
 from .theme import FittedLabel, stylesheet
 
 KINDS = [
@@ -66,22 +69,29 @@ def _hint(text):
 
 
 class LiveFolderDialog(QDialog):
-    def __init__(self, browser, preset=None):
+    """As the Mac's own form has it (live_sections): what it follows chosen from a menu, and only that kind's fields.
+    (The kinds were eight lines of buttons, as wide as the longest: wider than most screens.)"""
+    WIDE, LABELS = 540, 104
+
+    def __init__(self, browser, preset=None, title="New Live Folder", done="Create"):
         super().__init__(browser)
-        self.setWindowTitle("New Live Folder")
+        self.setWindowTitle(title)
         self.setStyleSheet(stylesheet(browser.theme))
         self.setProperty("panel", True)
-        self.resize(520, 0)
+        self.setFixedWidth(self.WIDE)
         layout = QVBoxLayout(self)
-        layout.setSpacing(10)
-        self.kind_group = QButtonGroup(self)
-        for i, (key, title, detail) in enumerate(KINDS):
-            button = QRadioButton(f"{title} — {detail}")
-            button.setProperty("kind", key)
-            self.kind_group.addButton(button, i)
-            layout.addWidget(button)
-        self.pages = QStackedWidget()
-        layout.addWidget(self.pages)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+        choose = QFormLayout()
+        self.kind = QComboBox()
+        for key, title, _detail in KINDS:
+            self.kind.addItem(title, key)
+        self.about = _hint("")
+        choose.addRow("Follow", self.kind)
+        choose.addRow("", self.about)
+        layout.addLayout(choose)
+        self.pages = []  # (a kind's fields each, one showing)
+        editing = bool(preset) and done != "Create"
 
         # Feed
         feed = QWidget()
@@ -89,17 +99,16 @@ class LiveFolderDialog(QDialog):
         self.feed_url = QLineEdit()
         self.feed_url.setPlaceholderText("https://example.com/feed.xml, example.com, or a GitHub repo")
         f.addRow("Address", self.feed_url)
-        self.pages.addWidget(feed)
+        self.pages.append(feed)
 
         # GitHub
         github = QWidget()
         g = QFormLayout(github)
         self.github_query = QComboBox()
         for key, (name, _args) in GITHUB.items():
-            self.github_query.addItem("Everything, in sub-folders: reviews, your PRs, your issues, each repo's "
-                                      "open issues" if key == "overview" else name, key)
+            self.github_query.addItem("Everything, in sub-folders" if key == "overview" else name, key)
         g.addRow("Show", self.github_query)
-        self.pages.addWidget(github)
+        self.pages.append(github)
 
         # JSON
         api = QWidget()
@@ -112,12 +121,12 @@ class LiveFolderDialog(QDialog):
         self.json_link = QLineEdit("url")
         self.json_auth = QComboBox()
         self.json_auth.addItem("My login in this browser (cookies)", "browser")
-        self.json_auth.addItem("A token (kept in the Keychain)", "token")
+        self.json_auth.addItem(for_here("A token (kept in the Keychain)"), "token")
         self.json_auth.addItem("Nothing (a public address)", "none")
         self.json_header = QLineEdit("Authorization")
         self.json_token = QLineEdit()
         self.json_token.setEchoMode(QLineEdit.EchoMode.Password)
-        self.json_token.setPlaceholderText("Paste it here: it goes straight to the Keychain")
+        self.json_token.setPlaceholderText(for_here("Paste it here: it goes straight to the Keychain"))
         a.addRow("API address", self.json_url)
         a.addRow("List is at", self.json_items)
         a.addRow("Title field", self.json_title)
@@ -128,7 +137,7 @@ class LiveFolderDialog(QDialog):
         a.addRow("Header", self.json_header)
         a.addRow("Token", self.json_token)
         self.json_auth.currentIndexChanged.connect(self._auth_changed)
-        self.pages.addWidget(api)
+        self.pages.append(api)
 
         # Page links
         page = QWidget()
@@ -140,7 +149,7 @@ class LiveFolderDialog(QDialog):
         pl.addRow("Page", self.page_url)
         pl.addRow("Links matching", self.page_selector)
         pl.addRow("", _hint("Read with the logins of the Space it's in, a few seconds after the page loads."))
-        self.pages.addWidget(page)
+        self.pages.append(page)
 
         # Calendar
         calendar = QWidget()
@@ -149,7 +158,7 @@ class LiveFolderDialog(QDialog):
         self.calendar_url.setPlaceholderText("https://app.example/calendar.ics")
         c.addRow("Calendar feed", self.calendar_url)
         c.addRow("", _hint("The next 60 days, soonest first."))
-        self.pages.addWidget(calendar)
+        self.pages.append(calendar)
 
         # Repos
         repos = QWidget()
@@ -157,17 +166,17 @@ class LiveFolderDialog(QDialog):
         self.repos_root = QLineEdit("~/projects/GitHub")
         r.addRow("Repos folder", self.repos_root)
         r.addRow("", _hint("Each item opens the repo on GitHub."))
-        self.pages.addWidget(repos)
+        self.pages.append(repos)
 
         # Linear
         linear = QWidget()
         li = QFormLayout(linear)
         self.linear_token = QLineEdit()
         self.linear_token.setEchoMode(QLineEdit.EchoMode.Password)
-        self.linear_token.setPlaceholderText("lin_api_…   (it goes straight to the Keychain)")
+        self.linear_token.setPlaceholderText(for_here("lin_api_…   (it goes straight to the Keychain)"))
         li.addRow("API key", self.linear_token)
         li.addRow("", _hint("Linear → Settings → Security & access → Personal API keys."))
-        self.pages.addWidget(linear)
+        self.pages.append(linear)
 
         # Jira
         jira = QWidget()
@@ -179,12 +188,14 @@ class LiveFolderDialog(QDialog):
         self.jira_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.jira_token.setPlaceholderText("From id.atlassian.com → Security → API tokens")
         self.jira_jql = QLineEdit(JIRA_DEFAULT_JQL)
+        self.jira_jql.setCursorPosition(0)  # (longer than its box: its start, not its end)
         for label, widget in (("Site", self.jira_site), ("Email", self.jira_email), ("API token", self.jira_token),
                               ("Search (JQL)", self.jira_jql)):
             j.addRow(label, widget)
-        self.pages.addWidget(jira)
-        for form in (f, g, a, pl, c, r, li, j):
-            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.pages.append(jira)
+        if editing:  # (left blank, the one it has stays)
+            {"json": self.json_token, "linear": self.linear_token, "jira": self.jira_token}.get(
+                preset.get("kind"), QLineEdit(self)).setPlaceholderText(for_here("Kept in the Keychain"))
 
         settings = QFormLayout()
         self.refresh = QComboBox()
@@ -197,32 +208,69 @@ class LiveFolderDialog(QDialog):
         self.limit.setCurrentIndex(self.limit.findData(MAX_ITEMS))
         settings.addRow("Refresh", self.refresh)
         settings.addRow("Show at most", self.limit)
-        layout.addLayout(settings)
         self.name = QLineEdit()
-        self.name.setPlaceholderText("Folder name (optional)")
-        layout.addWidget(self.name)
+        self.name.setPlaceholderText("Optional")
+        settings.addRow("Folder name", self.name)
+        layout.addLayout(settings)
+        self.api = a
+        for form in (choose, f, g, a, pl, c, r, li, j, settings):
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setHorizontalSpacing(10)  # (or Qt gives each its own, and they don't)
+            form.setVerticalSpacing(10)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+            for row in range(form.rowCount()):  # (every form's labels as wide, so their fields line up)
+                if (label := form.itemAt(row, QFormLayout.ItemRole.LabelRole)) is not None:
+                    label.widget().setFixedWidth(self.LABELS)
+        for page in self.pages:
+            layout.insertWidget(layout.count() - 1, page)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        self.create = buttons.addButton("Create", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.create = buttons.addButton(done, QDialogButtonBox.ButtonRole.AcceptRole)
+        self.create.setObjectName("Primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-        self.kind_group.idToggled.connect(lambda i, on: on and self.pages.setCurrentIndex(i))
-        self.kind_group.button(0).setChecked(True)
+        self.kind.currentIndexChanged.connect(self._kind_changed)
         self._auth_changed()
+        self._kind_changed()
         if preset:
             self.apply(preset)
+
+    def _kind_changed(self):
+        for i, page in enumerate(self.pages):
+            page.setVisible(i == self.kind.currentIndex())
+        self.about.setText(KINDS[self.kind.currentIndex()][2])
+        self._fit()
 
     def _auth_changed(self):
         token = self.json_auth.currentData() == "token"
         for widget in (self.json_header, self.json_token):
-            widget.setEnabled(token)
+            self.api.setRowVisible(widget, token)
+        self._fit()
+
+    def _fit(self):
+        """As tall as what's showing, each note as tall as its words (a form's layout left room for a line more)."""
+        sides = self.layout().contentsMargins()
+        room = self.WIDE - sides.left() - sides.right() - self.LABELS - 10
+        for note in self.findChildren(FittedLabel):
+            note.ensurePolished()
+            note.setMinimumHeight(0)  # (or it's never less than it was for the last kind's)
+            note.setFixedSize(room, note.heightForWidth(room))
+        for part in (*self.pages, self):
+            part.layout().invalidate()
+            part.layout().activate()
+        self.adjustSize()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit()
 
     def apply(self, preset: dict):
         """Fill the form in (from an app's suggested folders)."""
         kind = preset.get("kind", "feed")
         index = next((i for i, k in enumerate(KINDS) if k[0] == kind), 0)
-        self.kind_group.button(index).setChecked(True)
+        self.kind.setCurrentIndex(index)
         self.name.setText(preset.get("name", ""))
         self.refresh.setCurrentIndex(self.refresh.findData(refresh_minutes(preset)))
         self.limit.setCurrentIndex(self.limit.findData(item_limit(preset)))
@@ -248,10 +296,11 @@ class LiveFolderDialog(QDialog):
             self.jira_site.setText(preset.get("site", ""))
             self.jira_email.setText(preset.get("email", ""))
             self.jira_jql.setText(preset.get("jql") or JIRA_DEFAULT_JQL)
+            self.jira_jql.setCursorPosition(0)
 
     def values(self) -> dict:
         """What's filled in, as the native form sends it (live_from reads either)."""
-        return {"kind": KINDS[self.kind_group.checkedId()][0], "name": self.name.text(),
+        return {"kind": self.kind.currentData(), "name": self.name.text(),
                 "feed_url": self.feed_url.text(), "github_query": self.github_query.currentData(),
                 "json_url": self.json_url.text(), "json_items": self.json_items.text(),
                 "json_title": self.json_title.text(), "json_link": self.json_link.text(),
@@ -310,21 +359,37 @@ def live_from(v: dict) -> tuple[dict, str, str | None] | None:
     return live, name, token
 
 
+def web_address(text: str) -> str:
+    """An address as it's typed or copied, as one that can be fetched: "example.com/feed", "feed:https://…",
+    "webcal://…", "HTTPS://…", "localhost:8000/x" ("" if it isn't a web address)."""
+    text = re.sub(r"^(feed|webcals?):(//)?(?=https?://)", "", text.strip(), flags=re.IGNORECASE)
+    text = re.sub(r"^(feed|webcals?):(//)?", "https://", text, flags=re.IGNORECASE)
+    if found := re.match(r"(https?)://", text, re.IGNORECASE):
+        text = found[0].lower() + text[found.end():]
+    elif re.match(r"[a-z][a-z0-9+.-]*://", text, re.IGNORECASE):
+        return ""
+    else:
+        here = re.match(r"(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#]|$)", text, re.IGNORECASE)
+        text = ("http://" if here else "https://") + text
+        if not here and "." not in QUrl(text).host():
+            return ""
+    return text if QUrl(text).host() and not re.search(r"\s", text) else ""
+
+
 def _source_from(v: dict) -> tuple[dict, str, str | None] | None:
     text = lambda key: str(v.get(key) or "").strip()  # noqa: E731
     kind = v.get("kind") if v.get("kind") in [k for k, _t, _d in KINDS] else "feed"
     name = text("name")
     if kind == "feed":
         url = text("feed_url")
-        if not url:
-            return None
-        return {"kind": "feed", "url": url if "://" in url else "https://" + url}, name, None
+        url = web_address(url) or (url if "://" in url else "")  # (another kind of address: as it is)
+        return ({"kind": "feed", "url": url}, name, None) if url else None
     if kind == "github":
         query = v.get("github_query") if v.get("github_query") in GITHUB else next(iter(GITHUB))
         return {"kind": "github", "query": query, "named": True}, name or GITHUB[query][0], None
     if kind == "json":
-        url = text("json_url")
-        if not url.startswith(("http://", "https://")):
+        url = web_address(text("json_url"))
+        if not url:
             return None
         live = {"kind": "json", "url": url, "items": text("json_items"), "title": text("json_title") or "title",
                 "link": text("json_link") or "url",
@@ -337,8 +402,8 @@ def _source_from(v: dict) -> tuple[dict, str, str | None] | None:
                 return None
         return live, name, token
     if kind == "calendar":
-        url = text("calendar_url").replace("webcal://", "https://")
-        return ({"kind": "calendar", "url": url}, name, None) if url.startswith(("http://", "https://")) else None
+        url = web_address(text("calendar_url"))
+        return ({"kind": "calendar", "url": url}, name, None) if url else None
     if kind == "repos":
         return {"kind": "repos", "root": text("repos_root")}, name or "Repo Radar", None
     if kind == "linear":
@@ -353,8 +418,8 @@ def _source_from(v: dict) -> tuple[dict, str, str | None] | None:
         if text("jira_jql") and text("jira_jql") != JIRA_DEFAULT_JQL:
             live["jql"] = text("jira_jql")
         return live, name or "Jira", text("jira_token") or None
-    url, selector = text("page_url"), text("page_selector")
-    if not url.startswith(("http://", "https://")) or not selector:
+    url, selector = web_address(text("page_url")), text("page_selector")
+    if not url or not selector:
         return None
     return {"kind": "page", "url": url, "selector": selector}, name, None
 
@@ -501,8 +566,7 @@ class LiveFoldersFeature(Feature):
                                lambda _, values: self._edited(folder, values, had_token), width=540, height=620)
         if form is not None:
             return form
-        dialog = LiveFolderDialog(window, preset)
-        dialog.setWindowTitle(f"Edit “{folder.name}”")
+        dialog = LiveFolderDialog(window, preset, f"Edit “{folder.name}”", "Save")
         while True:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return None
@@ -540,7 +604,7 @@ class LiveFoldersFeature(Feature):
         if not same_source:
             # (another feed's items, not this one's: the old ones go, and the refresh fills it again)
             current = window.current_tab
-            on_screen = [current, *(window.store.split_of(current) or [])] if current is not None else []
+            on_screen = [current, *(window.store.split_here(current) or [])] if current is not None else []
             gone = list(walk_tabs(folder.children))
             for tab in gone:
                 window.store.remove_from_split(tab)
@@ -591,7 +655,6 @@ class LiveFoldersFeature(Feature):
 
     def guide_page(self, settings):
         """Settings → Live Folders: what each kind follows and how to set one up."""
-        import sys
         from PyQt6.QtWidgets import QPushButton
         intro = settings._row(
             "Folders that fill themselves", "A Live Folder sits with your pinned tabs and keeps itself up to date: it "
@@ -599,8 +662,8 @@ class LiveFoldersFeature(Feature):
             "dot until you open them, and tabs you've opened from it stay open. It's made in the Space you're in.",
             None)
         rows = [intro]
-        filled = {"install": "winget install GitHub.cli" if sys.platform == "win32" else "brew install gh",
-                  "vault": "in Credential Manager" if sys.platform == "win32" else "in the Keychain"}
+        from .downloads import install_hint
+        filled = {"install": install_hint("gh"), "vault": for_here("in the Keychain")}
         for kind, title, says in KINDS:
             how, examples = GUIDE[kind]
             button = QPushButton("New…")
@@ -640,7 +703,7 @@ class LiveFoldersFeature(Feature):
                 self._refresh(folder)
             else:
                 window.toast("Couldn't keep the token in the Keychain")
-        prompts.ask_text(window, "Set Token", f"Token for “{folder.name}”, sent to {site} (kept in the Keychain):",
+        prompts.ask_text(window, "Set Token", f"Token for “{folder.name}”, sent to {site} ({for_here('kept in the Keychain')}):",
                          given, action="Save", secret=True)
 
     def folder_deleted(self, folder):

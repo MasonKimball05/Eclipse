@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import QWidget
 from . import moon_rules, prompts
 from .moon_cards import called
 from .moon_kinds import PagePiece, every
+from .moon_numbers import YET
 from .moon_words import differs
 from .page_watch import diff_summary
 
@@ -39,6 +40,7 @@ class Notice(QObject):
     def __init__(self, moons, moon, line):
         super().__init__(moons)
         self.moons, self.moon, self.line = moons, moon, line
+        self.where = "" if self.origin().host() else "Moons"  # (a script's, or a countdown: from no site)
 
     def title(self):
         return f"{called(self.moon)} changed"
@@ -47,8 +49,8 @@ class Notice(QObject):
         return self.line
 
     def origin(self):
-        return QUrl({"weather": "https://open-meteo.com", "eclipse": "https://eclipse.gsfc.nasa.gov"}.get(
-            self.moon["kind"]) or self.moon["what"].get("url") or "https://github.com")
+        return QUrl({"github": "https://github.com", "weather": "https://open-meteo.com", "eclipse": "https://eclipse.gsfc.nasa.gov"}.get(
+            self.moon["kind"]) or self.moon["what"].get("url") or "")
 
     def exact_url(self):
         return "moon:"  # (it's no tab's: none is marked, or gone to)
@@ -112,21 +114,36 @@ class Alerts(QObject):
         self.moons = moons
         self.said = {}  # {a Moon's id: what it said last}
         self.news = {}  # {a Moon's id: what changed, till you've looked}
+        self.fresh = set()  # (ids of those whose piece was picked again: what they say next is where they start from)
         self.words = {}  # {a hidden Moon's id: what it said as it was put away}
 
     def connect(self, moon, kind):
         kind.says.connect(lambda key, line: self.heard(moon, key, line))
         kind.starts_over.connect(lambda: self.said.pop(moon["id"], None))
-        kind.tell(moon["alert"])
+        kind.tell(self.listens(moon))
+
+    @staticmethod
+    def listens(moon) -> bool:
+        """What it says is wanted: to tell you, or for its number to be remembered."""
+        return moon["alert"] or moon["track"] is not None
 
     def heard(self, moon, key, line):
         """`line`: how to put it, or "" for what's different, or None if it isn't news."""
-        if not moon["alert"] or moon not in self.moons.kept:
+        if not self.listens(moon) or moon not in self.moons.kept:
             return
         before = self.said.get(moon["id"])
+        if moon["id"] in self.fresh:
+            self.fresh.discard(moon["id"])
+            self._start_again(moon, key)
+            return
+        yet = self.moons.numbers.hear(moon, key) if moon["track"] else None
+        if not moon["alert"]:
+            self.said[moon["id"]] = key
+            return
         if moon["rule"] is not None:
             self.said[moon["id"]] = key
-            line = self._met(moon, key)
+            line = self._met(moon, key) if moon["rule"]["when"] not in YET else \
+                f"{YET[yet]}: {moon_rules.now(moon['track'], key).text}" if yet == moon["rule"]["when"] else None
             before = key
         else:
             if before is not None and not differs(before, key):
@@ -154,6 +171,30 @@ class Alerts(QObject):
         self.moons.save()
         return line if now and was is False else None
 
+    def moved(self, moon):
+        self.forget(moon["id"])
+        self.show(moon)
+        if self.listens(moon):
+            self.fresh.add(moon["id"])
+
+    def _start_again(self, moon, words):
+        """What its new piece says is known. Whether its rule can be told by that is, too: a number's found by the words
+        beside it, and one that's never found would never be told of."""
+        self.said[moon["id"]], rule = words, moon["rule"]
+        if moon["track"]:
+            self.moons.numbers.hear(moon, words)
+            if moon_rules.now(moon["track"], words) is None:
+                self.moons.window.toast(f"{called(moon)} can’t find the number it remembers in its new piece",
+                                        lambda: self.moons.numbers.ask(moon), "Choose Again")
+                return
+        if rule is None or rule["when"] in YET:
+            return
+        rule["met"] = moon_rules.look(rule, words)[0]
+        self.moons.save()
+        if rule["met"] is None:
+            self.moons.window.toast(f"{called(moon)} can’t find the number it was watching in its new piece",
+                                    lambda: self.ask(moon, rule["when"]), "Choose Again")
+
     def show(self, moon):
         """The mark on it, wherever it is."""
         made = self.moons.windows.get(moon["id"])
@@ -161,7 +202,7 @@ class Alerts(QObject):
             line = self.news.get(moon["id"], "")
             made.mark.say(line, self.moons.window.theme.accent)
             made.show_through()  # (a see-through one's solid while it has news)
-            made.glass.setToolTip(line if made.height() < ROOM_FOR_IT else "")  # (it has no room to say it)
+            made.hint()
         elif moon["away"]:
             self.moons.redraw_cards()
 
@@ -173,6 +214,7 @@ class Alerts(QObject):
         self.said.pop(moon_id, None)
         self.news.pop(moon_id, None)
         self.words.pop(moon_id, None)
+        self.fresh.discard(moon_id)
 
     def put_away(self, moon, kind):
         """It's about to be hidden."""
@@ -185,7 +227,7 @@ class Alerts(QObject):
 
     def turn(self, moon, on, rule=None):
         """`rule`: what counts; None, any change."""
-        if not (on and moon["alert"]):  # (on already, what it says is known)
+        if not (on and self.listens(moon)):  # (listened to already, what it says is known)
             self.said.pop(moon["id"], None)
         self.news.pop(moon["id"], None)
         moon["alert"], moon["rule"] = on, rule if on else None
@@ -193,7 +235,7 @@ class Alerts(QObject):
         self.moons.save()
         kind = self.moons.kind_of(moon["id"])
         if kind is not None:
-            kind.tell(on)
+            kind.tell(self.listens(moon))
         if on:
             what = self.moons.class_of(moon).TELL[1]
             what = f"{called(moon)} {moon_rules.about(rule)}" if what == "it changes" else what
@@ -232,11 +274,16 @@ class Alerts(QObject):
         add("It Changes", moon["alert"] and rule is None, lambda: self.turn(moon, True))
         for when, (name, _question) in RULES.items():
             on = moon["alert"] and rule is not None and rule["when"] == when
+            if when == "says" and moon["track"]:  # (first: it's what it's remembered for)
+                for yet in YET:
+                    add(f"Its Number Is the {YET[yet].title()}", moon["alert"] and rule is not None and rule["when"] == yet,
+                        lambda y=yet: self.turn(moon, True, {"when": y, "met": None}))
             if on:
                 name = f"{name[:-1]} {moon_rules.limit(rule) if 'than' in rule else '“' + rule['words'][:40] + '”'}…"
             add(name, on, lambda w=when: self.ask(moon, w))
         sub.addSeparator()
         add("Never", not moon["alert"], lambda: self.turn(moon, False))
+        self.moons.numbers.fill_menu(menu, moon)
 
     # --- What counts ----------------------------------------------------------------------------------------------
 

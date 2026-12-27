@@ -7,18 +7,21 @@
 # Space) and in New Space. Settings → Tabs has a switch that sets them all at once. (There was a default of its own there
 # for Spaces that hadn't chosen: off, no Space had one, and nothing on the page or in the Space editor said why.)
 
+import re
 import sys
 
 from PyQt6.QtCore import QMargins, QPoint, QSize, Qt
 from PyQt6.QtGui import QColor, QIcon
-from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QToolButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from . import brand, storage
+from .adblock import _site
 from .floating_sidebar import MARGIN as OUT_MARGIN
 from .shortcuts import for_here
 from .icons import space_icon
 from .models import display_host, frecency
 from .theme import letter_icon
+from .theme import ink as as_ink
 
 def shown_in(space) -> bool:
     """Whether the start page shows in `space`: unless it's turned off there."""
@@ -37,19 +40,30 @@ def hidden_parts(store) -> set:
     return {p for p in kept if isinstance(p, str)} if isinstance(kept, list) else set()
 
 
+NOT_SHOWN = "start_sites_hidden"  # (the sites taken off Most Visited, by host)
+
+
+def sites_not_shown(store) -> list:
+    kept = store.settings.get(NOT_SHOWN)
+    return [h for h in kept if isinstance(h, str)] if isinstance(kept, list) else []
+
+
 EDGES = 40  # (the room around it)
+TIGHT_EDGES, TIGHT = 20, 420  # (and in a page narrower than this)
+TILE, NARROWEST_TILE, TILE_HIGH, BETWEEN, ACROSS = 128, 84, 82, 6, 4
+FEWEST_CLOSED = 2  # (in a short window, before the rest of it goes)
 MOST_VISITED = 8
 BANNER_DISMISSED = "default_banner_dismissed"
 RECENTLY_CLOSED = 5
 
 
-def most_visited(history: list[dict], limit=MOST_VISITED) -> list[dict]:
+def most_visited(history: list[dict], limit=MOST_VISITED, without=()) -> list[dict]:
     """The sites you visit most (by ⌘T's measure: visits, weighted to recent ones), one per site:
     [{"url", "title", "host"}], the site's home page if you've been there, else the page you visit most."""
     sites = {}
     for entry in history:
         host = display_host(entry.get("url", ""))
-        if not host or not entry["url"].startswith(("https://", "http://")):
+        if not host or host in without or not entry["url"].startswith(("https://", "http://")):
             continue
         site = sites.setdefault(host, {"score": 0.0, "best": None, "home": None})
         site["score"] += frecency(entry)
@@ -60,27 +74,146 @@ def most_visited(history: list[dict], limit=MOST_VISITED) -> list[dict]:
             site["home"] = entry
     ranked = sorted(sites.items(), key=lambda item: item[1]["score"], reverse=True)[:limit]
     return [{"url": (site["home"] or site["best"])["url"], "host": host,
-             "title": _site_name((site["home"] or site["best"]).get("title", ""), host)} for host, site in ranked]
+             "title": _site_name((site["home"] or site["best"]).get("title", ""), host, site["home"] is not None)}
+            for host, site in ranked]
 
 
-def _site_name(title: str, host: str) -> str:
-    """A tile's label: the site's name from its page title (usually the last part: "Gmail" from "Inbox (3) - Gmail",
-    "Wikipedia" from "Eclipse - Wikipedia"), or from its address when the title doesn't give one ("Python" for
-    docs.python.org)."""
-    from_host = host.split(".")[-2].capitalize() if host.count(".") else host
-    for separator in (" · ", " | ", " - ", " — ", " – "):
-        if separator in title:
-            title = title.split(separator)[-1]
-    title = title.strip()
-    if not title or len(title) > 18 or any(c.isdigit() for c in title) or "(" in title:
-        return from_host  # (a count, a version, a long headline: the site's own name reads better)
-    return title
+_BETWEEN_PARTS = re.compile(r"\s+[·|—–-]\s+")
+_SAYS_LITTLE = {"home", "homepage", "welcome", "login", "sign in", "log in", "dashboard"}
+
+
+def _site_name(title: str, host: str, home=False) -> str:
+    """A tile's label: the site's name from its page title (the part that's its address's name, "BBC" from "BBC -
+    Homepage"; else usually the last: "Gmail" from "Inbox (3) - Gmail"; `home`: its front page, where it's usually the
+    first: "The New York Times" from "The New York Times - Breaking News"), or from its address when the title doesn't
+    give one ("Python" for docs.python.org)."""
+    if "xn--" in host:
+        try:
+            host = host.encode("ascii").decode("idna")  # (bücher.example)
+        except UnicodeError:
+            pass
+    site = _site(host)
+    if not site.isascii() or "xn--" in site:
+        site = ".".join(host.split(".")[-site.count(".") - 1:])  # (as it's read, not as it's sent)
+    own = site if site.replace(".", "").isdigit() or ":" in site else site.split(".")[0]  # (127.0.0.1 is all its name)
+    squashed = lambda words: "".join(c for c in words.lower() if c.isalnum())  # noqa: E731
+    # (a count, a version, a long headline: the site's own name reads better)
+    parts = [p for p in (p.strip() for p in _BETWEEN_PARTS.split(title))
+             if p and len(p) <= 18 and not any(c.isdigit() for c in p) and "(" not in p]
+    for part in parts:
+        if squashed(part) == squashed(own):
+            return part
+    last = _BETWEEN_PARTS.split(title)[-1].strip()
+    if home:
+        said = [p for p in parts if p.lower() not in _SAYS_LITTLE]
+        if said:
+            return said[0]
+    elif last in parts:
+        return last
+    return own.capitalize()
+
+
+class ElidedButton(QPushButton):
+    """A button that says as much as there's room for, and … (Qt's cut its words off anywhere)."""
+
+    def __init__(self, words: str, before=""):
+        super().__init__()
+        self.words, self.before = " ".join(words.split()), before
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setAccessibleName(self.words)
+        self._say()
+
+    def _say(self):
+        self.ensurePolished()
+        room = self.width() - self.iconSize().width() - 28  # (its icon, and the room at its sides)
+        shown = self.fontMetrics().elidedText(self.before + self.words, Qt.TextElideMode.ElideRight, max(room, 40))
+        if (shown := shown.replace("&", "&&")) != self.text():
+            self.setText(shown)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._say()
+
+
+class SiteTile(QToolButton):
+    def __init__(self, view, site):
+        super().__init__()
+        self.view, self.site = view, site
+        self.setObjectName("StartTile")
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.setIcon(storage.favicon(site["url"]) or letter_icon(site["title"], view.browser.theme.accent, 64))
+        self.setIconSize(QSize(32, 32))
+        self.setToolTip(site["url"])
+        self.setAccessibleName(site["title"])
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clicked.connect(lambda: self.go())
+
+    def go(self, behind=False):
+        self.view.browser.open_url(self.site["url"], background=behind)
+
+    def fit(self, width):
+        self.setFixedSize(QSize(width, TILE_HIGH))
+        self.ensurePolished()
+        self.setText(self.fontMetrics().elidedText(self.site["title"], Qt.TextElideMode.ElideRight, width - 8)
+                     .replace("&", "&&"))
+
+    def mouseReleaseEvent(self, event):
+        # (the middle button, or ⌘-click: behind this, as a link's)
+        if event.button() == Qt.MouseButton.MiddleButton or event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.setDown(False)
+            if self.rect().contains(event.position().toPoint()):
+                self.go(behind=True)
+            return
+        super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = self.view.browser._menu(self)
+        menu.addAction("Open", self.go)
+        menu.addAction("Open in Background", lambda: self.go(behind=True))
+        menu.addSeparator()
+        menu.addAction("Don't Show This Site", lambda: self.view.hide_site(self.site))
+        menu.exec(event.globalPos())
+
+
+class SiteTiles(QWidget):
+    """Most Visited's tiles: four to a row, narrower or fewer where there's less room."""
+
+    def __init__(self, view, sites):
+        super().__init__()
+        self.tiles = [SiteTile(view, site) for site in sites]
+        self.most_rows = MOST_VISITED  # (fewer in a short window: StartView.fit)
+        self.rows = 1
+        for tile in self.tiles:
+            tile.setParent(self)
+        self.place()
+
+    def place(self):
+        across = min(ACROSS, max((self.width() + BETWEEN) // (NARROWEST_TILE + BETWEEN), 1))
+        wide = min(TILE, max((self.width() - BETWEEN * (across - 1)) // across, 40))
+        gap = (self.width() - wide * across) // max(across - 1, 1) if across > 1 else 0
+        shown = self.tiles[:across * self.most_rows]
+        for i, tile in enumerate(self.tiles):
+            tile.setVisible(tile in shown)
+            tile.fit(wide)
+            tile.move(i % across * (wide + gap), i // across * (TILE_HIGH + BETWEEN))
+        self.rows = max(-(-len(shown) // across), 1)
+        self.setFixedHeight(self.rows * (TILE_HIGH + BETWEEN) - BETWEEN)
+
+    def set_rows(self, most):
+        if most != self.most_rows:
+            self.most_rows = most
+            self.place()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.place()
 
 
 class StartView(QWidget):
     def __init__(self, browser):
         super().__init__()
         self.browser = browser
+        self.visited = self.tiles = self.closed = None  # (what fit() can do without: refresh fills them in)
         self.setObjectName("EmptyState")  # (the page frame goes see-through over it: ContentFrame.blank)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(EDGES, EDGES, EDGES, EDGES)
@@ -103,6 +236,7 @@ class StartView(QWidget):
         """In the middle of what shows: the hidden sidebar stays out over the page with no tab open, and this, in the
         middle of the whole window, was up against it (and under it, in a narrow one)."""
         out, sides = getattr(self.browser, "floating_sidebar", None), [EDGES, EDGES]
+        high = EDGES if self.height() >= TIGHT else TIGHT_EDGES
         if out is not None and out.kept and out.active:
             root = self.browser.centralWidget()
             at, wide = self.mapTo(root, QPoint(0, 0)).x(), out.sidebar.width() + OUT_MARGIN
@@ -110,12 +244,15 @@ class StartView(QWidget):
                 sides[1] += max(at + self.width() - (root.width() - wide), 0)
             else:
                 sides[0] += max(wide - at, 0)
-        if self.layout().contentsMargins() != (wanted := QMargins(sides[0], EDGES, sides[1], EDGES)):
+        if self.width() - sum(sides) < TIGHT - 2 * EDGES:
+            sides = [side - EDGES + TIGHT_EDGES for side in sides]
+        if self.layout().contentsMargins() != (wanted := QMargins(sides[0], high, sides[1], high)):
             self.layout().setContentsMargins(wanted)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.make_room()
+        self.fit()
 
     # --- "Make Eclipse your default browser", along the bottom (as Dia asks), until it is or you close it ---------
 
@@ -162,6 +299,7 @@ class StartView(QWidget):
 
     def refresh(self):
         """Fill it in again (it's shown: what you visit and close changes)."""
+        self.visited = self.tiles = self.closed = None
         while self.body.count():
             item = self.body.takeAt(0)
             if item.widget() is not None:
@@ -176,11 +314,12 @@ class StartView(QWidget):
         theme, space = self.browser.theme, self.browser.store.active_space
         text = theme.text
         faint = QColor(text)
-        faint.setAlphaF(0.55)
+        faint.setAlphaF(as_ink(faint, 0.55))
         self.setStyleSheet(f"""
             #StartTitle {{ color: {text.name()}; font-size: 26px; font-weight: 600; }}
             #StartHeading {{ color: {faint.name(QColor.NameFormat.HexArgb)}; font-size: 11px; font-weight: 600;
                             letter-spacing: 0.6px; margin-top: 10px; }}
+            #StartHint {{ color: {faint.name(QColor.NameFormat.HexArgb)}; font-size: 13px; padding: 6px 4px; }}
             #StartSearch {{ background: rgba({text.red()}, {text.green()}, {text.blue()}, 0.09); border: none;
                            border-radius: 12px; padding: 12px 16px; text-align: left; font-size: 14px;
                            color: {faint.name(QColor.NameFormat.HexArgb)}; }}
@@ -208,7 +347,7 @@ class StartView(QWidget):
             #StartBannerClose:hover {{ background: rgba({text.red()}, {text.green()}, {text.blue()}, 0.10); }}
         """)
         hidden = hidden_parts(self.browser.store)
-        title = QPushButton(f"  {space.name}")
+        title = ElidedButton(space.name, "  ")
         title.setObjectName("StartTitle")
         title.setFlat(True)
         title.setIcon(space_icon(space, text, 64))
@@ -219,6 +358,7 @@ class StartView(QWidget):
         title.setVisible("title" not in hidden)
         search = QPushButton()
         search.setObjectName("StartSearch")
+        search.setAccessibleName("Search or enter an address")
         search.setCursor(Qt.CursorShape.PointingHandCursor)
         search.setMinimumHeight(44)
         search.clicked.connect(lambda: self.browser.open_command_bar("new"))
@@ -237,31 +377,26 @@ class StartView(QWidget):
                 widget.deleteLater()
             else:
                 self.body.addWidget(widget)
-        sites = most_visited(self.browser.store.history) if "visited" not in hidden else []
+                widget.show()  # (now: shown by the layout a moment later, it had no height yet in fit())
+        sites = most_visited(self.browser.store.history, without=sites_not_shown(self.browser.store)) if "visited" not in hidden else []
         if sites:
-            self.body.addWidget(self._heading("MOST VISITED"))
-            grid = QGridLayout()
-            grid.setSpacing(6)
-            for i, site in enumerate(sites):
-                tile = QToolButton()
-                tile.setObjectName("StartTile")
-                tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-                tile.setIcon(storage.favicon(site["url"]) or letter_icon(site["title"], theme.accent, 64))
-                tile.setIconSize(QSize(32, 32))
-                tile.setText(site["title"])
-                tile.setToolTip(site["url"])
-                tile.setFixedSize(QSize(128, 82))
-                tile.setCursor(Qt.CursorShape.PointingHandCursor)
-                tile.clicked.connect(lambda _=False, url=site["url"]: self.browser.open_url(url))
-                grid.addWidget(tile, i // 4, i % 4)
-            self.body.addLayout(grid)
+            self.visited = self._heading("MOST VISITED")
+            self.body.addWidget(self.visited)
+            self.tiles = SiteTiles(self, sites)
+            self.body.addWidget(self.tiles)
         closed = getattr(self.browser, "_closed", []) if "closed" not in hidden else []
         if closed:
-            self.body.addWidget(self._heading("RECENTLY CLOSED"))
+            heading = self._heading("RECENTLY CLOSED")
+            self.body.addWidget(heading)
+            rows = QWidget()  # (closer together than the parts are)
+            column = QVBoxLayout(rows)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(2)
+            self.closed = [heading, rows, []]
             for index in range(len(closed) - 1, max(len(closed) - 1 - RECENTLY_CLOSED, -1), -1):
                 data = closed[index][0]
                 url = data.get("url", "")
-                row = QPushButton("  " + (data.get("title") or display_host(url) or "Untitled"))
+                row = ElidedButton(data.get("title") or display_host(url) or "Untitled", "  ")
                 row.setObjectName("StartClosed")
                 row.setIcon(storage.favicon(url) or QIcon(letter_icon(display_host(url) or "?", theme.accent, 32)))
                 row.setIconSize(QSize(16, 16))
@@ -271,11 +406,70 @@ class StartView(QWidget):
                 # beside it was what came back)
                 row.clicked.connect(lambda _=False, entry=closed[index]: entry in self.browser._closed and
                                     self.browser.reopen_closed_tab(self.browser._closed.index(entry)))
-                self.body.addWidget(row)
+                column.addWidget(row)
+                self.closed[2].append(row)
+            self.body.addWidget(rows)
         if not sites and not closed and "visited" not in hidden:
             hint = QLabel("The sites you visit most will be here.")
-            hint.setObjectName("StartHeading")
+            hint.setObjectName("StartHint")
             self.body.addWidget(hint)
+        self.fit()
+
+    def fit(self):
+        """In a short window, less of it, rather than all of it on top of itself: fewer of the tabs you closed, fewer
+        rows of sites, then neither."""
+        room = self.height() - self.layout().contentsMargins().top() * 2
+        if self.banner.isVisibleTo(self):
+            room -= self.banner.sizeHint().height()
+        if self.tiles is not None:  # (just made, they've no width yet: how many rows they take depends on it)
+            self.layout().activate()
+            self.tiles.resize(self.column.width(), self.tiles.height())
+        heading, rows, closed = self.closed or (None, None, [])
+        steps = [lambda row=row: row.hide() for row in reversed(closed[FEWEST_CLOSED:])]
+        if self.tiles is not None:
+            self.tiles.set_rows(MOST_VISITED)
+            steps += [lambda most=most: self.tiles.set_rows(most) for most in range(self.tiles.rows - 1, 0, -1)]
+        if closed:
+            steps.append(lambda: (heading.hide(), rows.hide()))
+        if self.tiles is not None:
+            steps.append(lambda: (self.visited.hide(), self.tiles.hide()))
+        for widget in (heading, rows, *closed, self.visited, self.tiles):
+            if widget is not None:
+                widget.show()
+
+        def fits():
+            self.body.invalidate()
+            width = self.column.width()
+            return room >= (self.body.totalHeightForWidth(width) if self.body.hasHeightForWidth() else
+                            self.body.totalSizeHint().height())
+        for step in steps:
+            if fits():
+                break
+            step()
+        for row in closed if rows is not None and not rows.isHidden() else []:
+            if row.isHidden():  # (a row of sites less may have left room for them)
+                row.show()
+                if not fits():
+                    row.hide()
+                    break
+        # (laid out now, not a moment later: for a frame the tabs you closed were drawn over the sites)
+        self.body.activate()
+        self.layout().invalidate()
+        self.layout().activate()
+
+    def hide_site(self, site):
+        store = self.browser.store
+        store.settings[NOT_SHOWN] = [*sites_not_shown(store), site["host"]][-200:]
+        store.schedule_save()
+        self.refresh()
+        self.browser.toast(f"{site['title']} won't be in Most Visited", lambda: self.show_site(site["host"]), "Undo")
+
+    def show_site(self, host=None):
+        """One you'd taken off Most Visited can be there again (every one, if it isn't said which)."""
+        store = self.browser.store
+        store.settings[NOT_SHOWN] = [h for h in sites_not_shown(store) if host is not None and h != host]
+        store.schedule_save()
+        self.refresh()
 
     def contextMenuEvent(self, event):
         shown = shown_in(self.browser.store.active_space)
@@ -290,6 +484,10 @@ class StartView(QWidget):
                 act.setCheckable(True)
                 act.setChecked(part not in hidden)
                 act.toggled.connect(lambda on, p=part: self.set_part(p, on))
+            if left := len(sites_not_shown(self.browser.store)):
+                menu.addSeparator()
+                menu.addAction("Show the Site You Removed" if left == 1 else f"Show the {left} Sites You Removed",
+                               lambda: self.show_site())
         menu.exec(event.globalPos())
 
     def set_part(self, part: str, on: bool):

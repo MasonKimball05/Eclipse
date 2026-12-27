@@ -76,8 +76,12 @@ COMMANDS = [
     ("set media like", "LkMd", "Like a YouTube video, or take the like back, as you on YouTube.", "the tab's id", False, None),
     ("set media mini player", "MnMd", "Play a tab's video in the mini player, or back in its tab. Not for the tab on screen.",
      "the tab's id", False, None),
+    ("update moon", "UpMn", "Say something in a Moon of the script's own, by a name you give it: made the first time. Its first line is "
+     "large, and a percentage is a bar too.", "the Moon's name", False, None),
+    ("list moons", "LsMn", "The names of the Moons scripts have made.", None, False, "text list"),
+    ("remove moon", "RmMn", "Remove a Moon a script made.", "the Moon's name", False, None),
 ]
-TO = {"SkMd": "Seconds from its start.", "SpMd": "From 0.25 to 2.", "CpMd": "on or off.", "LkMd": "on or off.", "MnMd": "on or off."}
+TO = {"SkMd": "Seconds from its start.", "SpMd": "From 0.25 to 2.", "CpMd": "on or off.", "LkMd": "on or off.", "MnMd": "on or off.", "UpMn": "What it says."}
 OPTIONAL_DIRECT = {"EnFc"}  # (the commands whose direct parameter can be left out)
 MAX_FOCUS = 12 * 60  # minutes
 
@@ -128,7 +132,8 @@ class ScriptingFeature(Feature):
                          "NxMd": self.control_media("next"), "PvMd": self.control_media("previous"),
                          "SkMd": self.control_media("seek"), "SpMd": self.control_media("speed"),
                          "CpMd": self.control_media("captions"), "LkMd": self.control_media("like"),
-                         "MnMd": self.control_media("mini")}
+                         "MnMd": self.control_media("mini"),
+                         "UpMn": self.update_moon, "LsMn": self.list_moons, "RmMn": self.remove_moon}
         macos.listen_for_commands(SUITE, list(self.handlers), self.answer)
 
     def answer(self, command, param):
@@ -223,6 +228,7 @@ class ScriptingFeature(Feature):
     @staticmethod
     def _script_started(session) -> bool:
         return session is not None and session.get("by") == "script"
+
     def now_playing(self, _param):
         media = self.window.feature("media_control")
         return [self.media_record(media, tab, info) for tab, info in media.playing()] if media is not None else []
@@ -271,6 +277,24 @@ class ScriptingFeature(Feature):
                     raise macos.ScriptError(f"set media {'mini player' if command == 'mini' else command} takes on or off.")
             media.control(tab, command, to)
         return act
+
+    # (in the background too: a Moon's there to be seen from another app)
+
+    def _written(self):
+        moons = self.window.feature("moons")
+        if moons is None:
+            raise macos.ScriptError("There are no Moons in this Eclipse.")
+        return moons.moons.written
+
+    def update_moon(self, param):
+        if wrong := self._written().update(param("----") or "", param(TO_POSITION) or ""):
+            raise macos.ScriptError(wrong)
+
+    def list_moons(self, _param):
+        return self._written().names()
+
+    def remove_moon(self, param):
+        self._written().remove(param("----") or "")
 
     def _open(self, url, space=None):
         tab = Tab(url)

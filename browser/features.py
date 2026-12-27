@@ -17,10 +17,10 @@ import traceback
 
 # The feature modules, in the order they're loaded (later ones can find earlier ones)
 FEATURE_MODULES = [
-    "self_update", "move_to_applications", "arc_import", "welcome", "addresses", "cards", "member_card", "notes", "highlights", "read_later", "listen", "other_tabs", "passkey_sync", "easel", "gestures", "page_drag", "now_playing", "media_control", "upnext",
+    "self_update", "move_to_applications", "arc_import", "welcome", "addresses", "cards", "member_card", "notes", "highlights", "read_later", "constellations", "listen", "other_tabs", "passkey_sync", "easel", "gestures", "page_drag", "now_playing", "media_control", "upnext",
     "integrations_ui", "github_status", "live_folder_dialog", "boosts", "claude_feature", "page_chat",
-    "handoff", "sync", "scripting", "spotlight", "power_saver", "memory_saver", "privacy_report", "space_rules", "focus", "recipes",
-    "page_watch", "site_mute", "download_arc", "web_panel", "pdf_markup", "ext.ui", "top_bar", "space_name", "search_panel", "moons", "since", "where",
+    "handoff", "sync", "scripting", "linux_bus", "spotlight", "power_saver", "memory_saver", "low_memory", "limit_frames", "privacy_report", "space_rules", "focus", "recipes",
+    "page_watch", "site_mute", "download_arc", "web_panel", "pdf_markup", "ext.ui", "top_bar", "space_name", "search_panel", "downloads_button", "moons", "since", "where",
     "advanced",
 ]
 CORE_ONLY = "ECLIPSE_CORE_ONLY"
@@ -36,6 +36,18 @@ def before_app():
     except ImportError:  # (no extensions here)
         return
     register_scheme()
+
+
+def before_pages():
+    """After before_app, still before the QApplication: a VPN extension that was connected has everything go through it
+    from the first page on (ext/vpn.py). (Apart, so the tests' app never starts that way.)"""
+    if os.environ.get(CORE_ONLY):
+        return
+    try:
+        from .ext import vpn
+    except ImportError:
+        return
+    vpn.prepare()
 
 
 def after_app():
@@ -87,6 +99,9 @@ class Feature:
 
     def shutdown(self):
         """The window's closing."""
+
+    def keep_fewer_pictures(self):
+        """Low Memory Mode came on: let go of pictures over what it keeps (memory.kept)."""
 
     def theme_changed(self):
         """The Space's colors changed."""

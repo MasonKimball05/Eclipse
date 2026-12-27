@@ -83,3 +83,27 @@ def test_a_limit_as_its_written():
     says = lambda than, unit: limit({"than": than, "unit": unit})
     assert [says(*x) for x in ((1200.0, "$"), (19.5, "€"), (45.0, "USD"), (4.125, "%"), (-3.0, "°"), (-5.0, "$"), (2000.0, ""))] == \
         ["$1,200", "€19.50", "USD 45", "4.125%", "-3°", "-$5", "2,000"]
+
+
+@pytest.mark.parametrize("next_line", ["Shipping calculated at checkout", "Delivery Tuesday", "Coupon applied", "Monthly payments available"])
+def test_the_line_under_a_sale_price_isnt_about_it(next_line):
+    rule = made("below", "200", f"$250\n{next_line}")
+    assert look(rule, f"$250\n$199\n{next_line}")[0] is True and look(rule, "$250\n$9 shipping")[0] is False
+
+
+def test_scores_are_no_time_of_day():
+    from browser.moon_words import differs
+    for was, now in (("Lakers 98:95 Celtics", "Lakers 98:97 Celtics"), ("Kiel 25:24", "Kiel 26:24"), ("Kiel 21:20 Berlin", "Kiel 22:20 Berlin")):
+        assert differs(was, now), was
+    for was, now in (("Updated 14:05 by Ann", "Updated 14:06 by Ann"), ("London 14:05 GMT", "London 14:06 GMT"), ("Sunny 14:05", "Sunny 14:06"),
+                     ("Sunny at 9:05 pm", "Sunny at 9:06 pm"), ("Left 99:58:10 only", "Left 99:58:09 only"),
+                     ("Ends in 45:12", "Ends in 45:11"), ("London 14:32 Paris 15:32", "London 14:33 Paris 15:33")):
+        assert not differs(was, now), was
+    assert [n.value for n in numbers("Lakers 98:95 Celtics")] == [98, 95]
+
+
+def test_a_limit_typed_as_the_page_has_it():
+    for text, typed, than in (("1.299 €", "1.199", 1199), ("1 299,00 €", "1 199,00 €", 1199), ("1.299 €", "1199", 1199), ("1 399 €", "1 299", 1299), ("1 399 €", "1\u00a0299", 1299), ("$3.99", "3.499", 3.499)):
+        rule = made("below", typed, text)
+        assert rule["than"] == than and rule["met"] is False, typed
+    assert numbers("1 299,00 €")[0].value == 1299 and [n.value for n in numbers("Room 3 500 people")] == [3, 500]

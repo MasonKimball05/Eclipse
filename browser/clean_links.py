@@ -6,6 +6,7 @@
 # the page. The "si" share tag is removed only on the sites known to use it that way (YouTube,
 # Spotify), since elsewhere "si" can mean something real.
 
+import re
 import threading
 import time
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
@@ -30,13 +31,18 @@ SITE_TRACKING = {
     "open.spotify.com": {"si"}, "x.com": {"s", "t"}, "twitter.com": {"s", "t"},
     "instagram.com": {"igsh"}, "linkedin.com": {"trk", "trackingid", "lipi"},
     "amazon.com": {"pd_rd_r", "pd_rd_w", "pd_rd_wg", "pf_rd_p", "pf_rd_r", "pd_rd_i", "content-id"},
-    "reddit.com": {"share_id", "rdt"},
+    "reddit.com": {"share_id", "rdt"}, "nytimes.com": {"smid", "smtyp"},
+    "facebook.com": {"__tn__", "__cft__[0]", "__xts__[0]"},
+    "tiktok.com": {"_t", "_r", "is_from_webapp", "sender_device"},
 }
+# …and only when they say this ("feature" can be a site's own)
+SHARED = {"youtube.com": {"feature=share", "feature=shared", "feature=youtu.be"}, "youtu.be": {"feature=share", "feature=shared"}}
 
 
-def _site_params(host: str) -> set:
+def _site_params(host: str, table=SITE_TRACKING) -> set:
     host = host.lower().removeprefix("www.").removeprefix("m.")
-    for site, names in SITE_TRACKING.items():
+    host = re.sub(r"(^|\.)amazon\.(?:com?\.)?[a-z]{2}$", r"\1amazon.com", host)  # (amazon.co.uk, amazon.de…: the same shop)
+    for site, names in table.items():
         if host == site or host.endswith("." + site):
             return names
     return set()
@@ -58,7 +64,9 @@ def clean(url: str) -> str:
     host = parts.hostname or ""
     # Cut the tracking pieces out of the query as written, so everything else keeps its exact spelling
     pieces = parts.query.split("&")
-    kept = [piece for piece in pieces if piece and not is_tracking(unquote_plus(piece.split("=", 1)[0]), host)]
+    shared = _site_params(host, SHARED)
+    kept = [piece for piece in pieces if piece and piece.lower() not in shared
+            and not is_tracking(unquote_plus(piece.split("=", 1)[0]), host)]
     if len(kept) == len([piece for piece in pieces if piece]):
         return url
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "&".join(kept), parts.fragment))
