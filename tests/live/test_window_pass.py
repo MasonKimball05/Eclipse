@@ -127,6 +127,7 @@ def test_a_closed_tab_comes_back_where_youd_read_to(window, site, monkeypatch):
 
 def test_the_window_closed_under_a_full_screen_video_tells_its_page(window, site, monkeypatch):
     tab = open_page(window, f"{site}/index.html")
+    back = "showMaximized" if window.isMaximized() else "showNormal"  # (on a small screen it fills it already)
     calls, told = [], []
     for name in ("showFullScreen", "showNormal", "showMaximized", "hide"):
         monkeypatch.setattr(window, name, lambda n=name: calls.append(n))
@@ -134,9 +135,9 @@ def test_the_window_closed_under_a_full_screen_video_tells_its_page(window, site
     request = lambda on: SimpleNamespace(toggleOn=lambda: on, reject=lambda: None, accept=lambda: None, origin=lambda: QUrl(site))  # noqa: E731
     window._on_fullscreen(request(True), tab.view)
     window._put_away()
-    assert told == [tab.view.page()] and not window._fullscreen and calls == ["showFullScreen", "showNormal", "hide"]
+    assert told == [tab.view.page()] and not window._fullscreen and calls == ["showFullScreen", back, "hide"]
     window._on_fullscreen(request(False), tab.view)  # (its answer, later: nothing more)
-    assert calls == ["showFullScreen", "showNormal", "hide"]
+    assert calls == ["showFullScreen", back, "hide"]
 
 
 def test_a_live_folders_own_folders_arent_offered(window, site):

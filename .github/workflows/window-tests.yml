@@ -41,7 +41,7 @@ jobs:
           retention-days: 1
 
   windows:
-    name: Windows, part ${{ matrix.part }}
+    name: Eclipse's own windows, part ${{ matrix.part }}  # (on a Mac: the Windows checks are windows.yml)
     needs: native
     runs-on: macos-latest
     timeout-minutes: 30
@@ -63,10 +63,18 @@ jobs:
           path: native/build
       - name: Install Eclipse's requirements
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: A Mac as you'd have it (the Dock out of the way, as its screen's a small one, and things moving)
+        run: |
+          defaults write com.apple.dock autohide -bool true && killall Dock || true
+          defaults write com.apple.universalaccess reduceMotion -bool false || true
+          sleep 3
+          sw_vers
+          echo "Reduce Motion: $(defaults read com.apple.universalaccess reduceMotion 2>&1)"
+          python -c "from PyQt6.QtGui import QGuiApplication as A; a = A([]); s = a.primaryScreen(); print('Screen:', s.geometry(), 'usable:', s.availableGeometry())"
       - name: The tests
         run: |
           touch native/build/libEclipseNative.dylib
-          python -X faulthandler -m pytest tests/live --live -q -rs --shard ${{ matrix.part }}/10 -o faulthandler_timeout=120 -o faulthandler_exit_on_timeout=true | tee part.txt
+          python -X faulthandler -m pytest tests/live --live -q -rfEsp --shard ${{ matrix.part }}/10 -o faulthandler_timeout=120 -o faulthandler_exit_on_timeout=true | tee part.txt
         shell: bash  # (with pipefail: a failure isn't lost in tee)
       - uses: actions/upload-artifact@v4
         if: failure()

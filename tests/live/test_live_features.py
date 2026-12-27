@@ -12,7 +12,7 @@ from PyQt6.QtGui import QMouseEvent, QWheelEvent
 from PyQt6.QtWebEngineCore import QWebEngineSettings
 from PyQt6.QtWidgets import QApplication
 
-from live_helpers import lift, loaded, open_page, pause, run_js, swipe, wait_until
+from live_helpers import lift, loaded, needs_a_camera, open_page, pause, run_js, swipe, wait_until
 
 
 def _sidebar_swipe(window, steps, step_dx, gap=0.016, end=True, begin=True, clock=None):
@@ -2160,7 +2160,7 @@ def test_panels_beside_the_page_never_crush_it_in_a_small_window(window, site):
     window.feature("page_chat").toggle()  # and another beside it: still all inside the window
     assert wait_until(lambda: window.content.width() >= PAGE_MIN, 3)
     chat = window.feature("page_chat").chat
-    assert panel.geometry().right() <= window.content_wrap.width() and chat.isVisible()
+    assert wait_until(lambda: panel.geometry().right() <= window.content_wrap.width() and chat.isVisible(), 3)  # (once laid out)
     window.feature("page_chat").toggle()
     panel.close_panel()  # both closed: it can be small again
     assert wait_until(lambda: window.minimumWidth() == MIN_SIZE[0], 3)
@@ -3911,6 +3911,7 @@ def test_a_private_windows_permission_card_stays_with_its_tab(window, site):
     second.load(QUrl(f"{site}/links.html"))
     assert loaded(second)
     manager = window.permissions
+    needs_a_camera(first)
     _ask_for_camera(first)
     assert wait_until(lambda: (p := manager._prompts.get(id(first))) is not None and p.isVisible(), 5)
     private.select(second)

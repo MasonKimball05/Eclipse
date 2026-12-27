@@ -13,7 +13,7 @@ from browser import little_sites, macos
 from browser.little import PLACE_SETTING, REUSE_SETTING, LittleWindow
 from browser.little_address import URL
 from browser.models import TODAY
-from live_helpers import open_page, pause, run_js, wait_until
+from live_helpers import needs_a_camera, open_page, pause, run_js, wait_until
 
 
 @pytest.fixture
@@ -191,6 +191,7 @@ def test_sign_in_and_permission_cards_come_up_on_the_little_window(window, site,
         card = window.passwords._cards[id(made.view)]
         assert isinstance(card, passwords.FillCard) and made.card.isAncestorOf(card) and card.isVisible()
         window.passwords.close(card)
+        needs_a_camera(made.view)
         run_js(made.view, "navigator.mediaDevices.getUserMedia({video: true}).catch(() => {}); 1", 0)
         assert wait_until(lambda: (p := window.permissions._prompts.get(id(made.view))) is not None and p.isVisible(), 5)
         assert made.card.isAncestorOf(window.permissions._prompts[id(made.view)])

@@ -45,6 +45,14 @@ def run_js(view, source, world=1, timeout=10.0):
     return box.get("result")
 
 
+def needs_a_camera(view):
+    """Skips the test on a computer with no camera (GitHub's): a page there is told so, and nobody's asked."""
+    import pytest
+    run_js(view, "navigator.mediaDevices.enumerateDevices().then(all => { window.cameras = all.filter(d => d.kind === 'videoinput').length; }); 1")
+    if wait_until(lambda: run_js(view, "window.cameras") is not None, 5) and run_js(view, "window.cameras") == 0:
+        pytest.skip("no camera to ask for")
+
+
 def loaded(view, timeout=15.0):
     """Wait for the page in `view` to finish loading."""
     state = {"done": False}

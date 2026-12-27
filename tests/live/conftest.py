@@ -118,6 +118,25 @@ def pytest_runtest_logfinish(nodeid, location):
                     f"after {nodeid}", returncode=3)
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """A test failed with native pages open: whether they'd have gone given longer, or only in a running event loop (the
+    app has one; the tests go round theirs by hand). Only said, for a Mac you're not at: it still failed."""
+    report = (yield).get_result()
+    if call.when != "call" or not report.failed:
+        return
+    from PyQt6.QtCore import QEventLoop, QTimer
+    from browser import native
+    opened = sorted(native._pages)
+    if not opened:
+        return
+    pause(3)
+    later, loop = sorted(native._pages), QEventLoop()
+    QTimer.singleShot(1000, loop.quit)
+    loop.exec()
+    report.sections.append(("Native pages", f"open as it failed: {opened}; 3 s later: {later}; after a running loop: {sorted(native._pages)}"))
+
+
 _slot_errors = []  # errors raised in Qt's callbacks (timers, signals) during the test running now
 
 

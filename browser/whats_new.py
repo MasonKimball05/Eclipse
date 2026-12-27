@@ -11,11 +11,11 @@ from .shortcuts import for_here
 from .motion import FadesIn
 from .theme import quiet_scrollbars, stylesheet
 
-EDITION = 39
+EDITION = 40
 SETTING = "whats_new_seen"
 
 NOTES = """
-## This week
+## Lately
 
 - **Constellations**: a paper or a project kept whole. Its sources, quotations and tabs live in a place of their own inside
   a Space, with a star sign you pick. *New Constellation* in the sidebar starts one, and ⌥⌘K adds the page you're on.
@@ -40,9 +40,6 @@ NOTES = """
 - **History keeps more**: videos and pages a site shows without loading a new one, and what you read in a Little window or
   a Peek.
 - **Low Memory Mode**: Settings → Tabs, for a computer that's short of it.
-
-## Lately
-
 - **Moons**: pull a piece off any page (a score, a build's status, a price) and it floats over your other apps in a tiny
   window, still live. There are timers, clocks, weather, notes and the next eclipse too. View → *New Moon…* shows every
   kind, and Settings → Moons has all of yours.
