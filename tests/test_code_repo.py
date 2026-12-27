@@ -296,7 +296,7 @@ def test_what_githubs_search_says(monkeypatch):
     assert found["title"] == "o/r" and found["lines"] == "def x():" and asked[0].index("--") < asked[0].index("--web")
 
 
-def test_your_folders(tmp_path):
+def test_your_folders(tmp_path, monkeypatch):
     for name, text in {"a.py": "one\ndef debounce(x):\n    pass\n", "b.js": "x\ny\nx = debounce\ndef", ".env.py": "def debounce", "secrets.py": "def debounce",
                        "node_modules/c.js": "def debounce", "notes.txt": "def debounce", "d.py": "def nothing"}.items():
         (tmp_path / name).parent.mkdir(exist_ok=True)
@@ -305,6 +305,7 @@ def test_your_folders(tmp_path):
     assert [h["file"] for h in found] == ["a.py", "b.js"] and whole and found[0]["line"] == 2 and "def debounce(x):" in found[0]["lines"]
     assert [h["file"] for h in code_find.here("def debounce", [tmp_path], "JavaScript")[0]] == ["b.js"]
     assert code_find.here("debounce", [tmp_path], leave_out=tmp_path)[0] == [] and code_find.here(" ", [tmp_path]) == ([], True)
+    monkeypatch.setattr(code_find.Path, "home", lambda: tmp_path / "home")  # (Windows keeps its temporary files in yours)
     assert code_find.from_here(tmp_path / "a.py")["title"] == "a.py"
 
 

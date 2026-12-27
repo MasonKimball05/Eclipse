@@ -91,6 +91,7 @@ def test_a_mac_asks_as_it_did(qapp, monkeypatch):
 def test_sites_hear_whether_it_can_be_checked(linux, monkeypatch):
     from browser import passkeys
     monkeypatch.setattr(passkeys, "LINUX", True)
+    monkeypatch.setattr(passkeys, "WINDOWS", False)
     said = lambda: "checks = true" in "".join(s.sourceCode() for s in passkeys.scripts())
     assert not said() and passkeys.check_name() == ""
     recovery.set_pin("right horse")

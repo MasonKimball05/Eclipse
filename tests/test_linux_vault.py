@@ -38,6 +38,7 @@ def test_secure_store_uses_it(monkeypatch):
     kept = {}
     monkeypatch.setattr(linux_vault, "available", lambda: True)
     monkeypatch.setattr(secure_store, "_sec", None)
+    monkeypatch.setattr(secure_store.windows_vault, "available", lambda: False)
     monkeypatch.setattr(linux_vault, "store", lambda service, account, secret, label="": kept.update({(service, account): secret}) or True)
     monkeypatch.setattr(linux_vault, "load", lambda service, account: kept.get((service, account)))
     monkeypatch.setattr(linux_vault, "delete", lambda service, account: bool(kept.pop((service, account), 1)))

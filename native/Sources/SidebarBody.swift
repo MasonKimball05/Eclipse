@@ -428,11 +428,13 @@ private struct OneSpaceAtATime: ScrollTargetBehavior {
             chosen.from = Double(page)
             return
         }
-        let event = MainActor.assumeIsolated { NSApp?.currentEvent.flatMap { $0.type == .scrollWheel ? $0 : nil } }
+        let isMomentum: Bool? = MainActor.assumeIsolated {
+            guard let event = NSApp?.currentEvent, event.type == .scrollWheel else { return nil }
+            return !event.momentumPhase.isEmpty  // (phases are only a scroll's to ask: another event's raise)
+        }
         // A switch from Python (a click, a shortcut), not a swipe: its own Space, however far. (Asked at every step
         // of its animation, it was held to a Space at a time and taken for a swipe's choice)
-        guard let event else { return }
-        let momentum = !event.momentumPhase.isEmpty  // (phases are only a scroll's to ask: another event's raise)
+        guard let momentum = isMomentum else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if momentum, let page = chosen.page, now - chosen.at < SwipeChoice.lasts {
             target.rect.origin.x = page * width

@@ -10,7 +10,7 @@ import os
 import re
 
 from PyQt6.QtCore import QEvent, QMimeData, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (QAction, QColor, QFont, QKeySequence, QPainter, QPalette, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor,
+from PyQt6.QtGui import (QAction, QColor, QFont, QFontInfo, QKeySequence, QPainter, QPalette, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor,
                          QTextDocument, QTextDocumentFragment, QTextFormat, QTextListFormat)
 from PyQt6.QtWidgets import QTextEdit, QToolTip
 
@@ -141,6 +141,23 @@ def pasted(html: str) -> QTextDocument:
     sizes (black on white in a dark note), which the note's file couldn't keep anyway; nor its pictures."""
     copied, document = QTextDocument(), QTextDocument()
     copied.setHtml(re.sub(r"<img\b[^>]*>", "", html, flags=re.IGNORECASE))
+    # (Markdown's bold is what the font can draw, not what the words say: in a page's font with no bold of its own, it
+    # was lost. A fixed-width one stays: that's how code is known)
+    plain, block = [], copied.firstBlock()
+    while block.isValid():
+        pieces = block.begin()
+        while not pieces.atEnd():
+            piece = pieces.fragment()
+            if not QFontInfo(piece.charFormat().font()).fixedPitch():
+                plain.append((piece.position(), piece.length(), piece.charFormat()))
+            pieces += 1
+        block = block.next()
+    cursor = QTextCursor(copied)
+    for at, length, look in plain:
+        look.clearProperty(QTextFormat.Property.FontFamilies)
+        cursor.setPosition(at)
+        cursor.setPosition(at + length, QTextCursor.MoveMode.KeepAnchor)
+        cursor.setCharFormat(look)
     load(document, to_markdown(copied))
     return document
 

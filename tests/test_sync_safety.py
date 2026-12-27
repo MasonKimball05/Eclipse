@@ -4,6 +4,7 @@ import json
 import os
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QObject
@@ -430,7 +431,7 @@ def test_a_restore_stopped_anywhere_loses_nothing(make, monkeypatch, tmp_path, s
         if stops == "note":
             broken.setattr(storage, "write_json", fails(storage.write_json, lambda p, *_: p.name == backup.DONE))
         elif stops == "move":
-            broken.setattr(backup.shutil, "move", fails(backup.shutil.move, lambda src, _d: src.endswith("pending/notes")))
+            broken.setattr(backup.shutil, "move", fails(backup.shutil.move, lambda src, _d: Path(src).name == "notes" and Path(src).parent.name.endswith("pending")))
         else:
             broken.setattr(backup, "_forget_what_sync_knew", fails(lambda _r: None, lambda _r: True))
         with pytest.raises(OSError):

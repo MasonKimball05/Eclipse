@@ -2,7 +2,7 @@
 
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -80,7 +80,7 @@ def test_x11_where_its_there(monkeypatch):
 # --- One of the desktop's apps ---
 
 def test_its_entry_says_how_to_start_it():
-    entry = linux_system.desktop_entry(Path("/home/me/My $Apps/100%/run-linux.sh"))
+    entry = linux_system.desktop_entry(PurePosixPath("/home/me/My $Apps/100%/run-linux.sh"))
     lines = dict(line.split("=", 1) for line in entry.splitlines()[1:])
     assert lines["Exec"] == '"/home/me/My \\\\$Apps/100%%/run-linux.sh" %U'
     assert lines["Icon"] == linux_system.APP_ID and lines["StartupWMClass"] == "Eclipse"

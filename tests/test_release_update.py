@@ -113,8 +113,9 @@ def test_a_server_that_cant_carry_on_sends_it_all_again(tmp_path):
 
 
 def test_a_download_that_wont_come_says_why_and_the_next_carries_on(tmp_path):
+    import errno
     import urllib.error
-    offline = urllib.error.URLError(OSError(51, "Network is unreachable"))
+    offline = urllib.error.URLError(OSError(errno.ENETUNREACH, "Network is unreachable"))
     download = _download(tmp_path, _GitHub(1 << 20, *[offline] * 4))
     with pytest.raises(release_update.Failed, match="You seem to be offline.*1 MB is kept"):
         download.fetch()
