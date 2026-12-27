@@ -46,6 +46,10 @@ AREAS = [
 KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed")}
 
 NOTES = """
+# 26.1.11.0
+## General
+! A screenshot of a whole page could lose a section's heading, on sites where headings stick to the top as you scroll.
+
 # 26.1.10.0
 
 ## Sidebar

@@ -175,7 +175,7 @@ class Download:
 
     @property
     def can_pause(self) -> bool:
-        return self.phase not in ("unpacking", "checking")
+        return self.phase not in ("unpacking", "installing", "checking")
 
     def check(self):
         if self.canceled.is_set():
@@ -296,6 +296,8 @@ class Download:
             detail = f"The download stopped: {self.why}." + (f" It carries on from {so_far}." if done else "")
         elif phase == "unpacking":
             percent, title, detail = 100, "Unpacking…", "It's downloaded. This takes a few seconds."
+        elif phase == "installing":  # (on Linux: linux_update.py)
+            percent, title, detail = 100, "Installing what it needs…", "This can take a few minutes."
         elif phase == "checking":
             percent, title = 100, "Checking it…"
             detail = f"macOS is making sure it's really {brand.NAME}, unchanged. This can take a minute."
@@ -370,11 +372,11 @@ def problem(app: Path, newer_than: int, team=verified.TEAM_ID, run=_run) -> str 
     return None
 
 
-def start(found: dict, after: "Download | None" = None) -> Download:
+def start(found: dict, after: "Download | None" = None, folder: Path | None = None, kind=".zip") -> Download:
     """The download of the release `found` describes. after: one of the same release that failed, whose file this
     one carries on with. (Each has files of its own: a canceled one can still be finishing with its.)"""
     carry_on = after is not None and after.url == found["url"] and not after.canceled.is_set()
-    to = after.to if carry_on else work_dir() / f"{brand.NAME}-{uuid.uuid4().hex[:8]}.zip"
+    to = after.to if carry_on else (folder or work_dir()) / f"{brand.NAME}-{uuid.uuid4().hex[:8]}{kind}"
     download = Download(found["url"], to, found.get("size", 0))
     download.found = dict(found)
     if carry_on:

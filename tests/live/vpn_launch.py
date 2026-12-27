@@ -79,6 +79,7 @@ if which == "first":
     until(lambda: ext_id in extensions.backgrounds and not extensions.backgrounds[ext_id].isLoading())
     background = extensions.backgrounds[ext_id]
     until(lambda: False, 0.5)
+    until(lambda: js(background, "typeof self.firefox") == "boolean")  # (a slow machine: its script hasn't run yet)
     out["firefox"], out["quiet"] = js(background, "self.firefox"), restarts == []
     window.open_url(SITE + "/kept")
     until(lambda: window.current_tab.view is not None and window.current_tab.title == "the site")

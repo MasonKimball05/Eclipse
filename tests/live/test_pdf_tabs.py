@@ -56,7 +56,7 @@ def test_a_pdf_opens_in_the_tab(window, papers):
     site, _asked = papers
     downloads = window.downloads_window.items
     tab = open_page(window, f"{site}penguins.pdf")
-    assert wait_until(lambda: tab.label == "On Penguins", 5) and not downloads
+    assert wait_until(lambda: tab.label == "On Penguins", 15) and not downloads  # (the first PDF of a run: its viewer's started for it)
     assert run_js(tab.view, "navigator.pdfViewerEnabled") is True  # (a site that asks shows its own, rather than sending it)
     found = []
     for _ in range(5):  # (looked for again while it's still being laid out; each look puts an end to the one before)

@@ -107,6 +107,9 @@ that PIN, or a security key. There's no installer yet. In a copy of this reposit
 3. `./run-linux.sh --app` puts it among your desktop's apps (`--no-app` takes it out again). To have it open your links:
    Settings → General → Default browser.
 
+A copy that isn't a Git checkout updates itself from this page's releases, as on a Mac (Settings → General → Updates). A
+checkout pulls instead.
+
 **Your other apps** can list your open tabs, bring one up, open links, close tabs and switch Spaces, over D-Bus
 (`io.github.masonkimball05.Eclipse`; what it answers is at the top of `browser/linux_bus.py`). Private windows are never
 listed. Settings → General → "Let your other apps list and open tabs" turns it off.

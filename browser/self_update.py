@@ -9,7 +9,8 @@
 # pushed, or no upstream branch is left alone (a check from Settings says why).
 #
 # The release app (everything inside it, signed) has no checkout: it updates from GitHub's releases
-# instead, through release_update.py, with the same offer.
+# instead, through release_update.py, with the same offer. So does a copy on Linux with no checkout, through
+# linux_update.py.
 
 import hashlib
 import os
@@ -25,12 +26,13 @@ from PyQt6 import sip
 from PyQt6.QtCore import QObject, QProcess, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
-from . import brand, crash, prompts, quitting, release_update, storage, verified
+from . import brand, crash, linux_update, prompts, quitting, release_update, storage, verified
 from .features import Feature
 
 REPO = Path(__file__).resolve().parents[1]
-# The virtualenv run.sh (or run.ps1 on Windows) makes
+# The virtualenv run.sh (or run-linux.sh, or run.ps1 on Windows) makes
 VENV = (Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Eclipse Build" / "venv" if sys.platform == "win32"
+        else REPO / ".venv" if sys.platform == "linux"
         else Path.home() / "Library" / "Application Support" / "Eclipse Build" / "venv")
 
 
@@ -57,21 +59,22 @@ def release_bundle() -> Path | None:
     return None if (REPO / ".git").exists() else verified.app_bundle(REPO)
 
 
-def by_hand() -> bool:
-    """A copy put on a Linux computer without its Git history: there's nothing to update it from."""
-    return sys.platform == "linux" and release_bundle() is None and not (REPO / ".git").exists()
-
-
-BY_HAND = "This copy was put here by hand: for a newer one, copy it over this one."
+def from_releases():
+    """What a copy that takes GitHub's releases does it with, and where it is: (release_update, the app), or on Linux
+    (linux_update, its folder). None for a checkout, which pulls instead."""
+    if (bundle := release_bundle()) is not None:
+        return release_update, bundle
+    if sys.platform == "linux" and not (REPO / ".git").exists():
+        return linux_update, REPO
+    return None
 
 
 def inspect(fetch=True) -> dict:
     """Where this checkout stands: {"state": …, "behind": n, "subjects": […], "reason": …}.
     state: "current", "available", "blocked" (an update exists but can't be applied) or "unavailable"."""
-    if (bundle := release_bundle()) is not None:
-        return release_update.inspect(bundle) if fetch else {"state": "current", "behind": 0}
-    if by_hand():
-        return {"state": "unavailable", "reason": BY_HAND}
+    if (takes := from_releases()) is not None:
+        how, where = takes
+        return how.inspect(where) if fetch else {"state": "current", "behind": 0}
     if not (REPO / ".git").exists():
         return {"state": "unavailable", "reason": f"{brand.NAME} isn't running from a git checkout."}
     code, upstream = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
@@ -170,6 +173,8 @@ def relaunch_command() -> list[str]:
     from .windows_system import installed_exe
     if (installed := installed_exe()) is not None:
         return [str(installed)]  # (it runs main.py itself)
+    if sys.platform == "linux" and (REPO / "run-linux.sh").is_file():
+        return [str(REPO / "run-linux.sh")]  # (which sees to what it needs first)
     return [sys.executable, str(REPO / "main.py")]
 
 
@@ -318,13 +323,15 @@ class SelfUpdater(QObject):
             return  # (already on its way: a second click, or Settings' button as well as the window's)
         self.on_quit, self._quiet = on_quit, quiet
         self._preparing = True
-        if (bundle := release_bundle()) is not None and "build" in found:
+        if (takes := from_releases()) is not None and "build" in found:
+            how, where = takes
             self._found = found
-            self.download = download = release_update.start(found, self._stopped)
+            self.download = download = (release_update.start(found, self._stopped) if how is release_update else
+                                        linux_update.start(found, self._stopped, where))
             self._stopped = None
             self._show_download()
             self._watch.start()
-            threading.Thread(target=lambda: self._prepare(bundle, download), daemon=True).start()  # (a few hundred MB)
+            threading.Thread(target=lambda: self._prepare(how, where, download), daemon=True).start()  # (a few hundred MB)
             return
         threading.Thread(target=self._apply_checkout, daemon=True).start()  # pip can be slow
 
@@ -352,11 +359,12 @@ class SelfUpdater(QObject):
 
     def install_on_quit(self):
         """Quitting: what's waiting goes in once this process has gone, and nothing's opened."""
-        bundle, app = release_bundle(), self._staged
-        if bundle is None or app is None:
+        takes, app = from_releases(), self._staged
+        if takes is None or app is None:
             return
         self._staged = None
-        swap = release_update.swap_command(bundle, app, os.getpid(), opening=False)
+        how, where = takes
+        swap = how.swap_command(where, app, os.getpid(), opening=False)
         QProcess.startDetached(swap[0], swap[1:])
 
     def cancel(self):
@@ -386,9 +394,9 @@ class SelfUpdater(QObject):
             crash.log_exception(type(error), error, error.__traceback__)
             self.applied.emit(False, "The update didn't finish: try again, or pull it yourself (git pull)")
 
-    def _prepare(self, bundle, download):
+    def _prepare(self, how, where, download):
         try:
-            app, why = release_update.prepare(download, bundle)
+            app, why = how.prepare(download, where)
         except Exception as error:  # (an unpacking problem, say: otherwise "downloading" for good, and no check)
             crash.log_exception(type(error), error, error.__traceback__)
             app, why = None, "The update couldn't be unpacked: try again in a while"
@@ -425,8 +433,9 @@ class SelfUpdater(QObject):
 
     def _restart(self):
         self.browser.store.save()
-        if (bundle := release_bundle()) is not None and self._staged is not None:
-            swap = release_update.swap_command(bundle, self._staged, os.getpid())
+        if (takes := from_releases()) is not None and self._staged is not None:
+            how, where = takes
+            swap = how.swap_command(where, self._staged, os.getpid())
             self._staged = None  # (this is what puts it in, not install_on_quit as well)
             QProcess.startDetached(swap[0], swap[1:])
             quitting.expected()
@@ -445,11 +454,13 @@ class UpdatesFeature(Feature):
     def __init__(self, window):
         super().__init__(window)
         self.updater = SelfUpdater(window)
-        self.release = release_bundle() is not None  # (a checkout's updates are pulled, not downloaded)
-        if release_bundle() is not None and not storage.throwaway():
+        takes = from_releases()
+        self.release = takes is not None  # (a checkout's updates are pulled, not downloaded)
+        if takes is not None and not storage.throwaway():
+            started = release_update.mark_started if takes[0] is release_update else lambda: linux_update.mark_started(takes[1])
             # Started: said so after a few seconds (an update's swap is waiting to hear it, or puts the old copy
             # back), and what the last update left (the old copy) cleared a while after that, not at once
-            QTimer.singleShot(5_000, release_update.mark_started)
+            QTimer.singleShot(5_000, started)
             QTimer.singleShot(120_000, self._tidy)
 
     def _tidy(self):
@@ -460,7 +471,9 @@ class UpdatesFeature(Feature):
             return
         if getattr(self.updater, "_staged", None) is not None:
             return  # (an update's ready in it, waiting for the restart)
-        threading.Thread(target=release_update.tidy, daemon=True).start()
+        takes = from_releases()
+        clear = (lambda: linux_update.tidy(takes[1])) if takes and takes[0] is linux_update else release_update.tidy
+        threading.Thread(target=clear, daemon=True).start()
 
     def shutdown(self):
         self.updater.install_on_quit()

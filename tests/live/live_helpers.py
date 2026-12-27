@@ -1,10 +1,33 @@
 # Helpers for the live tests: waiting on Qt without blocking it.
 
+import ctypes
+import sys
 import time
 
+from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtWidgets import QApplication
+
+
+def _rest(seconds):
+    """A moment's wait with the Mac's own run loop going, as it always is in the app. What's left for the main queue (a
+    native sheet closing, SwiftUI drawing again) waits for that: on macOS 26, going round Qt's events alone let some of
+    it wait for seconds, or till a loop ran."""
+    if sys.platform != "darwin":
+        time.sleep(seconds)
+        return
+    end = time.monotonic() + seconds
+    _core.CFRunLoopRunInMode(_default_mode, seconds, False)
+    if (left := end - time.monotonic()) > 0:  # (nothing to wait on: it comes straight back)
+        time.sleep(left)
+
+
+if sys.platform == "darwin":
+    _core = ctypes.PyDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")  # (Python's lock kept, as Qt's callbacks take it)
+    _core.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
+    _core.CFRunLoopRunInMode.restype = ctypes.c_int32
+    _default_mode = ctypes.c_void_p.in_dll(_core, "kCFRunLoopDefaultMode")
 
 
 def wait_until(condition, timeout=10.0, step=0.02):
@@ -15,7 +38,12 @@ def wait_until(condition, timeout=10.0, step=0.02):
         value = condition()
         if value or time.monotonic() > end:
             return value
-        time.sleep(step)
+        _rest(step)
+
+
+def out_of_sight(widget):
+    """Not showing, or deleted already: what's done with goes for good as soon as the loop runs, as in the app."""
+    return sip.isdeleted(widget) or not widget.isVisible()
 
 
 def pause(seconds):
@@ -28,7 +56,7 @@ def steady(read, timeout=3.0, settle=0.15):
     end = since + timeout
     while time.monotonic() < end:
         QApplication.processEvents()
-        time.sleep(0.02)
+        _rest(0.02)
         now = read()
         if now != last:
             last, since = now, time.monotonic()

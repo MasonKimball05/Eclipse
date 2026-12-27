@@ -12,7 +12,7 @@ from PyQt6.QtGui import QMouseEvent, QWheelEvent
 from PyQt6.QtWebEngineCore import QWebEngineSettings
 from PyQt6.QtWidgets import QApplication
 
-from live_helpers import lift, loaded, needs_a_camera, open_page, pause, run_js, swipe, wait_until
+from live_helpers import lift, loaded, needs_a_camera, open_page, out_of_sight, pause, run_js, swipe, wait_until
 
 
 def _sidebar_swipe(window, steps, step_dx, gap=0.016, end=True, begin=True, clock=None):
@@ -231,7 +231,7 @@ def test_the_page_follows_a_back_swipe_over_a_picture_of_the_last_one(window, si
     shot = window.feature("gestures").swipes.snapshots.get(tab.view, 0, QUrl(f"{site}/index.html"))
     assert shot is not None and slide.other is shot  # the real page underneath, not a placeholder
     lift(tab.view)  # resting at 240 of ~830: not far enough
-    assert wait_until(lambda: not slide.isVisible(), 3)
+    assert wait_until(lambda: out_of_sight(slide), 3)
     pause(0.3)
     assert tab.view.url().fileName() == "links.html"
     swipe(tab.view, 420)  # far enough this time
@@ -2160,7 +2160,9 @@ def test_panels_beside_the_page_never_crush_it_in_a_small_window(window, site):
     window.feature("page_chat").toggle()  # and another beside it: still all inside the window
     assert wait_until(lambda: window.content.width() >= PAGE_MIN, 3)
     chat = window.feature("page_chat").chat
-    assert wait_until(lambda: panel.geometry().right() <= window.content_wrap.width() and chat.isVisible(), 3)  # (once laid out)
+    needs, room = window.centralWidget().minimumSizeHint().width(), window.screen().availableGeometry().width()
+    inside = lambda: panel.geometry().right() <= window.content_wrap.width() or needs > room  # noqa: E731  (a screen too small for both: tight)
+    assert wait_until(lambda: inside() and chat.isVisible(), 3), (needs, room, panel.geometry(), window.content_wrap.width())
     window.feature("page_chat").toggle()
     panel.close_panel()  # both closed: it can be small again
     assert wait_until(lambda: window.minimumWidth() == MIN_SIZE[0], 3)
@@ -2824,7 +2826,7 @@ def test_the_tabs_dont_dim_as_a_space_switchs_cover_fades(window, site):
     seen = [brightest()] + [brightest(o) for o in (1.0, 0.5, 0.2)]
     assert max(seen) - min(seen) < 20, seen
     lift(slide)
-    assert wait_until(lambda: not slide.isVisible(), 2)
+    assert wait_until(lambda: out_of_sight(slide), 2)
 
 
 def test_the_spaces_either_side_are_pictured_ahead_so_a_slide_starts_at_once(window, site):
@@ -4739,7 +4741,7 @@ def test_menu_keys_in_a_private_or_little_window_stay_in_it(window, site, monkey
     assert little.view.zoomFactor() > zoomed
     actions["Actual Size"].trigger()
     actions["Close Tab"].trigger()
-    assert wait_until(lambda: not little.isVisible(), 3) and window.current_tab is current
+    assert wait_until(lambda: out_of_sight(little), 3) and window.current_tab is current
     front(window)
 
 

@@ -2,7 +2,7 @@
 #
 # Chromium in Qt can only show us what's on screen, so the whole page is taken the way screenshot
 # extensions do it: scroll a screenful at a time and stitch the pictures together. Headers and other
-# fixed or sticky bits are hidden after the first screenful, or they'd repeat down the picture, and
+# fixed or sticky bits stop following along after the first screenful, or they'd repeat down the picture, and
 # everything is put back (scroll position included) when it's done. The scripts run in the
 # application world, where the page can't see or interfere with them.
 
@@ -36,29 +36,35 @@ SCROLL = "window.scrollTo({left: 0, top: %d, behavior: 'instant'}); scrollY"
 
 HIDE_FIXED = r"""
 (() => {
-  // Fixed things, and sticky ones stuck at the top or bottom of the screen (a header): not sticky
-  // headings further down the page, which belong where they are
+  // Fixed things are hidden. What sticks to the screen as the page goes by (a header, a section's heading) is let go of
+  // instead, back in its own place in the page, where it's seen once: hidden, a heading near a screenful's end was gone
+  // from the picture. (Not what sticks inside a box that scrolls by itself: that goes with its box.)
   // (added to at each screenful: a nav made fixed once you've scrolled, or a sidebar that sticks further down)
-  const hidden = window.__ecShotHidden || [], band = innerHeight * 0.25, seen = new Set(hidden.map((h) => h[0]));
+  const changed = window.__ecShotChanged || [], seen = new Set(changed.map((c) => c[0]));
+  const inABox = (e) => {
+    for (let p = e.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement)
+      if (/auto|scroll|hidden|overlay/.test(getComputedStyle(p).overflow)) return true;
+    return false;
+  };
   for (const e of document.querySelectorAll('body *')) {
     if (seen.has(e)) continue;
     const position = getComputedStyle(e).position;
-    const r = position === 'sticky' ? e.getBoundingClientRect() : null;
-    const stuck = r && r.height > 0 && r.top < innerHeight && r.bottom > 0 && (r.top < band || r.bottom > innerHeight - band);
-    if (position === 'fixed' || stuck) {
-      hidden.push([e, e.style.getPropertyValue('visibility'), e.style.getPropertyPriority('visibility')]);
-      e.style.setProperty('visibility', 'hidden', 'important');
-    }
+    const instead = position === 'fixed' ? {visibility: 'hidden'}
+      : position === 'sticky' && !inABox(e) ? {position: 'relative', top: 'auto', right: 'auto', bottom: 'auto', left: 'auto'} : null;
+    if (!instead) continue;
+    changed.push([e, Object.keys(instead).map((k) => [k, e.style.getPropertyValue(k), e.style.getPropertyPriority(k)])]);
+    for (const k in instead) e.style.setProperty(k, instead[k], 'important');
   }
-  window.__ecShotHidden = hidden;
-  return hidden.length;
+  window.__ecShotChanged = changed;
+  return changed.length;
 })()
 """
 
 RESTORE = r"""
 ((x, y) => {
-  for (const [e, value, priority] of window.__ecShotHidden || []) e.style.setProperty('visibility', value, priority);
-  delete window.__ecShotHidden;
+  for (const [e, before] of window.__ecShotChanged || [])
+    for (const [k, value, priority] of before) e.style.setProperty(k, value, priority);
+  delete window.__ecShotChanged;
   document.getElementById('__ecShotStyle')?.remove();
   window.scrollTo({left: x, top: y, behavior: 'instant'});
 })(%d, %d)

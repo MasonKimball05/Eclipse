@@ -194,12 +194,14 @@ def test_a_forms_buttons_have_no_icons_and_its_main_one_stands_out(qapp):
     assert copy.text() == "Copy && Close"  # (no letter underlined; a real "&" stays)
 
 
-def test_a_copy_put_there_by_hand_says_so_before_and_after_a_check(monkeypatch, tmp_path):
-    from browser import self_update
+def test_a_copy_there_takes_githubs_releases_and_a_checkout_pulls(monkeypatch, tmp_path):
+    from browser import linux_update, self_update
     monkeypatch.setattr(self_update, "REPO", tmp_path)
     monkeypatch.setattr(self_update, "release_bundle", lambda: None)
     monkeypatch.setattr(self_update.sys, "platform", "linux")
-    assert self_update.by_hand()
-    assert self_update.inspect() == {"state": "unavailable", "reason": self_update.BY_HAND}
+    monkeypatch.setattr(linux_update, "inspect", lambda home: {"state": "current", "asked": home})
+    assert self_update.from_releases() == (linux_update, tmp_path) and self_update.inspect()["asked"] == tmp_path
+    (tmp_path / "run-linux.sh").write_text("")
+    assert self_update.relaunch_command() == [str(tmp_path / "run-linux.sh")]
     (tmp_path / ".git").mkdir()
-    assert not self_update.by_hand()
+    assert self_update.from_releases() is None

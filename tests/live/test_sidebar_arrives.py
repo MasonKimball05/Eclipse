@@ -4,7 +4,7 @@ import ctypes
 import pytest
 
 from browser import macos, motion, sidebar_native
-from live_helpers import open_page, pause, wait_until
+from live_helpers import open_page, out_of_sight, pause, wait_until
 from test_top_bar import _set
 
 
@@ -97,5 +97,5 @@ def test_with_qts_sidebar_and_no_top_bar(window, site, monkeypatch, by_qt, right
         assert arriving.cover is not None and arriving.cover.isVisible()
     assert wait_until(lambda: window._arriving is None, 3) and arriving.over and arriving.there == 1
     if by_qt:
-        assert arriving.cover.isHidden()
+        assert out_of_sight(arriving.cover)
     window.set_sidebar_side("left")

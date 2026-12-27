@@ -64,8 +64,10 @@ def test_memory_stays_level_moving_between_sites(window, site):
         pause(1.6)
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         return footprint_gb(os.getpid()) * 1024
-    first = round_trips(12)
-    assert round_trips(24) - first < 24 * 3  # (MB: the window's picture is several times that, left behind each time)
+    first, emptied = round_trips(12), last_picture.emptied()
+    grew = round_trips(24) - first
+    assert grew < 24 * 3, (f"{grew:.0f} MB more; {last_picture.emptied() - emptied} pictures given back in 24 trips; "
+                           f"{round_trips(24) - first - grew:.0f} MB more in the next 24")  # (MB: the window's picture is several times that, left behind each time)
 
 
 def test_a_page_moved_to_another_window_still_gives_its_picture_back(window, site):

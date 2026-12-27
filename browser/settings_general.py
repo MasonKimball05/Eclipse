@@ -157,7 +157,7 @@ class GeneralPage:
         """Updates: the version that's running, what the last look found, and (while it comes) the download."""
         from PyQt6 import sip
         from PyQt6.QtWidgets import QProgressBar
-        from .self_update import BY_HAND, by_hand, this_version
+        from .self_update import this_version
         updater = feature.updater
         control = QWidget()
         h = QHBoxLayout(control)
@@ -169,8 +169,6 @@ class GeneralPage:
         check.clicked.connect(feature.check)
         h.addWidget(auto)
         h.addWidget(check)
-        if by_hand():
-            control.hide()
         row = self._row("Updates", " ", control)
         line = row.findChildren(QLabel, "Hint")[0]
         # (under the words, while there's an update: its button, then the download's progress)
@@ -204,7 +202,7 @@ class GeneralPage:
             found = (f"{status.get('version') or 'A new version'} is ready" if "build" in status else
                      f"{status.get('behind', 0)} new change{'s' if status.get('behind') != 1 else ''} on GitHub")
             words = {
-                "idle": BY_HAND if by_hand() else f"Once a day, {brand.NAME} looks for a newer version and offers it.",
+                "idle": f"Once a day, {brand.NAME} looks for a newer version and offers it.",
                 "checking": "Checking…",
                 "current": "Up to date.",
                 "available": found + (": " + "; ".join(status["subjects"][:3]) if status.get("subjects") else "") + ".",

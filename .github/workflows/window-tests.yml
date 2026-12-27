@@ -82,3 +82,33 @@ jobs:
           name: log-${{ matrix.part }}
           path: part.txt
           retention-days: 14
+
+  still:
+    name: Native pages with Reduce Motion on
+    needs: native
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v4
+        with:
+          name: native
+          path: native/build
+      - name: Install Eclipse's requirements
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Sheets and forms open, answer and close
+        run: |
+          defaults write com.apple.universalaccess reduceMotion -bool true || true
+          echo "Reduce Motion: $(defaults read com.apple.universalaccess reduceMotion 2>&1)"
+          touch native/build/libEclipseNative.dylib
+          python -X faulthandler -m pytest tests/live/test_native_small_pages.py tests/live/test_new_space.py --live -q -rfEsp -o faulthandler_timeout=120 -o faulthandler_exit_on_timeout=true | tee part.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: log-still
+          path: part.txt
+          retention-days: 14

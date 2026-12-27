@@ -13,3 +13,6 @@ native/EclipseApp/Generated/
 native/EclipseApp/build/
 # run-linux.sh's Python
 /.venv/
+# …where an update waits there (linux_update.py), and which build it is
+/.update/
+/BUILD

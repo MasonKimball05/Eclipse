@@ -143,10 +143,12 @@ def test_the_voices_late_news_of_a_stop_loses_no_sentence(window, site):
     listener.next_track()
     listener.next_track()
     at = listener.at
+    listener._settle.stop()  # (what it'd say next waits: a slow machine was past its 150 ms already)
     for state in (speaking, ready, speaking, ready):  # (the two it was told to stop)
         listener._state(state)
     pause(0.1)
     assert listener.at == at and not listener._saying
+    listener._settle.start()
     assert wait_until(lambda: listener._saying, 2) and listener.at == at
     listener.stop()
 

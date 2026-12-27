@@ -103,7 +103,7 @@ def test_a_zoomed_page_too(window, site, moves):
     view = open_page(window, f"{site}/topbar.html").view
     view.setZoomFactor(1.5)
     pause(0.3)
-    drag(view, (1000 if view.width() > 1050 else view.width() - 60, 28))
+    drag(view, (127, 28))  # (between the link and the field: past them all is off a small window's edge)
     drag(view, (45, 33))  # (the link, at this zoom)
     assert moves == [window]
 

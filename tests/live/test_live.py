@@ -1071,7 +1071,9 @@ def test_dark_websites_turn_on_at_once_and_a_site_can_stay_light(window, site):
     assert wait_until(lambda: color(fresh) > 200, 2)
 
 
-def test_whole_page_screenshot_is_stitched_without_repeating_the_header(window, site, tmp_path):
+@pytest.mark.parametrize("height", [760, 706, 600])  # (where a screenful ends: over the heading, at 706, it was lost)
+def test_whole_page_screenshot_is_stitched_without_repeating_the_header(window, site, tmp_path, height):
+    window.resize(1000, height)
     window.store.settings["ytdlp"] = {"folder": str(tmp_path)}
     tab = open_page(window, f"{site}/shot.html")
     run_js(tab.view, "scrollTo(0, 700)")
