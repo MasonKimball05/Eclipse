@@ -7,7 +7,7 @@ import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QPixmap
 
-from live_helpers import pause, wait_until
+from live_helpers import at_most, pause, wait_until
 
 SHOTS = os.environ.get("OUT")
 
@@ -87,4 +87,4 @@ def test_showing_them_is_quick(switcher, window):
         pause(0.05)
         switcher.cancel()
     print("shown in", [round(t, 1) for t in took], "ms")
-    assert sorted(took[1:])[2] < 40, took
+    assert at_most(sorted(took[1:])[2], 40), took

@@ -1605,8 +1605,12 @@ def test_traffic_lights_light_up_in_place(window, site, monkeypatch):
     assert _lights_on_macos_buttons(window) and window.traffic_lights.overlay.isVisible()
     seen = set()
     monkeypatch.setattr(window.traffic_lights, "near", lambda: True)
-    window.traffic_lights._check()
-    assert wait_until(lambda: seen.add(_lights_state(window)[2:]) or _lights_state(window)[1] == 1.0, 2)
+
+    def lit():  # (looked at again each time, as its timer does in the window you're using: this one's in the background,
+        window.traffic_lights._check()  # and dims them if macOS only says so now)
+        seen.add(_lights_state(window)[2:])
+        return _lights_state(window)[1] == 1.0
+    assert wait_until(lit, 2)
     # (macOS draws its own a few points off while their brightness changes: ours light up, its stay hidden,
     # untouched)
     assert calls == [] and seen == {home} and _lights_on_macos_buttons(window)

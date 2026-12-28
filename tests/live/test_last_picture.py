@@ -53,6 +53,9 @@ def test_a_page_on_one_site_keeps_its_surface(window, site):
     assert last_picture.emptied() == before
 
 
+# (GitHub's Macs are virtual: their graphics never let go of a picture that's been drawn, so macOS says it's emptied and
+# keeps it. Seen without Eclipse there on macOS 15, 26 and 27 alike; on a real Mac on 27, they're gone in two seconds)
+@pytest.mark.skipif(os.environ.get("GITHUB_ACTIONS") == "true", reason="a virtual Mac keeps pictures it's emptied")
 def test_memory_stays_level_moving_between_sites(window, site):
     tab = open_page(window, f"{site}/index.html")
     hosts = [site, site.replace("127.0.0.1", "localhost")]

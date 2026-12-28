@@ -4,7 +4,7 @@ import json
 import pytest
 
 from browser import constellation_sync as stars, constellations, sync
-from live_helpers import wait_until
+from live_helpers import at_most, wait_until
 from test_constellation_live import feature, shown  # noqa: F401
 
 ARTICLE = {"title": "Two", "site": "A", "html": "<p>Kept words. " + "More of them. " * 60 + "</p>", "text": 900, "words": 150}
@@ -176,4 +176,4 @@ def test_a_lot_of_them_is_quick(window, feature, macs):  # noqa: F811
     engine.run()
     took = time.perf_counter() - began
     print(f"\n{len(mine()['items'])} items, {(folder / 'mac2.json').stat().st_size / 1e6:.1f} MB: {took * 1000:.0f} ms a look")
-    assert took < 1.5
+    assert at_most(took, 1.5), took

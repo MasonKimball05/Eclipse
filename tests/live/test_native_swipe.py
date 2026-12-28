@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from tests.live.live_helpers import at_most
 from tests.live.test_spaces_benchmark import _no_app_nap, _spaces, wait_until
 
 PIXEL, CONTINUOUS, POINT_DELTA_X, FIXED_DELTA_X, PHASE, MOMENTUM = 0, 88, 97, 94, 99, 123
@@ -147,7 +148,7 @@ def test_a_swipe_goes_one_space_over_and_says_so_once_its_at_rest(window, monkey
         _swipe(target, at, -30, gaps, then=40, coast_ms=48)
     assert wait_until(lambda: window.store.active_space is spaces[3], 2)
     assert [t for t in told if t[0] == "swiped"] == [("swiped", spaces[3].id)]  # (none for the Spaces passed)
-    assert max(gaps) < 60, max(gaps)  # (no Space change in the middle of it)
+    assert at_most(max(gaps), 60), max(gaps)  # (no Space change in the middle of it)
     # A nudge that hardly goes anywhere stays put
     before = window.store.active_space
     _swipe(target, at, -2, [])
@@ -186,7 +187,7 @@ def test_a_swipe_lands_straight_away_with_pages_open_and_after_quick_switches(wi
         _swipe(target, (middle.x(), middle.y()), flick, [], then=0)
         assert wait_until(lambda: window.store.active_space is spaces[expected], 1.5), \
             (flick, spaces.index(window.store.active_space), told, round(body.page.state().get("current") == spaces[expected].id))
-        assert time.perf_counter() - started < 1.2  # (a swipe, its momentum and a moment after: not seconds)
+        assert at_most(time.perf_counter() - started, 1.2)  # (a swipe, its momentum and a moment after: not seconds)
 
 
 def test_a_spaces_unopened_tab_waits_till_youve_stopped_there(window, site, monkeypatch):

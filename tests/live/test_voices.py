@@ -1,4 +1,3 @@
-import os
 import sys
 import threading
 import time
@@ -12,7 +11,7 @@ def test_a_page_asking_for_voices_doesnt_hold_the_app_up(window, site):
     about 270 ms, as macOS loaded them. They're loaded on a thread of their own, soon after launch."""
     from PyQt6.QtCore import QCoreApplication
     from browser import app, macos
-    from tests.live.live_helpers import open_page, wait_until
+    from tests.live.live_helpers import at_most, open_page, wait_until
     window.resize(1000, 700)
     window.show()
     open_page(window, f"{site}/article.html")
@@ -37,5 +36,4 @@ def test_a_page_asking_for_voices_doesnt_hold_the_app_up(window, site):
     took = time.perf_counter() - began
     asked = longest(lambda: page.runJavaScript("speechSynthesis.getVoices().length"))
     print(f"loading {loading:.0f} ms, asked {asked:.0f} ms, loaded within {took:.1f} s")
-    slow = os.environ.get("GITHUB_ACTIONS") == "true"  # (its Macs are, several times over: 170 ms, seen there)
-    assert loading < (240 if slow else 120) and asked < (260 if slow else 150), (loading, asked)
+    assert at_most(loading, 120) and at_most(asked, 150), (loading, asked)

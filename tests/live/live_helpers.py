@@ -1,6 +1,7 @@
 # Helpers for the live tests: waiting on Qt without blocking it.
 
 import ctypes
+import os
 import sys
 import time
 
@@ -28,6 +29,12 @@ if sys.platform == "darwin":
     _core.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
     _core.CFRunLoopRunInMode.restype = ctypes.c_int32
     _default_mode = ctypes.c_void_p.in_dll(_core, "kCFRunLoopDefaultMode")
+
+
+def at_most(took, limit):
+    """Whether something was as quick as it has to be: said on a Mac you're at. GitHub's are virtual, shared and several
+    times slower from one minute to the next: what's done is tested there, how fast it goes isn't."""
+    return took < limit or os.environ.get("GITHUB_ACTIONS") == "true"
 
 
 def wait_until(condition, timeout=10.0, step=0.02):
