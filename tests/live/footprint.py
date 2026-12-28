@@ -1,8 +1,23 @@
 # How much memory a program really holds, for the live tests' memory caps.
 
 import ctypes
+import re
 import subprocess
 import sys
+
+
+def kinds(pid: int) -> dict[str, float]:
+    """What a program's memory is, on a Mac: MB by kind, as `footprint` has it (to say what grew, when something did)."""
+    found = {}
+    try:
+        out = subprocess.run(["footprint", "-p", str(pid)], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return found
+    for line in out.splitlines():
+        if row := re.match(r"\s*([\d.]+) (B|KB|MB|GB)\s+[\d.]+ \w+\s+[\d.]+ \w+\s+\d+\s+(\S.*)", line):
+            size = float(row[1]) * {"B": 2 ** -20, "KB": 2 ** -10, "MB": 1, "GB": 2 ** 10}[row[2]]
+            found[row[3].strip()] = found.get(row[3].strip(), 0) + size
+    return found
 
 
 def footprint_gb(pid: int) -> float:

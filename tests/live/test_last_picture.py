@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import QEvent, QUrl
 
 from browser import last_picture
-from footprint import footprint_gb
+from footprint import footprint_gb, kinds
 from live_helpers import loaded, open_page, pause, run_js, wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="the pictures are only left behind on a Mac")
@@ -66,8 +66,12 @@ def test_memory_stays_level_moving_between_sites(window, site):
         return footprint_gb(os.getpid()) * 1024
     first, emptied = round_trips(12), last_picture.emptied()
     grew = round_trips(24) - first
-    assert grew < 24 * 3, (f"{grew:.0f} MB more; {last_picture.emptied() - emptied} pictures given back in 24 trips; "
-                           f"{round_trips(24) - first - grew:.0f} MB more in the next 24")  # (MB: the window's picture is several times that, left behind each time)
+    if grew >= 24 * 3:  # (the window's picture is several times that, left behind each time: say what it is)
+        gave, before = (last_picture.emptied() - emptied) / 2 ** 20, kinds(os.getpid())
+        more = round_trips(24) - first - grew
+        by = {kind: round(now - before.get(kind, 0)) for kind, now in kinds(os.getpid()).items()}
+        pytest.fail(f"{grew:.0f} MB more in 24 trips, with {gave:.0f} MB of pictures given back; {more:.0f} MB more in the "
+                    f"next 24: {dict(sorted(((k, v) for k, v in by.items() if v), key=lambda one: -one[1])[:6])}")
 
 
 def test_a_page_moved_to_another_window_still_gives_its_picture_back(window, site):

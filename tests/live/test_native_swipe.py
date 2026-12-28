@@ -437,8 +437,12 @@ def test_the_windows_colors_follow_a_swipe_as_it_goes(window, monkeypatch):
         backdrop = getattr(body, "_space_backdrop", None)
         if backdrop is not None and backdrop.isVisible() and backdrop.themes is not None:
             seen.append(backdrop.mix)
-    _swipe(target, (middle.x(), middle.y()), -30, [], frame=frame)
-    assert any(0.05 < mix < 0.95 for mix in seen), seen[:20]  # (part way, on the way)
+    gaps = []
+    # (gently: the colors turn over from 40% to 70% of the way, which a quick swipe can cross between two frames)
+    _swipe(target, (middle.x(), middle.y()), -10, gaps, frame=frame, changes=20)
+    assert any(0.05 < mix < 0.95 for mix in seen), (  # (part way, on the way)
+        f"{len(seen)} looks, at {sorted({round(mix, 2) for mix in seen})}; the longest wait {max(gaps):.0f} ms; "
+        f"now on {[s.id for s in spaces].index(window.store.active_space.id)}")
     assert wait_until(lambda: window.store.active_space is spaces[1] and window.theme_space_id == spaces[1].id, 2)
     assert not body._space_backdrop.isVisible()  # (at rest: the window's own colors, nothing over them)
 

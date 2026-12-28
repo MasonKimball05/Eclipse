@@ -18,7 +18,7 @@ from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtWebEngineCore import QWebEngineSettings
 from PyQt6.QtWidgets import QApplication
 
-from live_helpers import loaded, open_page, pause, run_js, steady, wait_until
+from live_helpers import loaded, open_page, out_of_sight, pause, run_js, steady, wait_until
 
 
 def _rows(window):
@@ -482,7 +482,8 @@ def test_dragging_a_tab_parts_the_rows_where_it_will_land(window, site):
     _drag_event("move", today, top_a.center().y() + 9, b)  # a nudge: the same place, no new gap
     assert today._gap is gap
     _drag_event("move", today, top_c.center().y() - 6, b)  # the top half of C: before C
-    assert today._gap is not gap and wait_until(lambda: gap.height() == 0, 5), gap.height()  # the old one closes
+    assert today._gap is not gap
+    assert wait_until(lambda: out_of_sight(gap) or gap.height() == 0, 5), gap.height()  # the old one closes, and goes
     _drag_event("drop", today, top_c.center().y() - 6, b)
     landed = wait_until(lambda: [r.tab for r in today.rows] == [b, c, a], 5)
     assert landed, (order(),  # (if not, how it was, to tell why)
