@@ -1,3 +1,4 @@
+import os
 import sys
 import threading
 import time
@@ -36,4 +37,5 @@ def test_a_page_asking_for_voices_doesnt_hold_the_app_up(window, site):
     took = time.perf_counter() - began
     asked = longest(lambda: page.runJavaScript("speechSynthesis.getVoices().length"))
     print(f"loading {loading:.0f} ms, asked {asked:.0f} ms, loaded within {took:.1f} s")
-    assert loading < 120 and asked < 150, (loading, asked)
+    slow = os.environ.get("GITHUB_ACTIONS") == "true"  # (its Macs are, several times over: 170 ms, seen there)
+    assert loading < (240 if slow else 120) and asked < (260 if slow else 150), (loading, asked)

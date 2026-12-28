@@ -1,0 +1,27 @@
+# Whether macOS gives back a page's last picture when it's told to (tools/picture_memory.swift says why), on each macOS
+# GitHub has. Only when that's changed, or when asked for.
+#
+# release-check: no
+name: Picture memory
+
+on:
+  push:
+    branches: [main]
+    paths: [tools/picture_memory.swift, .github/workflows/picture-memory.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    name: ${{ matrix.mac }}
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-15, macos-26, xcode-27]
+    steps:
+      - uses: actions/checkout@v4
+      - run: swiftc -O tools/picture_memory.swift -o picture_memory && ./picture_memory

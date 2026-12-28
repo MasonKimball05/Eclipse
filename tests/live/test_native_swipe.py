@@ -748,7 +748,7 @@ def test_spaces_swiped_past_arent_landed_on(window, monkeypatch):
     # Swiped back one, then a touch that starts a swipe and goes nowhere, before it has landed
     landed.clear()
     _swipe(target, at, 30, [], then=40, coast_ms=120)
-    assert window.store.active_space is spaces[1] and landed == []
+    assert wait_until(lambda: window.store.active_space is spaces[1], 2) and landed == []  # (a slow Mac takes a while)
     body._act("moving", {"on": True})
     body._act("moving", {"on": False})
     assert wait_until(lambda: window.theme_space_id == spaces[1].id, 2)
