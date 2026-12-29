@@ -19,6 +19,7 @@ from PyQt6.QtCore import QObject, QProcess, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
 from . import brand, crash, macos, prompts, quitting, release_update, self_update, storage
+from .errand import tell
 from .features import Feature
 
 OWED = "welcome_owed"  # (moved on a first launch, before its welcome: the copy in Applications shows it)
@@ -178,7 +179,7 @@ class MoveFeature(Feature):
         except Exception as error:  # (the disk filling up, say: otherwise "Moving…" for good)
             crash.log_exception(type(error), error, error.__traceback__)
             copy, why, disk = None, "The copy didn't finish.", None
-        self.work.done.emit(copy, why, disk)
+        tell(self.work, lambda: self.work.done.emit(copy, why, disk))
 
     def _copied(self, copy, why, disk):
         if not why and self.step == "copy":

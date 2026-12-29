@@ -9,13 +9,19 @@ from pathlib import Path
 
 import pytest
 
-from browser import linux_update as lu, release_update
+from browser import linux_update as lu, release_update, update_key
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="a Unix shell's")
 RELEASE = {"tag_name": "release-202701031200", "name": "Eclipse 26.1.11.0", "body": "- Faster\n<!-- needs macOS 14.4 -->"}
 OPENS = "import pathlib, time\nhere = pathlib.Path(__file__).parent\n(here / 'ran').write_text(%r)\n"
 STAYS = OPENS + "(here / '.update' / 'started').touch()\ntime.sleep(1.5)\n"
 QUITS = OPENS + "raise SystemExit(1)\n"
+
+
+@pytest.fixture(autouse=True)
+def unsigned(monkeypatch):
+    """What's tested here is getting one and putting it in. Who signed it: test_signed_updates.py."""
+    monkeypatch.setattr(update_key, "KEYS", ())
 
 
 def _copy(folder: Path, version="26.1.10.0", build=None, main="", needs="a\n") -> Path:

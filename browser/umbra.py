@@ -9,6 +9,8 @@
 #     list of their names for other apps to show
 #   - a command you've selected on a page: Send to Umbra, which shows it with where it came from. It's never typed or run
 #     till you press Run there. Cloning a repo is one of those. Only where Umbra says it takes them (can, in its list)
+#   - a web app on another of your devices, that Umbra brings to a port here: ⌘T opens those that are open (Umbra lists
+#     them), and reopens one that was. Umbra asks you first, then opens its page itself: the port can be another by then
 #
 # A page can say one thing and have you select another, so a command with anything in it you couldn't see isn't sent.
 
@@ -17,24 +19,26 @@ import os
 import re
 import subprocess
 import sys
-import threading
 import unicodedata
 from pathlib import Path
 
-from PyQt6.QtCore import QUrl, pyqtSignal, QObject
+from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QAction, QDesktopServices
 from PyQt6.QtWidgets import QInputDialog
 
 from . import forms, macos, webengine
+from .errand import Errand
 from .features import Feature
 from .integrations import local_clone
 from .live_folders import github_repo
+from .models import walk_tabs
 from .page_menu import menu_item
 
 LINKS = Path.home() / "Library" / "Application Support" / "Umbra" / "links.json"
 SERVERS = "dev_servers"        # {port: the folder its server last ran from}
 WORKSPACES = "umbra_workspaces"  # {a Space's id: {"id", "name"} of its workspace}
-MOST_SERVERS = 40
+WEB_APPS = "umbra_web_apps"    # [{"name", "device", "port", "link"}]: those that have been open, the latest last
+MOST_SERVERS, MOST_WEB_APPS = 40, 12
 MOST_WORDS, MOST_LINES = 1500, 20  # (of a command: Umbra takes a link of under 5,000 characters)
 # Letters and marks, by their kind, that show nothing
 LOOKS_EMPTY = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
@@ -72,6 +76,31 @@ def workspaces(path: Path | None = None) -> list[dict]:
         return out
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
+
+
+def web_apps(path: Path | None = None) -> list[dict]:
+    """The web apps on your other devices open in Umbra now: [{"name", "device", "port", "link", "page"}]."""
+    try:
+        found = json.loads((path or LINKS).read_text(encoding="utf-8")).get("webApps") or []
+        return [app for one in found if (app := _web_app(one)) is not None]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
+def _web_app(one) -> dict | None:
+    if not isinstance(one, dict) or not all(isinstance(one.get(k), str) and one[k].strip() for k in ("name", "device", "link")):
+        return None
+    url, port = QUrl(one["link"]), one.get("port")
+    if (url.scheme(), url.host()) != ("umbra", "web") or type(port) is not int or not 0 < port < 65536:
+        return None
+    name, device = ("".join(c for c in one[k] if unicodedata.category(c)[0] != "C").strip()[:60] for k in ("name", "device"))
+    if not name or not device:
+        return None
+    # (its address, as some speak only https: taken only if it's that port, on this computer)
+    page = QUrl(one["page"]) if isinstance(one.get("page"), str) and len(one["page"]) <= 500 else QUrl()
+    ours = page.scheme() in ("http", "https") and page.host() == "localhost" and page.port() == port and not page.userInfo()
+    return {"name": name, "device": device, "port": port, "link": one["link"][:500],
+            "page": page.toString() if ours else f"http://localhost:{port}/"}
 
 
 # --- A command to suggest ---------------------------------------------------------------------------------------
@@ -200,36 +229,25 @@ def running_from(port: str) -> str:
     return ""
 
 
-class _Found(QObject):
-    folder = pyqtSignal(str, str)
-
-
 class UmbraFeature(Feature):
     name = "umbra"
 
     def __init__(self, window):
         super().__init__(window)
         self._asking = set()
-        self._found = _Found(window)
-        self._found.folder.connect(self._remember)
+        self._errand = Errand(window)
 
     # --- A server that isn't running ----------------------------------------------------------------------------
 
     def load_finished(self, tab, ok):
         view = tab.view
         port = local_port(tab.url) if ok and sys.platform == "darwin" and webengine.is_page(view) else ""
+        if port and not (view.page().profile().isOffTheRecord()):
+            self._web_apps()  # (one of theirs, maybe: remembered while Umbra lists it)
         if not port or port in self._asking or view.page().profile().isOffTheRecord():
             return
         self._asking.add(port)
-        found = self._found.folder
-
-        def ask():
-            folder = running_from(port)
-            try:
-                found.emit(port, folder)
-            except RuntimeError:  # (Eclipse quit meanwhile)
-                pass
-        threading.Thread(target=ask, daemon=True).start()
+        self._errand.run(lambda: running_from(port), lambda folder: self._remember(port, folder), lambda _why: self._remember(port, ""))
 
     def _remember(self, port, folder):
         self._asking.discard(port)
@@ -242,14 +260,52 @@ class UmbraFeature(Feature):
             self.window.store.schedule_save()
 
     def history_cleared(self):
-        if self.window.store.settings.pop(SERVERS, None):
+        kept = [self.window.store.settings.pop(key, None) for key in (SERVERS, WEB_APPS)]
+        if any(kept):
             self.window.store.schedule_save()
 
     def server_down(self, url) -> list:
         folder = self.window.store.settings.get(SERVERS, {}).get(local_port(url), "")
-        if not folder or not a_projects(folder) or not umbra_opens():
+        if not umbra_opens():
             return []
+        if not folder or not a_projects(folder):
+            _open, closed = self._web_apps()
+            return [("Open in Umbra", f"{app['device']}, through Umbra", lambda app=app: self.reopen(app))
+                    for app in closed if str(app["port"]) == local_port(url)][:1]
         return [("Open in Umbra", "~/" + str(Path(folder).resolve().relative_to(home())), lambda: open_folder(folder))]
+
+    # --- Web apps on your other devices ---------------------------------------------------------------------------
+
+    def _web_apps(self) -> tuple[list, list]:
+        """(those open now, those that were, the latest first). Umbra lists only the first: the rest are remembered here."""
+        now, settings = web_apps(), self.window.store.settings
+        kept = [app for one in settings.get(WEB_APPS) or [] if (app := _web_app(one)) is not None]
+        links = {app["link"] for app in now}
+        closed = [app for app in kept if app["link"] not in links]
+        if now and (every := (closed + now)[-MOST_WEB_APPS:]) != kept:
+            settings[WEB_APPS] = every
+            self.window.store.schedule_save()
+        return now, closed[::-1]
+
+    def reopen(self, app):
+        QDesktopServices.openUrl(QUrl(app["link"]))
+
+    def show_web_app(self, app):
+        """Its page: the tab that's on it, or a new one."""
+        store, port = self.window.store, str(app["port"])
+        here = [*walk_tabs(store.active_space.pinned), *walk_tabs(store.active_space.today)]
+        tab = next((t for t in [*here, *store.all_tabs()] if local_port(t.url or "") == port), None)
+        if tab is not None:
+            self.window.activate_tab(tab)
+        else:
+            self.window.open_url(app["page"])
+
+    def _web_app_rows(self) -> list[tuple]:
+        if not umbra_opens():
+            return []
+        now, closed = self._web_apps()
+        return [(f"Open {app['name']} on {app['device']}", "ph.globe", lambda app=app: self.show_web_app(app)) for app in now] + \
+               [(f"Reopen {app['name']} on {app['device']} in Umbra", ICON, lambda app=app: self.reopen(app)) for app in closed]
 
     # --- A command to suggest -------------------------------------------------------------------------------------
 
@@ -318,7 +374,7 @@ class UmbraFeature(Feature):
 
     def commands(self) -> list:
         tab = self.window.current_tab
-        return self._rows(self.window.store.outer_space) + (self._clone(tab, tab.url) if tab is not None else [])
+        return self._rows(self.window.store.outer_space) + self._web_app_rows() + (self._clone(tab, tab.url) if tab is not None else [])
 
     def choose(self, space):
         """Which of Umbra's workspaces goes with this Space."""

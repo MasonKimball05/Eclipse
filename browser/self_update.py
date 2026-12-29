@@ -27,6 +27,7 @@ from PyQt6.QtCore import QObject, QProcess, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
 from . import brand, crash, linux_update, prompts, quitting, release_update, storage, verified
+from .errand import tell
 from .features import Feature
 
 REPO = Path(__file__).resolve().parents[1]
@@ -252,7 +253,7 @@ class SelfUpdater(QObject):
         except Exception as error:  # (whatever went wrong, the check ends: otherwise no check ever ran again)
             crash.log_exception(type(error), error, error.__traceback__)
             result = {"state": "failed", "reason": "Couldn't check for updates"}
-        self.checked.emit(result)
+        tell(self, lambda: self.checked.emit(result))
 
     def _checked(self, result):
         self._busy = False
@@ -389,10 +390,11 @@ class SelfUpdater(QObject):
 
     def _apply_checkout(self):
         try:
-            self.applied.emit(*apply_update())
+            how = apply_update()
         except Exception as error:
             crash.log_exception(type(error), error, error.__traceback__)
-            self.applied.emit(False, "The update didn't finish: try again, or pull it yourself (git pull)")
+            how = False, "The update didn't finish: try again, or pull it yourself (git pull)"
+        tell(self, lambda: self.applied.emit(*how))
 
     def _prepare(self, how, where, download):
         try:
@@ -400,7 +402,7 @@ class SelfUpdater(QObject):
         except Exception as error:  # (an unpacking problem, say: otherwise "downloading" for good, and no check)
             crash.log_exception(type(error), error, error.__traceback__)
             app, why = None, "The update couldn't be unpacked: try again in a while"
-        self.prepared.emit(download, app, why)
+        tell(self, lambda: self.prepared.emit(download, app, why))
 
     def _prepared(self, download, app, why):
         if download is not self.download:  # (canceled just as it finished: never swapped in)

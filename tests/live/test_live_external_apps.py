@@ -88,7 +88,7 @@ def test_open_reaches_the_app_and_nothing_else_does(window, site, helper):
     # Clicked once it's ready: the app gets exactly that link, once, and the card goes
     assert wait_until(lambda: card.open_button.isEnabled(), 2)
     _click(card.open_button)
-    assert wait_until(lambda: _links(helper) == [f"{SCHEME}://by-itself"], 20), _links(helper)  # (macOS can be slow)
+    assert wait_until(lambda: _links(helper) == [f"{SCHEME}://by-itself"], 60), _links(helper)  # (macOS can be slow: 15 s, on a busy Mac)
     assert _card(window) is None
     assert tab.view.url().scheme() == "http"  # the page itself stayed where it was
 

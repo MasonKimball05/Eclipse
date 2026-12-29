@@ -417,6 +417,7 @@ class SettingsWindow(ShortcutsPage, OrganizePages, PrivacyPage, GeneralPage, Fad
         self._fill_shortcuts()
         self.sync_status.setText(self._sync_text())
         self.sync_status.setVisible(bool(self.sync_status.text()))
+        self._show_carry()
 
     def _fit_profile_list(self):
         """Each profile's line as tall as its text wrapped at the list's width (a long list of Spaces takes two
@@ -514,7 +515,55 @@ class SettingsWindow(ShortcutsPage, OrganizePages, PrivacyPage, GeneralPage, Fad
         from . import sync as module
         mine = module.chosen()
         none = [("", "iCloud Drive")] if sys.platform != "linux" else [] if mine else [("", "Not Chosen Yet")]
-        return [*none, *([(str(mine), mine.name or str(mine))] if mine else []), ("choose", "Choose a Folder…")]
+        # (your home folder's: where another computer of yours puts it, sync_carry.py)
+        carried = [(str(Path.home()), "Carried Here by Another Computer")] if sys.platform == "linux" else []
+        own = [(str(mine), mine.name or str(mine))] if mine and str(mine) not in dict(carried) else []
+        return [*none, *carried, *own, ("choose", "Choose a Folder…")]
+
+    def _carry_text(self):
+        feature = self.browser.feature("sync")
+        return feature.sync.carrier.words() if feature is not None else ""
+
+    def _show_carry(self):
+        feature = self.browser.feature("sync")
+        self.carry_button.setText("Stop" if feature is not None and feature.sync.carrier.host else "Set Up…")
+        self.carry_status.setText(self._carry_text())
+        self.carry_status.setVisible(bool(self.carry_status.text()))
+
+    def _set_up_carrying(self):
+        """Another computer the folder's carried to, over ssh: asked for, tried, and only then kept."""
+        from .errand import Errand
+        from .sync_carry import ask
+        carrier = self.browser.feature("sync").sync.carrier
+        if carrier.host:
+            carrier.set_host("")
+            self._show_carry()
+            return
+
+        def typed(host):
+            host = host.strip().removeprefix("ssh ").strip()
+            if not host:
+                return
+            self.carry_button.setEnabled(False)
+            self.carry_status.setText(f"Trying {host}…")
+            self.carry_status.setVisible(True)
+
+            def works(_answer):
+                self.carry_button.setEnabled(True)
+                carrier.set_host(host)
+                self._show_carry()
+                prompts.tell(self, "Sync", f"{host} is ready. In a minute or two, in Eclipse there: Settings → General → Sync through → "
+                             "Carried Here by Another Computer. Then turn on Sync there."
+                             + ("" if carrier.engine.on() else " Turn it on here first."))
+
+            def failed(why):
+                self.carry_button.setEnabled(True)
+                self._show_carry()
+                prompts.tell(self, "Sync", f"{why}.", warning=True)
+            self._carry_errand = Errand(self)
+            self._carry_errand.run(lambda: ask(host), works, failed)
+        prompts.ask_text(self, "Carry to Another Computer", "Its name, as you'd type it after “ssh” in a terminal. It has to let you in with a key, "
+                         "not a password.", typed, placeholder="name or you@address", action="Try It")
 
     def _choose_sync_place(self):
         """The folder Sync goes through: iCloud Drive's, or one of yours."""

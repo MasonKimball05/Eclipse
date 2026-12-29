@@ -28,6 +28,7 @@ from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkReques
 from PyQt6.QtWebEngineCore import QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor
 
 from . import clean_links, cookies, gpc, site_quirks, storage, webengine
+from .errand import tell
 from .sites import YOUTUBE_BAIT, YOUTUBE_CSS, YOUTUBE_PRUNER, YOUTUBE_SKIPPER
 
 BLOCK_LISTS = {
@@ -447,10 +448,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
             except OSError:
                 return  # (a full disk: the one before still stands, and it's tried again next launch)
             sites = read_lists(paths)
-        try:
-            self._lists_read.emit(sites)
-        except RuntimeError:
-            pass  # (the window's gone: closing)
+        tell(self, lambda: self._lists_read.emit(sites))
 
 
 class OffTheRecord(AdBlocker):

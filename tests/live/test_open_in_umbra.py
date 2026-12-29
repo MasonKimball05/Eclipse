@@ -187,3 +187,54 @@ def test_theyre_in_the_menus_themselves(window, site, sent, monkeypatch):
 
 def feature_from(window, tab):
     return window.feature("umbra")._from(tab.view, tab.url)
+
+
+@pytest.fixture
+def server_page():
+    import http.server
+    import threading
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>Homebase</title>")
+
+        def log_message(self, *_a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+
+
+def test_web_apps_open_in_umbra_are_in_the_command_bar(window, server_page, sent):
+    feature, port = window.feature("umbra"), server_page
+    app = {"name": "Homebase", "device": "mini", "port": port, "link": "umbra://web?device=mini&port=8090"}
+    titles = lambda: [text for text, _icon, _run in feature.commands() if "Homebase" in text]  # noqa: E731
+    run = lambda: next(run for text, _icon, run in feature.commands() if "Homebase" in text)()  # noqa: E731
+    window.store.settings.pop("umbra_web_apps", None)
+    assert titles() == []
+    umbra.LINKS.write_text(json.dumps({"can": ["suggest"], "workspaces": [], "webApps": [app, {"name": "Odd", "device": "x", "port": port, "link": "https://x.example"}]}))
+    assert titles() == ["Open Homebase on mini"] and not any("Odd" in text for text, *_ in feature.commands())
+    run()
+    tab = window.current_tab
+    assert tab.url.startswith(f"http://localhost:{port}") and not sent
+    other = window.open_url("about:blank")
+    run()
+    assert window.current_tab is tab  # (the tab that's on it, not another)
+    # Closed in Umbra: it's opened by its link, by Umbra, and so is its page that isn't there any more
+    umbra.LINKS.write_text(json.dumps({"can": ["suggest"], "workspaces": [], "webApps": []}))
+    assert titles() == ["Reopen Homebase on mini in Umbra"]
+    run()
+    assert sent.pop() == app["link"]
+    window.store.settings.get("dev_servers", {}).pop(str(port), None)
+    (text, where, open_it), = feature.server_down(f"http://localhost:{port}/")
+    assert (text, where) == ("Open in Umbra", "mini, through Umbra") and feature.server_down("http://localhost:1/") == []
+    open_it()
+    assert sent.pop() == app["link"]
+    window.emit("history_cleared")
+    assert titles() == []
+    for one in (tab, other):
+        window.close_tab(one)

@@ -12,6 +12,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from . import macos, recovery
+from .errand import tell
 
 LINUX = sys.platform == "linux"
 _open = None  # (the box that's asking, one at a time)
@@ -74,10 +75,7 @@ def _ask_pin(parent, reason, done):
 
             def work():  # (half a second's sums: not on the thread that draws)
                 right = recovery.verify(pin)
-                try:
-                    told.done.emit(right)
-                except RuntimeError:
-                    pass  # (the box went meanwhile)
+                tell(told, lambda: told.done.emit(right))
             threading.Thread(target=work, daemon=True).start()
 
         def _busy(self, on):

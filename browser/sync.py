@@ -28,7 +28,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer
 
-from . import constellation_sync, moon_sync, storage
+from . import constellation_sync, moon_sync, storage, sync_carry
 from .features import Feature
 from .models import FAVORITES, PINNED, Folder, Space, Tab, new_id, walk_tabs
 from .space_share import _text, _url, color_of, icon_of, look_of
@@ -168,6 +168,7 @@ def own_state(state: dict, machine: str | None) -> dict:
         return state
     if state.get("machine") not in (None, machine):
         state["device"] = new_id()
+        state.pop("carry", None)  # (that one's to do)
     state["machine"] = machine
     return state
 
@@ -443,6 +444,7 @@ class Sync(QObject):
         self._backed_up = False
         self.texts = constellation_sync.Texts(window)
         self._timer = QTimer(self, interval=EVERY_MS, timeout=self.run)
+        self.carrier = sync_carry.Carrier(self)
         self.refresh_setting()
 
     @staticmethod
@@ -457,7 +459,9 @@ class Sync(QObject):
         knew was about the old one's."""
         self.store.settings[PLACE] = folder
         use(folder)
-        self.state = {**new_state(), **{k: self.state[k] for k in ("device", "machine", "only_web", "mended") if k in self.state}}
+        self.state = {**new_state(), **{k: self.state[k] for k in ("device", "machine", "only_web", "mended", "carry") if k in self.state}}
+        if self.carrier.host:
+            self.state["carry"] = {"host": self.carrier.host, "seen": {}}
         self.last, self.devices, self._waited = None, [], 0
         self.store.schedule_save()
         self._keep_state()
@@ -477,6 +481,7 @@ class Sync(QObject):
             QTimer.singleShot(3000, self.run)
         else:
             self._timer.stop()
+        self.carrier.soon(5000)
 
     def _off(self) -> list:
         """The optional parts that aren't synced here. (Turned on, but with nothing here to keep them: off too. With none of
@@ -691,6 +696,7 @@ class Sync(QObject):
         temporary.write_bytes(text.encode("utf-8", "replace"))  # (half an emoji in a page's title stopped every look)
         os.replace(temporary, path)  # (never half a file for another device to read)
         self.state.pop("unsent", None)
+        self.carrier.soon()
 
     def _back_up(self):
         if self._backed_up:

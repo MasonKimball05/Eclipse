@@ -46,7 +46,7 @@ AREAS = [
 KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed")}
 
 NOTES = """
-# 26.1.11.0
+# 27.1.0.0
 ## General
 + **The Privacy Report shows what each site asked for**: your location, camera, password and the rest, and whether it got
   it, beside what Eclipse blocked, cleaned up and turned down there. Pick a site on the left.
@@ -56,7 +56,10 @@ NOTES = """
 + A page can keep the screen on while you're looking at it, as a recipe or a workout timer asks to. Settings → Privacy
   turns it off.
 + Sync can go through a folder you choose instead of iCloud Drive, such as another cloud drive's: Settings → General.
++ Sync can reach a computer with no iCloud Drive: this one carries the changes there and back over SSH. Settings →
+  General → Carry it to another computer.
 ! A screenshot of a whole page could lose a section's heading, on sites where headings stick to the top as you scroll.
+! Closing a window or quitting could crash Eclipse, if something in the background was finishing at that moment.
 + [mine] **Open Repo in Umbra**: a terminal in a repo you've cloned, from its tab's menu, its page's or ⌘T. A code
   Constellation has it for its own repo.
 + [mine] When a server of yours isn't running, its page says which folder it last ran from, and opens a terminal there
@@ -64,6 +67,8 @@ NOTES = """
 + [mine] A Space can have an **Umbra workspace**: choose it in the Space's own menu, then open it from there or ⌘T.
 + [mine] **Send to Umbra**: right-click a command you've selected on a page. Umbra shows it, and runs nothing till you
   press Run. **Clone in Umbra** does the same for a GitHub repo you don't have yet.
++ [mine] Web apps you have open through Umbra, such as Homebase on another device, are in ⌘T. One you've closed can be
+  reopened from there, or from its page.
 
 # 26.1.10.0
 

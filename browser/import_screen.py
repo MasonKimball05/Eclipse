@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (QAbstractButton, QFileDialog, QFileIconProvider, QF
 import qtawesome as qta
 
 from . import brand, browser_import, motion, password_store, shortcuts
+from .errand import tell
 from .browser_import import SAFARI
 from .models import Folder
 from .theme import rgba
@@ -160,13 +161,11 @@ class Importer(QObject):
     results: [(it worked, what came or why not)]"""
     step = pyqtSignal(str)
     finished = pyqtSignal()
-    _back = pyqtSignal(object)  # (something to call on the main thread)
 
     def __init__(self, window, source, things=True, passwords=False):
         super().__init__(window)
         self.window_, self.source, self.things, self.passwords = window, dict(source), things, passwords
         self.results = []
-        self._back.connect(lambda call: call())
 
     def start(self):
         self._things() if self.things else self._ask_for_key()
@@ -184,8 +183,7 @@ class Importer(QObject):
             except Exception as problem:  # (a damaged file, or one shaped other than expected: said, never nothing)
                 logging.getLogger(__name__).warning("Importing from %s", self.source["name"], exc_info=True)
                 error = problem
-            if not sip.isdeleted(self):  # (quit meanwhile)
-                self._back.emit(lambda: then(result, error))
+            tell(self, lambda: then(result, error))
         threading.Thread(target=run, daemon=True).start()
 
     def _things(self):

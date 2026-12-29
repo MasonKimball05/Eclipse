@@ -10,6 +10,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QPushButton
 
 from . import net, owner, passkey_store, password_store, prompts, recovery
+from .errand import tell
 from .page_menu import rounded
 from .passkeys import _Answer
 from .shortcuts import for_here
@@ -115,8 +116,11 @@ def settings_page(settings):
                     return
                 imported(rows, name)
             finished.done.connect(got)
-            threading.Thread(target=lambda: finished.done.emit(password_store.browser_secret(name)),
-                             daemon=True).start()
+
+            def work():
+                secret = password_store.browser_secret(name)
+                tell(finished, lambda: finished.done.emit(secret))
+            threading.Thread(target=work, daemon=True).start()
         prompts.confirm(settings, title, f"macOS will ask whether Eclipse may use {name}'s key for its saved "
                         f"passwords. Click Allow (not Always Allow) to bring them over.", go, action="Continue")
 
@@ -183,9 +187,10 @@ def settings_page(settings):
 
             def work():
                 try:
-                    finished.done.emit(password_store.breached(passwords))
-                except Exception as error:  # (offline, the service down: say so)
-                    finished.done.emit(error)
+                    found = password_store.breached(passwords)
+                except Exception as error:  # noqa: BLE001 (offline, the service down: say so)
+                    found = error
+                tell(finished, lambda: finished.done.emit(found))
             threading.Thread(target=work, daemon=True).start()
             browser.toast("Checking your passwords against known breaches…")
         answer = page._checking = _Answer(page)

@@ -15,6 +15,16 @@ EDITION = 40
 SETTING = "whats_new_seen"
 
 NOTES = """
+## This week
+
+- **See what each site asked for**: the *Privacy Report* now goes site by site, with whether each got your location, camera
+  or password, beside what Eclipse blocked there.
+- **Sync without iCloud Drive**: through a folder you choose, or carried to another computer over SSH. Settings → General.
+- **Asks sites not to sell your data**, with a signal some US states make them honor. Email links can open in Gmail, and a
+  recipe can keep the screen on.
+- [mine] **Eclipse and Umbra**: open a repo, a Space's workspace or a web app from another device, and send Umbra a command
+  you've selected. Umbra runs nothing till you press Run.
+
 ## Lately
 
 - **Constellations**: a paper or a project kept whole. Its sources, quotations and tabs live in a place of their own inside

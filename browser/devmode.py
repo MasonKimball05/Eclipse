@@ -19,6 +19,8 @@ from PyQt6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit
 
 import qtawesome as qta
 
+from .errand import tell
+
 MAX_LINES = 400
 DRAWER_HEIGHT = 230
 POLL_SECONDS = 0.7
@@ -128,7 +130,7 @@ class FolderWatcher(QObject):
             changed = [p for p, m in now.items() if seen.get(p) != m] + [p for p in seen if p not in now]
             seen = now
             if changed and not self._stop.is_set():
-                self.changed.emit(changed[0])
+                tell(self, lambda path=changed[0]: None if self._stop.is_set() else self.changed.emit(path))
 
 
 class ConsoleDrawer(QFrame):

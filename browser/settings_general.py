@@ -374,6 +374,16 @@ class GeneralPage:
         place_row = self._row("Sync through", ("A folder" if sys.platform == "linux" else "iCloud Drive, or a folder you choose") +
                               " that something keeps the same on your other computers: another cloud drive's, or "
                               "Syncthing's. Choose it on each one.", self.sync_place)
+        self.carry_button = QPushButton("Set Up…")
+        self.carry_button.clicked.connect(self._set_up_carrying)
+        self.carry_status = QLabel()
+        self.carry_status.setObjectName("Hint")
+        self.carry_status.setWordWrap(True)
+        carry_row = self._row("Carry it to another computer", "For one with no iCloud Drive, that you can ssh to. This computer takes the "
+                              "changes there and back, about once a minute while Eclipse is open here.", self.carry_button)
+        carry_row.layout().itemAt(0).layout().addWidget(self.carry_status)
+        if sys.platform == "win32":
+            carry_row.hide()
         tabs_row = self._feature_box("other_tabs", "List your tabs on your other computers", "Each computer's Today "
                                      "tabs, in ⌘T and the Library on the others, to open there. Goes through Sync; "
                                      "turn it on on each one.", platforms=("darwin", "win32", "linux"), default=False)
@@ -390,7 +400,7 @@ class GeneralPage:
         self._mirror(self.sync_stars, lambda: self.store.settings.get("sync_constellations") is True)
         stars_row = self._row("Sync your Constellations too", "Their sources, quotations, kept texts and pieces of code. Not a code project's "
                               "folder, which Git is for, or what you've asked Claude. Turn it on on each one.", self.sync_stars)
-        sync_card = self._card([sync_row, place_row, moons_row, stars_row, tabs_row])
+        sync_card = self._card([sync_row, place_row, carry_row, moons_row, stars_row, tabs_row])
         sync = self.browser.feature("sync")
         if sync is None:
             sync_card.hide()

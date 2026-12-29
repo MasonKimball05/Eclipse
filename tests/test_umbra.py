@@ -117,3 +117,17 @@ def test_where_your_servers_run_from_isnt_synced(tmp_path, monkeypatch):
     from browser import sync
     here = SimpleNamespace(spaces=[], favorites=[], settings={umbra.SERVERS: {"3000": "/Users/me/secret"}, umbra.WORKSPACES: {"a": {"id": "1", "name": "secret"}}})
     assert "secret" not in str(sync.snapshot(here))
+
+
+def test_a_web_apps_page_is_only_ever_its_port_on_this_computer(tmp_path):
+    def page(given):
+        path = tmp_path / "links.json"
+        path.write_text(json.dumps({"webApps": [{"name": "A", "device": "mini", "port": 52001, "link": "umbra://web?device=mini&port=8090",
+                                                 **({"page": given} if given is not None else {})}]}))
+        (one,) = umbra.web_apps(path)
+        return one["page"]
+    assert page("https://localhost:52001") == "https://localhost:52001"
+    assert page("https://localhost:52001/app") == "https://localhost:52001/app"
+    for other in (None, 5, "", "https://localhost:52002", "https://localhost", "https://example.com:52001", "file://localhost:52001/x",
+                  "javascript:alert(1)", "https://me:pw@localhost:52001", "https://localhost.example.com:52001"):
+        assert page(other) == "http://localhost:52001/", other
