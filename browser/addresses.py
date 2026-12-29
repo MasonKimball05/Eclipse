@@ -324,6 +324,7 @@ class Addresses(QObject):
         call = (f"window.__eclipseAddress && window.__eclipseAddress({json.dumps(self.token)}, "
                 f"{json.dumps(for_page(address))})")
         card.view.page().runJavaScript(call, WORLD)
+        self.browser.site_asked(card.view.page(), "address", "given")
         self.close(card)
 
     def _left(self, view):

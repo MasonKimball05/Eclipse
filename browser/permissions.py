@@ -243,6 +243,10 @@ class PermissionManager(QObject):
             self._capturing.add(id(view))
         permission.grant()
 
+    def _told(self, view, permission, answer):
+        """For the privacy report."""
+        self.browser.site_asked(view.page(), permission.permissionType().name, answer, permission.origin())
+
     # --- Requests --------------------------------------------------------------------------------
 
     def _requested(self, view, permission):
@@ -254,6 +258,7 @@ class PermissionManager(QObject):
             return
         if kind not in KINDS:
             permission.deny()
+            self._told(view, permission, "refused")
             return
         origin = origin_key(permission.origin())
         private = view.page().profile().isOffTheRecord()
@@ -266,9 +271,11 @@ class PermissionManager(QObject):
             rule = capture_rule(self.settings, origin, kind.name)
             if rule == "allow":
                 self._grant(view, permission)
+                self._told(view, permission, "given")
                 return
             if rule == "block":
                 permission.deny()
+                self._told(view, permission, "refused")
                 return
         # (asked again after a reload: the old request's dead, and this one's the one to answer)
         waiting = self._waiting[id(view)] = [(v, p) for v, p in self._waiting.get(id(view), []) if p.isValid()]
@@ -323,6 +330,7 @@ class PermissionManager(QObject):
         for view, permission in answered:
             kind = permission.permissionType()
             if permission.isValid():
+                self._told(view, permission, "given" if allow else "refused")
                 self._grant(view, permission) if allow else permission.deny()
             # A private window's answers last as long as its page: remembering them would be a record
             if kind in REMEMBERED and prompt.origin and not view.page().profile().isOffTheRecord():
@@ -341,6 +349,7 @@ class PermissionManager(QObject):
         for view, permission in dismissed:
             if not permission.isValid():
                 continue
+            self._told(view, permission, "refused")
             permission.deny()
             if QWebEnginePermission.isPersistent(permission.permissionType()):
                 view.page().profile().queryPermission(permission.origin(), permission.permissionType()).reset()

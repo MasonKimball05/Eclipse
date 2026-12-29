@@ -37,15 +37,31 @@ from .passkey_store import PUBLIC_SUFFIXES
 
 KEY_ACCOUNT = "passwords-key"
 SEAL, KEY_SEAL = b"eclipse-passwords-v1", b"eclipse-passwords-key"
-WINDOWS = sys.platform == "win32"
+WINDOWS, LINUX = sys.platform == "win32", sys.platform.startswith("linux")
 
 
-def data_folders(windows=WINDOWS, env=os.environ, home=None) -> dict[str, tuple[Path, str]]:
+def linux_folder(home: Path, config: Path, name: str, snap: str = "", flatpak: str = "") -> Path:
+    """Where a browser keeps its things on Linux: ~/.config, or its own corner if it came as a Snap or a Flatpak (the first of
+    them that's there)."""
+    places = [config / name, *([home / "snap" / snap] if snap else []), *([home / ".var" / "app" / flatpak / "config" / name] if flatpak else [])]
+    return next((p for p in places if p.is_dir()), places[0])
+
+
+def data_folders(windows=WINDOWS, env=os.environ, home=None, linux=LINUX) -> dict[str, tuple[Path, str]]:
     """Browsers built on Chromium: name → (its profiles' folder, its passwords' key).
 
     On a Mac they all keep passwords the same way: a "Login Data" database in each profile, encrypted with a key in the
-    Keychain under "<name> Safe Storage". On Windows there's no key to ask for ("")."""
+    Keychain under "<name> Safe Storage". On Windows and Linux there's no key to ask for ("")."""
     home = home or Path.home()
+    if linux and not windows:
+        config = Path(env.get("XDG_CONFIG_HOME") or home / ".config")
+        return {name: (linux_folder(home, config, *where), "") for name, where in {
+            "Chrome": ("google-chrome", "", "com.google.Chrome"),
+            "Brave": ("BraveSoftware/Brave-Browser", "brave/current/.config/BraveSoftware/Brave-Browser", "com.brave.Browser"),
+            "Edge": ("microsoft-edge", "", "com.microsoft.Edge"),
+            "Vivaldi": ("vivaldi", "vivaldi/current/.config/vivaldi", "com.vivaldi.Vivaldi"),
+            "Chromium": ("chromium", "chromium/common/chromium", "org.chromium.Chromium"),
+            "Opera": ("opera", "opera/current/.config/opera", "com.opera.Opera")}.items()}
     if windows:
         local = Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local")
         roaming = Path(env.get("APPDATA") or home / "AppData" / "Roaming")
@@ -558,8 +574,8 @@ def import_rows(rows: list[dict], source: str) -> tuple[int, int, int]:
 
 
 def browsers_installed() -> list[str]:
-    """The browsers here with saved passwords to import (in CHROMIUM_BROWSERS' order). None on Windows, where they lock
-    them so only they can read them: they come from the file each can export."""
+    """The browsers here with saved passwords to import (in CHROMIUM_BROWSERS' order). None on Windows or Linux, where
+    they lock them so only they can read them: they come from the file each can export."""
     found = []
     for name, (folder, service) in CHROMIUM_BROWSERS.items():
         try:

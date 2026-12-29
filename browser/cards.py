@@ -494,6 +494,7 @@ class Cards(QObject):
                 frame.runJavaScript(call, WORLD)
         if not view.page().profile().isOffTheRecord():
             mark_used(full["id"])
+        self.browser.site_asked(view.page(), "card", "given", asked_in)
         self.close(card)
 
     def keep(self, card):

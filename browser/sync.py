@@ -1,5 +1,6 @@
 # Sync: your Spaces (name, icon, colors, look), their pinned tabs and folders, and your Favorites, the same on
-# each Mac (and PC) you turn it on on, through iCloud Drive: no account of Eclipse's, no server. Today's tabs
+# each Mac (and PC) you turn it on on, through iCloud Drive, or a folder you choose that something else keeps the same on them
+# (another cloud drive, Syncthing, a shared disk): no account of Eclipse's, no server. Today's tabs
 # stay on each Mac, as in Arc (the others can list them, if you turn that on: other_tabs.py). Settings → General → Sync.
 #
 # Each device writes its own file in iCloud Drive's "Eclipse Sync" folder (so two never write the same file), and
@@ -45,10 +46,31 @@ DEEPEST = 60  # (folders in folders. What's below is lost, and the Space sent ba
 
 # --- Where ------------------------------------------------------------------------------------------------
 
+PLACE = "sync_dir"  # (the setting: the folder you chose, or none for iCloud Drive's)
+_chosen: Path | None = None
+
+
+def use(folder):
+    """The folder it goes through from now on (None: iCloud Drive's)."""
+    global _chosen
+    _chosen = Path(folder) if isinstance(folder, str) and folder else None
+
+
+def chosen() -> Path | None:
+    return _chosen
+
+
 def cloud_folder() -> Path | None:
-    """iCloud Drive's folder on this computer, or None if it isn't set up."""
+    """The folder it goes through, or None if it isn't here: yours, or iCloud Drive's. (One you chose that's gone, a disk
+    unplugged or a setting from another computer, isn't quietly replaced by iCloud's.)"""
     if os.environ.get("ECLIPSE_SYNC_DIR"):
         return Path(os.environ["ECLIPSE_SYNC_DIR"])
+    if _chosen is not None:
+        return _chosen if _chosen.is_dir() else None
+    return icloud()
+
+
+def icloud() -> Path | None:
     home = Path.home()
     found = home / "Library" / "Mobile Documents" / "com~apple~CloudDocs" if sys.platform == "darwin" else \
         home / "iCloudDrive"  # (iCloud for Windows)
@@ -113,7 +135,13 @@ def _without_titles(data):
 
 
 def machine_id() -> str | None:
-    """This Mac's own hardware id (None where it can't be had)."""
+    """This computer's own id (None where it can't be had)."""
+    if sys.platform == "linux":
+        try:  # (not to be told to others as it is, says its manual: a hash of it with a word of ours)
+            own = Path("/etc/machine-id").read_text().strip()
+        except (OSError, ValueError):
+            return None
+        return hashlib.sha256(f"eclipse-sync:{own}".encode()).hexdigest()[:32] if own else None
     if sys.platform != "darwin":
         return None
     try:  # (asked of the system itself: running ioreg for it was 15 ms of every launch)
@@ -403,6 +431,7 @@ class Sync(QObject):
         super().__init__(window)
         self.window = window
         self.store = window.store
+        use(self.store.settings.get(PLACE))
         self.state = own_state(sound_state(storage.read_json(self._state_path())), machine_id())
         if not self.state.get("only_web"):
             self.state["only_web"] = self.state["unsent"] = True  # (what's up there may still have this Mac's files' names)
@@ -422,6 +451,25 @@ class Sync(QObject):
 
     def on(self) -> bool:
         return bool(self.store.settings.get(SETTING)) and sync_folder() is not None
+
+    def move(self, folder: str | None):
+        """Through another folder from now on: as if it had never synced, so what's there is asked about (first_look). What it
+        knew was about the old one's."""
+        self.store.settings[PLACE] = folder
+        use(folder)
+        self.state = {**new_state(), **{k: self.state[k] for k in ("device", "machine", "only_web", "mended") if k in self.state}}
+        self.last, self.devices, self._waited = None, [], 0
+        self.store.schedule_save()
+        self._keep_state()
+
+    def alone(self) -> bool:
+        """Turning it on in a folder you chose, with nothing from another computer in it: is this the first, or has the other's
+        only not come yet? Nothing here can tell (iCloud leaves a placeholder), and begun too soon this computer's
+        Favorites, just stamped, would take the place of the real ones."""
+        folder = sync_folder()
+        if chosen() is None or folder is None or any(not key.startswith(KEYS) for key in self.state["known"]):
+            return False
+        return not any(p.stem != self.state["device"] for p in (folder.glob("*.json") if folder.is_dir() else []))
 
     def refresh_setting(self):
         if self.on():
@@ -636,7 +684,7 @@ class Sync(QObject):
         self._keep_state()
 
     def _write(self, folder, now):
-        folder.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(parents=chosen() is None, exist_ok=True)  # (never the one it's in, of yours: that's gone if its disk is)
         path = folder / f"{self.state['device']}.json"
         temporary = path.with_suffix(".writing")
         text = json.dumps(device_file(self.state, self.items(), now), ensure_ascii=False)
@@ -787,7 +835,7 @@ class SyncFeature(Feature):
 
     @staticmethod
     def can() -> bool:
-        """Whether there's anywhere for it to go: iCloud Drive's folder."""
+        """Whether there's anywhere for it to go: iCloud Drive's folder, or yours."""
         return sync_folder() is not None
 
     def shutdown(self):

@@ -21,6 +21,7 @@
 #                          this Mac's Eclipse Sync folder (or ECLIPSE_SYNC_DIR; ECLIPSE_SIMULATOR picks the device)
 #   ./run.sh --send-to <computer>   your Spaces, tabs, settings and the rest to Eclipse on another computer you can
 #                          ssh to (tools/send_to.py)
+#   ./run.sh --make-update-key      once: the key Linux updates are signed with (tools/sign_linux.py)
 #   ./run.sh <url>     open a link (in the already-running browser, if there is one)
 
 set -e
@@ -40,6 +41,7 @@ BUILD_APP=0
 RELEASE=0
 IOS=0
 SEND=0
+UPDATE_KEY=0
 TESTS=""
 PASS=()
 
@@ -66,6 +68,9 @@ for arg in "$@"; do
       ;;
     --send-to)
       SEND=1
+      ;;
+    --make-update-key)
+      UPDATE_KEY=1
       ;;
     --core)
       export ECLIPSE_CORE_ONLY=1
@@ -111,6 +116,9 @@ if [[ "$(cat "$VENV/.requirements-hash" 2>/dev/null)" != "$REQ_HASH" ]]; then
 fi
 
 cd "$SCRIPT_DIR"
+if (( UPDATE_KEY )); then
+  exec "$VENV/bin/python" tools/sign_linux.py --make-key
+fi
 if (( SEND )); then
   exec "$VENV/bin/python" tools/send_to.py "${PASS[@]}"
 fi

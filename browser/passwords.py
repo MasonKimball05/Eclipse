@@ -480,6 +480,7 @@ class Passwords(QObject):
             return
         if not _private(view):
             password_store.update(login["id"], last_used=time.time())
+        self.browser.site_asked(view.page(), "password" if with_password else "username", "given", QUrl(card.frame) if card.frame else None)
         self.close(card)
 
     def fill_code(self, card, login):

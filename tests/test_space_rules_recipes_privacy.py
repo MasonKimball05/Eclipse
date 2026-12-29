@@ -124,3 +124,27 @@ def test_the_same_time_twice_is_the_whole_day_and_a_site_is_let_through_whole():
     assert space_rules.on_schedule(rule, monday) and not space_rules.on_schedule(rule, monday + datetime.timedelta(days=1))
     assert space_rules.blocked_as(rule, "old.reddit.com") == space_rules.blocked_as(rule, "www.reddit.com") == "reddit.com"
     assert space_rules.blocked_as(rule, "notreddit.com") == "" == space_rules.blocked_as(rule, "")
+
+
+def test_what_a_site_asked_for_and_what_it_was_told(tmp_path):
+    from browser.privacy_report import asked_rows, asked_words, did_rows
+    log = PrivacyLog(tmp_path / "privacy_report.json")
+    for what, answer in (("Geolocation", "refused"), ("Geolocation", "refused"), ("Geolocation", "given"), ("password", "given"), ("app:zoommtg", "given")):
+        log.asked("shop.example", what, answer)
+    log.banner("shop.example")
+    log.tracker("news.example", "facebook.net")
+    log.save()
+    again = PrivacyLog(tmp_path / "privacy_report.json")
+    here = again.report("shop.example")
+    assert here["asked"]["Geolocation"] == {"given": 1, "refused": 2} and here["banners"] == 1 and not here["trackers"]
+    assert again.report("news.example")["asked"] == {} and again.report()["asked"] == here["asked"]
+    assert again.seen()["shop.example"] == {"total": 0, "asked": {"Geolocation", "password", "app:zoommtg"}}
+    rows = {r["name"]: r for r in asked_rows(here["asked"], {"MediaVideoCapture": "block", "Geolocation": "allow"})}
+    assert rows["Your location"]["said"] == "Given once, refused twice · Always allowed" and rows["Your location"]["given"] == "some"
+    assert rows["Your camera"] == {"name": "Your camera", "symbol": "video", "said": "Always refused", "yours": False, "given": "no"}
+    assert rows["Your password"]["yours"] and rows["To open another app (zoommtg: links)"]["given"] == "yes"
+    assert asked_words(0, 3) == "Refused 3 times"
+    did = [r["name"] for r in did_rows(here, True, 1)]
+    assert did == ["Answered 1 cookie banner", "Asks it not to sell or share your data", "Keeps 1 cookie for it"]
+    page = report_html(here, "shop.example", asked_rows(here["asked"]), did_rows(here, False, 0))
+    assert "What it asked for" in page and "What you gave it" in page and "Doesn&#x27;t ask it" in page and "internet address" in page

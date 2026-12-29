@@ -97,7 +97,8 @@ def test_googles_sign_in_alone_sees_the_engine_as_it_is(qapp, data_dir):
     google, docs = Request("https://accounts.google.com/v3/signin"), Request("https://docs.google.com/document/")
     blocker.interceptRequest(google)
     blocker.interceptRequest(docs)
-    assert google.headers == {b"User-Agent": engine.encode()} and docs.headers == {}
+    signal = {b"Sec-GPC": b"1"}  # (every site's: gpc.py)
+    assert google.headers == {**signal, b"User-Agent": engine.encode()} and docs.headers == signal
 
 
 # --- Files from elsewhere: another device's sync file, a download's new name ---------------------------------

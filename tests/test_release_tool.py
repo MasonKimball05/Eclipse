@@ -63,12 +63,29 @@ def test_publishing_finishes_a_draft_an_earlier_try_left(monkeypatch, tmp_path):
     monkeypatch.setattr(release, "run", lambda *args, **_: calls.append(args[:3]) or "")
     monkeypatch.setattr(release, "git", lambda *args: "abc123" if args[0] == "rev-parse" else "")
     monkeypatch.setattr(release, "draft_of", lambda tag: True)
+    monkeypatch.syspath_prepend(str(TOOLS))
+    import sign_linux
+    monkeypatch.setattr(sign_linux, "pack", lambda *_a: [])  # (its key's in the maker's Keychain, not here)
     release.publish(tmp_path / "Eclipse.zip", "202610281556", "2026.10.28", tmp_path / "missing.dmg")
     assert calls == [("gh", "release", "upload"), ("gh", "release", "edit")]
     calls.clear()
     monkeypatch.setattr(release, "draft_of", lambda tag: False)
     release.publish(tmp_path / "Eclipse.zip", "202610281556", "2026.10.28")
     assert calls == [("gh", "release", "create")]
+
+
+def test_publishing_sends_the_signed_source_along(monkeypatch, tmp_path):
+    release, calls = _release(), []
+    monkeypatch.setattr(release, "run", lambda *args, **_: calls.append(args) or "")
+    monkeypatch.setattr(release, "git", lambda *args: "abc123" if args[0] == "rev-parse" else "")
+    monkeypatch.setattr(release, "draft_of", lambda tag: False)
+    monkeypatch.syspath_prepend(str(TOOLS))
+    import sign_linux
+    asked = []
+    monkeypatch.setattr(sign_linux, "pack", lambda *a: asked.append(a) or [tmp_path / "source", tmp_path / "beside"])
+    release.publish(tmp_path / "Eclipse.zip", "202610281556", "26.1.11.0")
+    assert asked == [("abc123", "202610281556", "26.1.11.0", release.DIST)]
+    assert {tmp_path / "source", tmp_path / "beside"} <= set(calls[0])
 
 
 def test_versions_go_year_major_week_and_release_within_the_week():

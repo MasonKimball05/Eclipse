@@ -7,7 +7,7 @@ from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
                              QWidget)
 
-from . import brand, clean_links, prompts, storage
+from . import brand, clean_links, gpc, prompts, storage
 from .external_links import all_rules as external_rules, set_allowed as set_external
 from .permissions import set_capture_rule
 
@@ -48,6 +48,13 @@ class PrivacyPage:
         clean_box.setChecked(self.browser.store.settings.get(clean_links.SETTING, True))
         clean_box.toggled.connect(lambda on: (self.browser.store.settings.__setitem__(clean_links.SETTING, on),
                                               self.browser.store.schedule_save()))
+        signal_box = QCheckBox()  # (gpc.py)
+        signal_box.setChecked(gpc.on(self.store.settings))
+        signal_box.toggled.connect(blocker.set_privacy_signal)
+        awake, awake_box = self.browser.feature("stay_awake"), QCheckBox()
+        awake_box.setChecked(awake is not None and awake.on())
+        if awake is not None:
+            awake_box.toggled.connect(awake.set_on)
         self.block_box = QCheckBox()
         self.block_box.setChecked(blocker.enabled)
         self.block_box.toggled.connect(lambda on: on != blocker.enabled and self.browser.toggle_adblock())
@@ -101,7 +108,9 @@ class PrivacyPage:
                                                       "open other apps you've allowed or blocked. Removing one "
                                                       "means the site asks again. "
                                                       "Also in Site Controls (the shield in the URL pill).", None),
-                        perm_box]),
+                        perm_box,
+                        self._row("Let pages keep the screen on", "A recipe or a slideshow that asks can, while you're "
+                                  "looking at it. It ends as you leave the page.", awake_box)]),
             self._card([self._row("Block ads & trackers", "Requests to known ad and tracking domains from other "
                                                           "sites are canceled. YouTube ads are skipped.",
                                   self.block_box), lists_row,
@@ -112,6 +121,9 @@ class PrivacyPage:
                                                            "are allowed are left alone.", cookie_box),
                         self._row("Clean links", "Takes tracking tags (utm_source, fbclid, gclid…) off links "
                                                  "before they open, and off links you copy.", clean_box),
+                        self._row("Ask sites not to sell or share your data", "Tells every site so as you visit (Global "
+                                  "Privacy Control). Some states' laws have sites honor it. Applies to pages you open "
+                                  "from now on.", signal_box),
                         self._row("Videos wait for a click", "Video and sound don't start by themselves: nothing "
                                   "plays until you click it (muted background videos wait too).", self._autoplay_box()),
                         report_row]),

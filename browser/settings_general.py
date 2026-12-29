@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QGridLayout, QHBoxLayout, 
 
 import qtawesome as qta
 
-from . import brand, dark_pages, sidebar_native, spelling, verified
+from . import brand, dark_pages, email_links, sidebar_native, spelling, verified
 from .command_bar import SEARCH_ENGINES
 from .little import REUSE_SETTING
 from .settings_parts import _combo
@@ -287,6 +287,8 @@ class GeneralPage:
                        self.store.settings.get("external_links", "little"))
         links.currentIndexChanged.connect(lambda: self._setting("external_links", links.currentData()))
         self._mirror(links, lambda: self.store.settings.get("external_links", "little"))
+        mail = _combo([("app", "Your Email App"), ("gmail", "Gmail")], email_links.where(self.store.settings))
+        mail.currentIndexChanged.connect(lambda: self._setting(email_links.SETTING, mail.currentData()))
         reuse = QCheckBox()
         reuse.setChecked(bool(self.store.settings.get(REUSE_SETTING, False)))
         reuse.toggled.connect(lambda on: self._setting(REUSE_SETTING, on))
@@ -364,12 +366,17 @@ class GeneralPage:
         self.sync_status = QLabel()
         self.sync_status.setObjectName("Hint")
         self.sync_status.setWordWrap(True)
-        sync_row = self._row("Sync with your other Macs and PCs", "Spaces, their pinned tabs and folders, and "
-                             "Favorites, through iCloud Drive. Today's tabs aren't synced.", self.sync_box)
+        sync_row = self._row("Sync with your other computers", "Spaces, their pinned tabs and folders, and "
+                             "Favorites. Today's tabs aren't synced.", self.sync_box)
         sync_row.layout().itemAt(0).layout().addWidget(self.sync_status)
+        self.sync_place = _combo(self._sync_places(), self.store.settings.get("sync_dir") or "")
+        self.sync_place.currentIndexChanged.connect(self._choose_sync_place)
+        place_row = self._row("Sync through", ("A folder" if sys.platform == "linux" else "iCloud Drive, or a folder you choose") +
+                              " that something keeps the same on your other computers: another cloud drive's, or "
+                              "Syncthing's. Choose it on each one.", self.sync_place)
         tabs_row = self._feature_box("other_tabs", "List your tabs on your other computers", "Each computer's Today "
                                      "tabs, in ⌘T and the Library on the others, to open there. Goes through Sync; "
-                                     "turn it on on each one.", platforms=("darwin", "win32"), default=False)
+                                     "turn it on on each one.", platforms=("darwin", "win32", "linux"), default=False)
         self.sync_moons = QCheckBox()
         self.sync_moons.setChecked(self.store.settings.get("sync_moons") is True)
         self.sync_moons.toggled.connect(self._toggle_sync_moons)
@@ -383,10 +390,10 @@ class GeneralPage:
         self._mirror(self.sync_stars, lambda: self.store.settings.get("sync_constellations") is True)
         stars_row = self._row("Sync your Constellations too", "Their sources, quotations, kept texts and pieces of code. Not a code project's "
                               "folder, which Git is for, or what you've asked Claude. Turn it on on each one.", self.sync_stars)
-        sync_card = self._card([sync_row, moons_row, stars_row, tabs_row])
+        sync_card = self._card([sync_row, place_row, moons_row, stars_row, tabs_row])
         sync = self.browser.feature("sync")
-        if sync is None or (sys.platform == "linux" and not sync.can()):
-            sync_card.hide()  # (it goes through iCloud Drive, which Linux hasn't got)
+        if sync is None:
+            sync_card.hide()
 
         self.shortcut_list = QListWidget(self)  # (a parent from the start: shown, it's never a window of its own)
         self.shortcut_list.setObjectName("SettingsList")
@@ -410,6 +417,7 @@ class GeneralPage:
                                   "The next link from another app opens in it, and Back goes to the page before. One "
                                   "that's kept on top, playing sound, or has something typed in it is left alone.",
                                   reuse),
+                        self._row("Email links open in", "Where a new message starts when you click an address on a page.", mail),
                         self._row("Search engine", "Used by the command bar and Little windows.", engine),
                         spell_row, keep_row, handoff_row, spotlight_row, bus_row, saver_row, frames_row]),
             sync_card,

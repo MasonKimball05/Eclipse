@@ -28,7 +28,7 @@ from pathlib import Path
 from . import storage
 from .arc_import import HISTORY_IMPORT_LIMIT, _read_favicons, _read_history
 from .models import Folder, Space, Tab, walk_tabs
-from .password_store import CHROMIUM_BROWSERS, WINDOWS, profile_folders
+from .password_store import CHROMIUM_BROWSERS, LINUX, WINDOWS, profile_folders
 from .theme import PALETTE
 
 SAFARI = Path.home() / "Library" / "Safari"
@@ -180,8 +180,21 @@ def _copied(db: Path, scratch: Path) -> Path:
 # --- Firefox and the browsers built like it ---------------------------------------------------------------
 
 
-def firefox_folders(windows=WINDOWS, env=os.environ, home=None) -> dict[str, Path]:
+def firefox_folders(windows=WINDOWS, env=os.environ, home=None, linux=LINUX) -> dict[str, Path]:
     home = home or Path.home()
+    if linux and not windows:
+        config = Path(env.get("XDG_CONFIG_HOME") or home / ".config")
+
+        def place(old, new, snap, flatpak):  # (in the home folder till lately, now in ~/.config; or a Snap's or a Flatpak's own)
+            boxes = [home, *([home / "snap" / snap / "common"] if snap else []), home / ".var" / "app" / flatpak]
+            places = [box / name for box in boxes for name in (old, f".config/{new}", f"config/{new}")]
+            places.insert(1, config / new)
+            return next((p for p in places if (p / "profiles.ini").is_file()), places[0])
+        return {"Firefox": place(".mozilla/firefox", "mozilla/firefox", "firefox", "org.mozilla.firefox"),
+                "Zen": place(".zen", "zen", "", "app.zen_browser.zen"),
+                "LibreWolf": place(".librewolf", "librewolf/librewolf", "", "io.gitlab.librewolf-community"),
+                "Waterfox": place(".waterfox", "waterfox", "", "net.waterfox.waterfox"),
+                "Floorp": place(".floorp", "floorp", "", "one.ablaze.floorp")}
     base = Path(env.get("APPDATA") or home / "AppData" / "Roaming") if windows else home / "Library" / "Application Support"
     return {"Firefox": base / "Mozilla" / "Firefox" if windows else base / "Firefox", "Zen": base / "zen",
             "LibreWolf": base / "librewolf", "Waterfox": base / "Waterfox", "Floorp": base / "Floorp"}

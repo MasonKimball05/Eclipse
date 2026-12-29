@@ -1,5 +1,5 @@
-// The small windows: "Add this extension?" (and a userscript), the Privacy Report and Send Feedback. What each says
-// comes from Python (ext/install_dialog.py, privacy_report.py, feedback.py), which does what's pressed.
+// The small windows: "Add this extension?" (and a userscript) and Send Feedback. What each says
+// comes from Python (ext/install_dialog.py, feedback.py), which does what's pressed.
 
 import AppKit
 import SwiftUI
@@ -111,93 +111,6 @@ struct AddExtensionView: View {
     }
 
     private func words(_ text: String) -> Text { Text(verbatim: text) }
-}
-
-/// The Privacy Report: how many trackers were stopped, whose, and (for every site) where.
-struct PrivacyReportView: View {
-    @ObservedObject var model: PageModel
-
-    private var companies: [JSON] { model.state["companies"] as? [JSON] ?? [] }
-    private var sites: [JSON] { model.state["sites"] as? [JSON] ?? [] }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Privacy Report").font(.largeTitle.weight(.bold))
-                        Text(verbatim: model.string("where")).foregroundStyle(.secondary)
-                    }
-                    if !model.string("empty").isEmpty {
-                        VStack(spacing: 12) {
-                            Image(systemName: "checkmark.shield").font(.system(size: 42, weight: .light)).foregroundStyle(.tint).accessibilityHidden(true)
-                            Text(verbatim: model.string("empty")).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        }
-                        .frame(maxWidth: .infinity).padding(.vertical, 50)
-                    } else {
-                        HStack(alignment: .top, spacing: 12) {
-                            tile(model.string("total"), model.string("total_words"), "shield.lefthalf.filled")
-                            if !model.string("cleaned").isEmpty {
-                                tile(model.string("cleaned"), model.string("cleaned_words"), "link")
-                            }
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        list("Who tried to track you", companies)
-                        list("Sites that tried hardest", sites)
-                    }
-                }
-                .padding(.horizontal, 28).padding(.top, 36).padding(.bottom, 22)
-            }
-            Divider()
-            HStack {
-                Spacer()
-                Button("Close") { model.act("close") }.keyboardShortcut(.defaultAction).controlSize(.large)
-            }
-            .padding(.horizontal, 20).padding(.vertical, 14)
-        }
-        .background(.background)
-        .background { Button("") { model.act("close") }.keyboardShortcut(.cancelAction).hidden() }  // (Esc, too)
-    }
-
-    private func tile(_ number: String, _ words: String, _ symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Image(systemName: symbol).foregroundStyle(.tint).accessibilityHidden(true)
-            Text(verbatim: number).font(.system(size: 28, weight: .semibold, design: .rounded)).monospacedDigit()
-            Text(verbatim: words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.quaternary.opacity(0.5)))
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private func list(_ title: String, _ rows: [JSON]) -> some View {
-        if !rows.isEmpty {
-            let most = max(rows.compactMap { ($0["count"] as? NSNumber)?.doubleValue }.max() ?? 1, 1)
-            VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(.headline)
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    let count = (row["count"] as? NSNumber)?.doubleValue ?? 0
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(verbatim: row.str("name")).lineLimit(1)
-                            Text(verbatim: row.str("detail")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 12)
-                            Text(Int(count).formatted()).monospacedDigit().foregroundStyle(.secondary)
-                        }
-                        GeometryReader { g in
-                            Capsule().fill(.quaternary.opacity(0.5))
-                            Capsule().fill(.tint).frame(width: max(4, g.size.width * count / most))
-                        }
-                        .frame(height: 4).accessibilityHidden(true)
-                    }
-                    .help(row.str("detail"))
-                    .accessibilityElement(children: .combine)
-                }
-            }
-        }
-    }
 }
 
 /// Send Feedback: what happened, in your words, and the technical details if you leave them in (all of them readable).

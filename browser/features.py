@@ -19,7 +19,7 @@ import traceback
 FEATURE_MODULES = [
     "self_update", "move_to_applications", "arc_import", "welcome", "addresses", "cards", "member_card", "notes", "highlights", "read_later", "constellations", "listen", "other_tabs", "passkey_sync", "easel", "gestures", "page_drag", "now_playing", "media_control", "upnext",
     "integrations_ui", "github_status", "live_folder_dialog", "boosts", "claude_feature", "page_chat",
-    "handoff", "sync", "scripting", "linux_bus", "spotlight", "power_saver", "memory_saver", "low_memory", "limit_frames", "privacy_report", "space_rules", "focus", "recipes", "umbra",
+    "handoff", "sync", "scripting", "linux_bus", "spotlight", "power_saver", "memory_saver", "low_memory", "limit_frames", "privacy_report", "space_rules", "focus", "recipes", "umbra", "stay_awake",
     "page_watch", "site_mute", "download_arc", "web_panel", "pdf_markup", "ext.ui", "top_bar", "space_name", "search_panel", "downloads_button", "moons", "since", "where",
     "advanced",
 ]
@@ -128,6 +128,9 @@ class Feature:
         """A page said something on the console meant for the browser (from a script of the feature's own, in
         its own isolated world). True: it was for this feature."""
         return False
+
+    def site_asked(self, site, what, answer):
+        """A site asked for something, and what it was told (site_asks.py). Never a private window's."""
 
     def view_for(self, tab):
         """A view of a tab that isn't a web page (a note's editor, an easel), or None."""

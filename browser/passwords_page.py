@@ -298,7 +298,7 @@ def settings_page(settings):
         needs = ("Turn on Sync in General first." if engine is None or not engine.on() else
                  "Set a recovery PIN first: they're locked with it." if not recovery.is_set() else
                  "Enter your recovery PIN with Recover… first." if recovery.needs_entering() else
-                 "Turn it on on each one. A copy locked with your recovery PIN goes in your iCloud Drive: anyone who got "
+                 "Turn it on on each one. A copy locked with your recovery PIN goes where Sync does: anyone who got "
                  "hold of it could keep guessing at the PIN, so use a long one.")
         rows = [settings._row("Sync passkeys with your other computers", needs, box)]
         if feature.on() and feature.locked:

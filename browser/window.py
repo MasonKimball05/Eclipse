@@ -302,6 +302,12 @@ class MainWindow(SpaceSwitching, SplitTabs, PageDownloads, Audio, WebViews, TabO
                     raise
                 log_exception(type(error), error, error.__traceback__)  # (the others still get to finish up)
 
+    def site_asked(self, page, what, answer, origin=None):
+        """A page (or a frame in it, of `origin`) asked for something, or was given it: for the privacy report."""
+        url = origin or page.url()
+        if url.scheme() in ("http", "https") and not page.profile().isOffTheRecord():
+            self.emit("site_asked", url.host(), what, answer)
+
     def gather(self, hook, *args) -> list:
         """What every feature has to add (a Feature hook that returns a list)."""
         found = []

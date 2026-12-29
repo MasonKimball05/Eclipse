@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolic
 
 import qtawesome as qta
 
-from . import macos, motion, password_store, prompt_fit, prompt_keys, webengine
+from . import email_links, macos, motion, password_store, prompt_fit, prompt_keys, webengine
 from .permissions import origin_key
 
 SETTING = "external_apps"  # {origin: [schemes it may open without asking]}
@@ -193,18 +193,25 @@ class ExternalLinks(QObject):
         now = time.monotonic()
         if now - self._declined.get((id(view), scheme), -1e9) < QUIET_AFTER_CANCEL:
             return  # (you just said no: a page asking again and again doesn't bring the card back)
-        app = macos.app_for_url(url.toString())
-        if app is None:
-            getattr(owner, "toast", self.browser.toast)(f"No app on this Mac opens “{url.scheme()}:” links")
-            return
         origin = origin_key(page.url())
         private = page.profile().isOffTheRecord()
         # (a window a page opened isn't the site's own: the page that opened it can send it anywhere, an app's link
         # included, and with the site's Always Allow that opened the app with no card: zoom.us opened, then its link)
         own = main_frame and not redirect and not getattr(page, "opened_by_a_page", False)
+        # An email link, with Gmail chosen: a tab, no app, so nothing to ask. (A private window's isn't for a tab beside)
+        if own and not private and email_links.where(self.browser.store.settings) == "gmail" and (compose := email_links.gmail(url)):
+            if now - self._opened.get(id(view), -1e9) >= ALLOWED_GAP:
+                self._opened[id(view)] = now
+                self.browser.open_url(compose)
+            return
+        app = macos.app_for_url(url.toString())
+        if app is None:
+            getattr(owner, "toast", self.browser.toast)(f"No app on this Mac opens “{url.scheme()}:” links")
+            return
         if own and not private and allowed(self.browser.store.settings, origin, scheme):
             if now - self._opened.get(id(view), -1e9) >= ALLOWED_GAP:
                 self._opened[id(view)] = now
+                self.browser.site_asked(page, f"app:{scheme}", "given")
                 QDesktopServices.openUrl(url)
             return
         prompt = self._prompts.get(id(view))
@@ -242,7 +249,9 @@ class ExternalLinks(QObject):
                 set_allowed(self.browser.store.settings, prompt.origin, prompt.url.scheme().lower(), True)
                 self.browser.store.schedule_save()
             QDesktopServices.openUrl(prompt.url)
+            self.browser.site_asked(prompt.view.page(), f"app:{prompt.url.scheme().lower()}", "given")
         else:
+            self.browser.site_asked(prompt.view.page(), f"app:{prompt.url.scheme().lower()}", "refused")
             self._declined[(id(prompt.view), prompt.url.scheme().lower())] = time.monotonic()
         self._close(id(prompt.view))
 

@@ -113,7 +113,21 @@ def test_the_privacy_report(window):
             assert state["total"] == "89" and state["companies"][0]["name"] == "Google" and state["companies"][0]["count"] == 63
             assert state["cleaned"] == "1" and [s["name"] for s in state["sites"]] == ["news.example", "shop.example"]
             assert next(c for c in state["companies"] if c["name"] == "x.example")["detail"] == ""  # (not its name twice)
+            assert [s["name"] for s in state["list"]] == ["news.example", "shop.example"] and state["chosen"] == ""
+            log.asked("news.example", "Geolocation", "refused")
+            log.asked("news.example", "awake", "given")
+            log.asked("news.example", "password", "given")
+            log.banner("news.example")
             _shot(shown.page, f"report_{mode}")
+            shown._act("pick", {"site": "news.example"})
+            state = shown.page.state()
+            assert state["chosen"] == "news.example" and state["total"] == "63" and len(state["asked"]) == 2 and len(state["gave"]) == 1
+            assert state["asked"][0]["given"] == "yes" and state["asked"][1]["given"] == "no" and state["sites"] == []
+            shown.page.press("close")
+            assert wait_until(lambda: not shown.page.is_open(), 3)
+            shown = feature.show("news.example")  # (as from the site's own menu)
+            assert shown.page.state()["chosen"] == "news.example"
+            _shot(shown.page, f"report_site_{mode}")
             shown.page.press("close")
             assert wait_until(lambda: not shown.page.is_open(), 3)
     finally:

@@ -27,7 +27,7 @@ from PyQt6.QtCore import QTimer, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWebEngineCore import QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor
 
-from . import clean_links, cookies, site_quirks, storage, webengine
+from . import clean_links, cookies, gpc, site_quirks, storage, webengine
 from .sites import YOUTUBE_BAIT, YOUTUBE_CSS, YOUTUBE_PRUNER, YOUTUBE_SKIPPER
 
 BLOCK_LISTS = {
@@ -318,6 +318,8 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
     extension_rules = None
 
     def interceptRequest(self, info):
+        if gpc.on(self.store.settings) and info.requestUrl().scheme() in ("http", "https"):
+            info.setHttpHeader(gpc.HEADER, b"1")
         agent = site_quirks.user_agent_for(info.requestUrl().host())
         if agent is not None:
             info.setHttpHeader(b"User-Agent", agent.encode())  # (Google's sign-in: see site_quirks.py)
@@ -344,6 +346,11 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
             if self.reports:
                 self.tracker_blocked.emit(first_party, _site(info.requestUrl().host()))
 
+    def set_privacy_signal(self, on):
+        self.store.settings[gpc.SETTING] = on
+        self.store.schedule_save()
+        self.install_scripts()
+
     def install_scripts(self):
         for profile in self.profiles:
             self._install_scripts(profile)
@@ -359,6 +366,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
 
     def _install_scripts(self, profile):
         """(Re)install the page scripts, with the current on/off state and allowed sites baked in."""
+        gpc.install(profile, self.store.settings)
         cookies.install(profile, self.reject_cookies, self.allowed_sites)  # banners: on even if ads are allowed
         scripts = profile.scripts()
         for old in scripts.find("eclipse-adblock"):

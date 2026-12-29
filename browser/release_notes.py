@@ -48,6 +48,14 @@ KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed
 NOTES = """
 # 26.1.11.0
 ## General
++ **The Privacy Report shows what each site asked for**: your location, camera, password and the rest, and whether it got
+  it, beside what Eclipse blocked, cleaned up and turned down there. Pick a site on the left.
++ Eclipse asks sites not to sell or share your data, with the signal some US states make them honor (Global Privacy
+  Control). Settings → Privacy turns it off.
++ Email links can open in Gmail: Settings → General → Email links open in.
++ A page can keep the screen on while you're looking at it, as a recipe or a workout timer asks to. Settings → Privacy
+  turns it off.
++ Sync can go through a folder you choose instead of iCloud Drive, such as another cloud drive's: Settings → General.
 ! A screenshot of a whole page could lose a section's heading, on sites where headings stick to the top as you scroll.
 + [mine] **Open Repo in Umbra**: a terminal in a repo you've cloned, from its tab's menu, its page's or ⌘T. A code
   Constellation has it for its own repo.

@@ -17,6 +17,7 @@ from . import webengine
 
 SCRIPT_NAME = "eclipse-cookie-banners"
 SETTING = "reject_cookie_banners"
+CALL = "\u2063pb-banner"  # (webview.py's BANNER_CALL: one was turned down, for the privacy report)
 
 # Each consent tool's own "reject" button
 KNOWN_BUTTONS = [
@@ -90,7 +91,7 @@ SOURCE = r"""
       if (host.shadowRoot) out.push(host.shadowRoot);
     return out;
   };
-  const press = (el) => { clicks++; el.click(); };
+  const press = (el) => { if (!clicks++) console.debug(%(call)s); el.click(); };
   const attempt = () => {
     if (clicks >= 3) return true;
     for (const root of roots()) {
@@ -129,7 +130,7 @@ SOURCE = r"""
 
 def script(allowed_sites) -> webengine.Script:
     source = SOURCE % {"allowed": json.dumps(sorted(allowed_sites)), "known": json.dumps(KNOWN_BUTTONS),
-                       "labels": json.dumps(REJECT_LABELS)}
+                       "labels": json.dumps(REJECT_LABELS), "call": json.dumps(CALL)}
     # Sourcepoint, TrustArc and others show theirs in a frame
     s = webengine.script(SCRIPT_NAME, source, when=webengine.WHEN_READY, frames=True)
     return s

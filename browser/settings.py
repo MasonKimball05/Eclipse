@@ -5,10 +5,11 @@
 
 import sys
 import time
+from pathlib import Path
 
 import qtawesome as qta
 from PyQt6.QtCore import QRect, QSize, Qt, QTimer
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import brand, macos, passwords_page, prompts, shortcuts, storage, tab_titles
@@ -22,6 +23,7 @@ from .settings_privacy import PrivacyPage
 from .settings_organize import OrganizePages
 from .settings_shortcuts import ShortcutsPage
 
+NO_ICLOUD = "Choose a folder for it below first."
 ARCHIVE_CHOICES = [(12, "12 hours"), (24, "1 day"), (24 * 7, "7 days"), (24 * 30, "30 days"), (0, "Never")]
 SLEEP_CHOICES = [(15, "15 minutes"), (30, "30 minutes"), (60, "1 hour"), (240, "4 hours"), (0, "Never")]
 DEFAULT_SLEEP_MINUTES = 60
@@ -448,7 +450,9 @@ class SettingsWindow(ShortcutsPage, OrganizePages, PrivacyPage, GeneralPage, Fad
             return ""
         from . import sync as module  # (a feature's: only once it's known to be here)
         if module.sync_folder() is None:
-            return "Turn on iCloud Drive (System Settings → your name → iCloud) to sync."
+            if module.chosen() is not None:
+                return f"{module.chosen()} isn't here now, so nothing's synced."
+            return NO_ICLOUD if sys.platform == "linux" else "Turn on iCloud Drive (System Settings → your name → iCloud) to sync."
         if not self.store.settings.get("sync"):
             return ""
         engine = feature.sync
@@ -463,31 +467,80 @@ class SettingsWindow(ShortcutsPage, OrganizePages, PrivacyPage, GeneralPage, Fad
             return
         from . import sync as module
         if on and module.sync_folder() is None:
-            prompts.tell(self, "Sync", "Sync goes through iCloud Drive, which isn't on. Turn it on in "
-                         "System Settings → your name → iCloud → iCloud Drive, then try again.")
+            prompts.tell(self, "Sync", f"{module.chosen()} isn't here now. Choose another folder, or try again once it is."
+                         if module.chosen() is not None else NO_ICLOUD if sys.platform == "linux" else
+                         "Sync goes through iCloud Drive, which isn't on. Turn it on in System Settings → your name → iCloud → "
+                         "iCloud Drive, or choose a folder of your own for it here, then try again.")
             self.sync_box.setChecked(False)
             return
         if on:
+            if feature.sync.alone():
+                self._show_sync(False)  # (until it's answered)
+
+                def first_here(index):
+                    if index == 0:
+                        self._show_sync(True)
+                        self._sync_on(feature, True)
+                prompts.choose(self, "Sync", "Is this the first computer to sync here?", ["Start Here"], first_here,
+                               detail="There's nothing from another computer in that folder yet. If one already syncs there, "
+                               "cancel and wait for its files to come: started before they do, this computer's Favorites "
+                               "would take the place of that one's.")
+                return
             first = feature.sync.first_look()
             if first is not None:
-                self.sync_box.blockSignals(True)
-                self.sync_box.setChecked(False)  # (until it's answered)
-                self.sync_box.blockSignals(False)
+                self._show_sync(False)  # (until it's answered)
 
                 def chosen(index):
                     if index == 1:
                         feature.sync.adopt()
                     else:
                         feature.sync.combine()  # (their Favorites and order with these, not replaced by them)
-                    self.sync_box.blockSignals(True)
-                    self.sync_box.setChecked(True)
-                    self.sync_box.blockSignals(False)
+                    self._show_sync(True)
                     self._sync_on(feature, True)
                 prompts.choose(self, "Sync", f"{first['name']} already syncs its Spaces: "
                                f"{', '.join(first['spaces'][:6])}.", ["Keep Both", f"Use {first['name']}'s"], chosen,
                                detail="Use its Spaces here (yours are kept in a backup), or keep both sets?")
                 return
         self._sync_on(feature, on)
+
+    def _show_sync(self, on):
+        self.sync_box.blockSignals(True)
+        self.sync_box.setChecked(on)
+        self.sync_box.blockSignals(False)
+
+    def _sync_places(self) -> list:
+        if self.browser.feature("sync") is None:
+            return []
+        from . import sync as module
+        mine = module.chosen()
+        none = [("", "iCloud Drive")] if sys.platform != "linux" else [] if mine else [("", "Not Chosen Yet")]
+        return [*none, *([(str(mine), mine.name or str(mine))] if mine else []), ("choose", "Choose a Folder…")]
+
+    def _choose_sync_place(self):
+        """The folder Sync goes through: iCloud Drive's, or one of yours."""
+        from . import sync as module
+        feature, asked = self.browser.feature("sync"), self.sync_place.currentData()
+        now = str(module.chosen() or "")
+        if asked == "choose":
+            asked = QFileDialog.getExistingDirectory(self, "Sync Through", now or str(Path.home())) or now
+            if asked != now and Path(asked).name == module.FOLDER:
+                asked = str(Path(asked).parent)  # (the one it makes there, picked itself)
+        if asked != now:
+            was_on = self.sync_box.isChecked()
+            if was_on:
+                self._show_sync(False)
+                self._sync_on(feature, False)  # (your tabs' list and passkeys go from the old one, as when it's turned off)
+            feature.sync.move(asked or None)
+            if was_on:
+                self._toggle_sync(True)  # (asked again whose Spaces to use, if there are others' there)
+        self.sync_place.blockSignals(True)
+        self.sync_place.clear()
+        for data, label in self._sync_places():
+            self.sync_place.addItem(label, data)
+        self.sync_place.setCurrentIndex(max(0, self.sync_place.findData(asked)))
+        self.sync_place.blockSignals(False)
+        self.sync_status.setText(self._sync_text())
+        self.sync_status.setVisible(bool(self.sync_status.text()))
 
     def _sync_on(self, feature, on):
         self._setting("sync", on)

@@ -754,7 +754,8 @@ def publish(archive: Path, build: str, version: str, dmg: Path | None = None, co
     commit = commit or git("rev-parse", "HEAD")  # (tagged at the commit it was built from)
     # (unseen on the page: an Eclipse on an older Mac is told, rather than offered one it can't open: release_update.py)
     told = release_notes() + (f"\n\n<!-- needs macOS {minimum} -->" if minimum else "")
-    files = [archive, *([dmg] if dmg and dmg.exists() else [])]
+    from sign_linux import pack
+    files = [archive, *([dmg] if dmg and dmg.exists() else []), *pack(commit, build, version, DIST)]
     print(f"Publishing {tag} on GitHub…")
     if draft_of(tag):  # (an earlier try stopped partway, its upload cut off: that draft's finished, not doubled)
         print("Finishing the draft an earlier try left (uploading again)…")

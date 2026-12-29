@@ -4,7 +4,6 @@ import os
 import socket
 import subprocess
 import sys
-import time
 
 import pytest
 
@@ -31,27 +30,30 @@ def test_the_list_umbra_keeps(tmp_path):
 
 
 def test_only_a_projects_folder_counts(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(umbra, "home", tmp_path.resolve)
     for name in ("code/site", "Library/Containers/x", ".config/y"):
         (tmp_path / name).mkdir(parents=True)
     assert umbra.a_projects(str(tmp_path / "code/site"))
     assert not any(umbra.a_projects(str(p)) for p in (tmp_path, tmp_path / "Library/Containers/x", tmp_path / ".config/y", tmp_path / "gone", "/", "/usr"))
 
 
+# (not http.server: it looks its computer's name up before it listens, which took longer than the test on GitHub's Macs)
+LISTENS = "import socket, sys, time; s = socket.create_server(('127.0.0.1', int(sys.argv[1]))); print('listening', flush=True); time.sleep(60)"
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="asks macOS's lsof")
 def test_the_folder_a_server_was_started_in(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(umbra, "home", tmp_path.resolve)
     site = tmp_path / "my site"
     site.mkdir()
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = str(free.getsockname()[1])
     assert umbra.running_from(port) == ""
-    server = subprocess.Popen([sys.executable, "-m", "http.server", port, "--bind", "127.0.0.1"], cwd=site, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    server = subprocess.Popen([sys.executable, "-c", LISTENS, port], cwd=site, stdout=subprocess.PIPE)
     try:
-        end = time.monotonic() + 10
-        while not (found := umbra.running_from(port)) and time.monotonic() < end:
-            time.sleep(0.05)
+        assert server.stdout.readline().strip() == b"listening"
+        found = umbra.running_from(port)
         assert found and os.path.samefile(found, site)
     finally:
         server.kill()
@@ -71,6 +73,16 @@ def test_a_command_as_its_selected():
     ("ls\ue000", False), ("ls\U000e0041", False), ("ls\ufe0f", False), ("ls\u034f", False), ("ls\u180b", False), ("ls\U000e0101", False)])
 def test_nothing_you_couldnt_see_is_sent(command, sent):
     assert bool(umbra.wont_send(command)) is not sent
+
+
+@pytest.mark.parametrize("command, together", [
+    ("cd app\nnpm install && npm start", False), ("# don't skip this\nls", False), ("echo 'a | b' \"c && d\"", False), ("grep x <<< \"$a\"", False),
+    ("for f in *; do echo $f; done\nls", False), ("if [ -f a ]; then rm a; fi", False), ("git commit -m \"if it's done\"", False),
+    ("f() { ls; }", False), ("echo a#b (c)", False), ("echo it\\'s", False), ("make for-me\nnpm run done", False), ("ls # what's here", False),
+    ("docker run \\\n  -p 80:80 x", True), ("ls |\ngrep a", True), ("a &&\nb", True), ("a ||\nb", True), ("cat <<EOF\nhi\nEOF", True), ("echo 'a\nb'", True),
+    ("if true\nthen ls\nfi", True), ("for f in *; do\n  ls\ndone", True), ("f() {\n  ls\n}", True), ("(cd a\nls)", True), ("ls \\", True)])
+def test_lines_that_only_work_together_arent_sent(command, together):
+    assert umbra.needs_all(command) is together and bool(umbra.wont_send(command)) is together
 
 
 def test_the_link_says_where_its_from_and_no_more():

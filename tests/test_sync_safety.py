@@ -448,3 +448,71 @@ def test_a_backup_with_odd_spaces_is_still_described(tmp_path, spaces):
         made.writestr("backup.json", json.dumps({"format": backup.FORMAT}))
         made.writestr("session.json", json.dumps({"spaces": spaces}))
     assert backup.describe(tmp_path / "o.zip")["tabs"] == 0
+
+
+# --- Through a folder you choose ------------------------------------------------------------------------------
+
+@pytest.fixture
+def mine(make, tmp_path, monkeypatch):
+    """`make`, with a folder of yours instead of iCloud Drive's."""
+    monkeypatch.delenv("ECLIPSE_SYNC_DIR")
+    monkeypatch.setattr(sync, "icloud", lambda: tmp_path / "cloud")
+    monkeypatch.setattr(sync, "_chosen", None)
+    (tmp_path / "Shared").mkdir()
+
+    def made(name):
+        computer = make(name)
+        computer.here()
+        computer.sync.move(str(tmp_path / "Shared"))
+        return computer
+    return made
+
+
+def test_two_computers_through_a_folder_of_yours(mine, tmp_path):
+    a = mine("a")
+    assert a.sync.alone()  # (nothing there yet: it's asked whether it's the first)
+    a.look()
+    assert a.file.parent == tmp_path / "Shared" / sync.FOLDER and not any((tmp_path / "cloud").iterdir())
+    b = mine("b")
+    assert not b.sync.alone() and b.sync.first_look() is not None
+    b.sync.adopt()
+    a.pin(KEEP)
+    settle(a, b)
+    assert KEEP in b.pinned()
+
+
+def test_a_folder_thats_gone_isnt_made_again_or_replaced_by_iclouds(mine, tmp_path):
+    a = mine("a")
+    a.look()
+    (tmp_path / "Shared").rename(tmp_path / "Unplugged")
+    assert sync.sync_folder() is None and not a.sync.on()
+    a.sync.run()
+    assert not (tmp_path / "Shared").exists() and not any((tmp_path / "cloud").iterdir())
+
+
+def test_moving_to_another_folder_starts_again_there(mine, tmp_path):
+    a = mine("a")
+    a.look()
+    device = a.sync.state["device"]
+    (tmp_path / "Other").mkdir()
+    a.sync.move(str(tmp_path / "Other"))
+    assert a.sync.state["known"] == {} and a.sync.state["device"] == device and a.sync.alone()
+    a.sync.move(None)
+    assert sync.sync_folder() == tmp_path / "cloud" / sync.FOLDER and not a.sync.alone()
+
+
+def test_a_backup_from_another_computer_is_another_device():
+    sent = {"device": "theirs", "machine": "A-MAC", "known": {}, "deleted": {}, "claim": ["favorites", "space:x"]}
+    here = sync.own_state(dict(sent), "this-one")
+    assert here["device"] != "theirs" and sync.own_state(dict(sent), "A-MAC")["device"] == "theirs"
+
+
+def test_what_was_sent_here_long_ago_doesnt_win_in_a_folder_chosen_now(mine):
+    """--send-to puts a backup in, and a backup claims its Spaces as a change made now: not over what's been done since."""
+    a = mine("a")
+    a.look()
+    b = mine("b")
+    b.sync.state["claim"] = ["favorites", *(f"space:{s.id}" for s in b.store.spaces)]
+    b.here()
+    b.sync.move(str(sync.chosen()))
+    assert "claim" not in b.sync.state

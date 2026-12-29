@@ -99,7 +99,7 @@ def test_a_repo_opens_in_umbra_by_its_folder_whatever_its_called():
         url = umbra_url(folder)
         assert (url.scheme(), url.host()) == ("umbra", "open")
         # (the folder, and nothing a name could add to the link)
-        assert parse_qsl(url.query(QUrl.ComponentFormattingOption.FullyEncoded), separator="&") == [("folder", folder)]
+        assert parse_qsl(url.query(QUrl.ComponentFormattingOption.FullyEncoded), separator="&") == [("folder", os.path.abspath(folder))]
 
 
 def test_repo_radar(tmp_path):

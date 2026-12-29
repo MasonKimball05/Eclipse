@@ -11,7 +11,7 @@ from PyQt6.QtCore import QPoint, QRect, QSize, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QApplication, QFileDialog
 
-from . import clean_links, macos, screenshots, webengine
+from . import clean_links, email_links, macos, screenshots, webengine
 from .downloads import reveal_in_finder, ytdlp_settings
 from .models import walk_tabs
 from .page_actions import markdown_link, safe_filename
@@ -137,7 +137,9 @@ class PageActions:
 
         def email():
             mail = "mailto:?" + urlencode({"subject": title, "body": link}, quote_via=quote)
-            if not QDesktopServices.openUrl(QUrl(mail)):
+            if email_links.where(self.store.settings) == "gmail":
+                self.open_url(email_links.gmail(QUrl(mail)))
+            elif not QDesktopServices.openUrl(QUrl(mail)):
                 self.toast("There's no app here for email")
         menu = self._menu()
         self._act(menu, "ph.link", "Copy Link", copy)

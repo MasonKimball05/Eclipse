@@ -144,6 +144,28 @@ def power_mode() -> str | None:
     return None
 
 
+def _screen_saver(method, *values) -> list | None:
+    from PyQt6.QtDBus import QDBusConnection, QDBusMessage
+    call = QDBusMessage.createMethodCall("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", method)
+    call.setArguments(list(values))
+    said = QDBusConnection.sessionBus().call(call, timeout=500)
+    return said.arguments() if said.type() == QDBusMessage.MessageType.ReplyMessage else None
+
+
+def keep_screen_on(why: str) -> int | None:
+    """The screen neither dims nor locks till let_screen_sleep() is given what this gives (None: this desktop hasn't got that)."""
+    said = _screen_saver("Inhibit", "Eclipse", why)
+    return said[0] if said else None
+
+
+def let_screen_sleep(held: int):
+    from PyQt6.QtCore import QMetaType
+    from PyQt6.QtDBus import QDBusArgument
+    number = QDBusArgument()  # (said to be unsigned: a Python number goes as one with a sign, and is refused)
+    number.add(held, QMetaType.Type.UInt.value)
+    _screen_saver("UnInhibit", number)
+
+
 class _Event(ctypes.Structure):  # (XClientMessageEvent, in as much room as any X event takes)
     _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),
                 ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong), ("format", ctypes.c_int),

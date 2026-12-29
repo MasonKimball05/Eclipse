@@ -1,15 +1,20 @@
 # Updates for Eclipse on Linux: the same releases as on a Mac, from GitHub (release_update.py), as their source, which is
 # what Eclipse runs from there (a folder with run-linux.sh in it and its Python in .venv).
 #
-# A release's source is what GitHub packs for its tag. It comes over a checked connection to GitHub and from nowhere else;
-# there's no signature to check, as macOS does. Before it's put in:
+# A release's source is a file of its own on GitHub, with a small one beside it saying which build it is and its checksum,
+# signed with the maker's key (update_key.py has the public half; tools/sign_linux.py makes both). One that isn't signed, or
+# is for another build, or whose source isn't the one signed for, is never put in, whoever put it on GitHub. (With no key in
+# update_key.py yet, it's what GitHub packs for the release's tag, with only the connection to GitHub checked.)
+# Before it's put in:
 #   - it's unpacked out of the way (.update, in Eclipse's folder), with nothing in it reaching outside
 #   - what it needs is installed beside it if that's changed, in a .venv of its own: the one you're using isn't touched
 #   - it's opened far enough to see that it can be
 # It goes in once Eclipse has quit, by renaming and nothing else: nothing's deleted, what it replaces waits in .update till
 # the new one has run a while. If it doesn't start, the old one's put back. Anything else in the folder is left alone.
 
+import base64
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -19,10 +24,11 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from . import net, release_update
+from . import net, release_update, update_key
 from .release_update import Canceled, Failed
 
 SOURCE = f"https://github.com/{release_update.REPOSITORY}/archive/refs/tags/{{tag}}.tar.gz"
+ARCHIVE, SIGNED, FORMAT = "Eclipse-linux.tar.gz", "Eclipse-linux.json", "eclipse-linux-update-1"
 BUILD = re.compile(r"\(build (\d{12})\)")
 NEEDED = ("main.py", "run-linux.sh", "requirements.txt", "browser/app.py", "browser/linux_update.py")
 STARTED = "started"  # (in .update: the new copy writes it once it's been running a few seconds)
@@ -57,6 +63,29 @@ def version_of(home: Path) -> tuple:
     return _number(found.group(1)) if found else ()
 
 
+def checked(beside, build: int, keys=None) -> dict:
+    """What the file beside a release's source says of it, once its signature's been checked. ValueError if it's not to be trusted."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    try:
+        said, signature = beside["signed"].encode(), base64.b64decode(beside["signature"], validate=True)
+    except (TypeError, KeyError, AttributeError, ValueError):
+        raise ValueError("it isn't signed") from None
+    for key in update_key.KEYS if keys is None else keys:
+        try:
+            Ed25519PublicKey.from_public_bytes(base64.b64decode(key)).verify(signature, said)
+            break
+        except InvalidSignature:
+            continue
+    else:
+        raise ValueError("its signature isn't Eclipse's")
+    of = json.loads(said)
+    # (an old release's own files, put on a newer one, are signed too)
+    if of.get("format") != FORMAT or of.get("build") != build or not re.fullmatch(r"[0-9a-f]{64}", str(of.get("sha256"))):
+        raise ValueError("its signature is for something else")
+    return of
+
+
 def inspect(home: Path, fetch=release_update._fetch_json) -> dict:
     """Like release_update.inspect."""
     from .shortcuts import for_here
@@ -76,6 +105,19 @@ def inspect(home: Path, fetch=release_update._fetch_json) -> dict:
              "subjects": release_update.notes(body), "notes": body[:6000]}
     if not os.access(home, os.W_OK):
         return {**found, "state": "blocked", "reason": f"This account can't change {home}."}
+    if update_key.KEYS:
+        assets = {a.get("name"): a for a in release.get("assets") or [] if isinstance(a, dict)}
+        if ARCHIVE not in assets or SIGNED not in assets:
+            return {**found, "state": "blocked", "reason": "This update isn't signed, so Eclipse won't put it in."}
+        try:
+            beside = fetch(assets[SIGNED]["browser_download_url"])
+        except Exception as error:
+            return {"state": "unavailable", "reason": f"Couldn't reach GitHub: {net.describe(error)}."}
+        try:
+            of = checked(beside, build)
+        except ValueError as why:
+            return {**found, "state": "blocked", "reason": f"This update can't be trusted ({why}), so Eclipse won't put it in."}
+        found.update(url=assets[ARCHIVE]["browser_download_url"], size=int(of.get("size") or 0), sha256=of["sha256"])
     return {**found, "state": "available"}
 
 
@@ -144,6 +186,9 @@ def prepare(download, home: Path) -> tuple[Path | None, str]:
         download.fetch()
         download.check()
         download.phase = "unpacking"
+        if update_key.KEYS and hashlib.sha256(archive.read_bytes()).hexdigest() != download.found.get("sha256"):
+            archive.unlink(missing_ok=True)
+            return None, "What came isn't what was signed for, so it wasn't put in. Try again in a while."
         new = unpack(archive, folder)
         archive.unlink(missing_ok=True)
         download.check()

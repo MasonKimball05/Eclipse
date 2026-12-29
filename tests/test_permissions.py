@@ -64,7 +64,8 @@ def test_a_new_question_on_the_card_waits_and_only_what_was_shown_is_answered(qa
     host = QWidget()
     view = QWidget(host)
     view.page = lambda: SimpleNamespace(profile=lambda: SimpleNamespace(isOffTheRecord=lambda: False))
-    browser = SimpleNamespace(store=SimpleNamespace(settings={}, schedule_save=lambda: None),
+    told = []
+    browser = SimpleNamespace(store=SimpleNamespace(settings={}, schedule_save=lambda: None), site_asked=lambda *a, **_: told.append(a[1:3]),
                               theme=SimpleNamespace(accent=QColor("#7c5cff"), accent_text=QColor("#9d85ff"), panel_text=QColor("#ffffff")),
                               content=host)
     manager = perms.PermissionManager.__new__(perms.PermissionManager)
@@ -84,7 +85,7 @@ def test_a_new_question_on_the_card_waits_and_only_what_was_shown_is_answered(qa
     manager._waiting[id(view)].append((view, camera))  # (asked just as you go to click)
     manager.answer(prompt, True)
     assert notifications.answer == "granted" and camera.answer is None  # the camera waits for its own card
-    assert "camera" not in str(browser.store.settings)
+    assert "camera" not in str(browser.store.settings) and [answer for _what, answer in told] == ["given"]
     # It moves about in itself: still asking. To another site: the question's gone with the page that asked it
     from PyQt6.QtCore import QUrl
     manager._waiting[id(view)] = [(view, Request(T.Geolocation))]

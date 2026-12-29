@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PyQt6 import sip
 from PyQt6.QtCore import QFileInfo, QObject, QPointF, QRectF, QSize, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QAbstractButton, QFileDialog, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 import qtawesome as qta
@@ -62,7 +62,7 @@ def sources(window) -> list[dict]:
             source["what"] = "History"
             if name == "Dia":
                 source["note"] = "Dia locks its pinned tabs with a key of its own, so they can't come over."
-        if password_store.WINDOWS:
+        if password_store.WINDOWS or password_store.LINUX:
             source["note"] = _exported(name)
         found.append(source)
     for name in browser_import.firefox_installed():
@@ -86,6 +86,9 @@ def sources(window) -> list[dict]:
     return found
 
 
+LINUX_ICONS = {"Chrome": ("google-chrome", "com.google.Chrome"), "Brave": ("brave-browser", "brave-desktop", "com.brave.Browser"),
+               "Edge": ("microsoft-edge", "com.microsoft.Edge"), "Firefox": ("firefox", "org.mozilla.firefox", "firefox_firefox"),
+               "Zen": ("zen-browser", "zen", "app.zen_browser.zen"), "Chromium": ("chromium", "chromium_chromium", "org.chromium.Chromium")}
 PROGRAMS = {"Chrome": "chrome", "Brave": "brave", "Edge": "msedge"}  # (Windows': the rest are their names)
 
 
@@ -107,6 +110,10 @@ def browser_icon(name, theme):
     """A browser's own icon, from its app; a globe if the app isn't here (its files can outlive it)."""
     if password_store.WINDOWS and (program := _windows_program(name)):
         return QFileIconProvider().icon(QFileInfo(program))
+    if password_store.LINUX:
+        for each in LINUX_ICONS.get(name, (name.lower(),)):
+            if not (found := QIcon.fromTheme(each)).isNull():
+                return found
     names = APP_NAMES.get(name, name)
     for folder in (Path("/Applications"), Path.home() / "Applications", Path("/System/Cryptexes/App/System/Applications")):
         for each in (names,) if isinstance(names, str) else names:

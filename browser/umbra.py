@@ -93,6 +93,44 @@ def command_in(text: str) -> str:
     return "\n".join(lines)
 
 
+OPENS = re.compile(r"(?:^|[;&|({]|\b(?:then|do|else)\b)\s*(if|for|while|until|case|select)\b")
+CLOSES = re.compile(r"(?:^|[;&|)}])\s*(fi|done|esac)\b")
+
+
+def _bare(line: str) -> str | None:
+    """A line of a command without what's quoted or a comment in it; None if a quote's still open at its end."""
+    out, quote, at = "", "", 0
+    while at < len(line):
+        c = line[at]
+        if c == "\\" and quote != "'":
+            if at + 1 == len(line):
+                return None  # (it goes on, on the next line)
+            at += 1
+            out += "" if quote else "_"
+        elif quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"`":
+            quote = c
+            out += "_"
+        elif c == "#" and (at == 0 or line[at - 1].isspace()):
+            break
+        else:
+            out += c
+        at += 1
+    return None if quote else out.strip()
+
+
+def needs_all(command: str) -> bool:
+    """Whether any of its lines means nothing without the next: each is a step of its own in Umbra, run by itself."""
+    for line in command.split("\n"):
+        bare = _bare(line)
+        if bare is None or bare.endswith(("|", "&&")) or re.search(r"(?<!<)<<(?!<)", bare) or \
+                any(bare.count(a) != bare.count(b) for a, b in ("()", "{}")) and not re.search(r"\bcase\b.*\besac\b", bare) or \
+                len(OPENS.findall(bare)) != len(CLOSES.findall(bare)):
+            return True
+    return False
+
+
 def wont_send(command: str) -> str:
     """Why a command isn't sent, "" if it can be."""
     if not command:
@@ -101,6 +139,8 @@ def wont_send(command: str) -> str:
         return f"That's too long to send to Umbra: {MOST_LINES} lines at most"
     if LOOKS_EMPTY.search(command) or any(c not in "\n " and unicodedata.category(c)[0] in "CZ" for c in command):
         return "That has hidden characters in it, so it wasn't sent to Umbra"
+    if needs_all(command):
+        return "Its lines only work together, and Umbra runs them one at a time, so it wasn't sent"
     return ""
 
 

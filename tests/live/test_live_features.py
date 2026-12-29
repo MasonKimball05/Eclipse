@@ -12,7 +12,7 @@ from PyQt6.QtGui import QMouseEvent, QWheelEvent
 from PyQt6.QtWebEngineCore import QWebEngineSettings
 from PyQt6.QtWidgets import QApplication
 
-from live_helpers import lift, loaded, needs_a_camera, open_page, out_of_sight, pause, run_js, swipe, wait_until
+from live_helpers import at_most, lift, loaded, needs_a_camera, open_page, out_of_sight, pause, run_js, swipe, wait_until
 
 
 def _sidebar_swipe(window, steps, step_dx, gap=0.016, end=True, begin=True, clock=None):
@@ -1437,8 +1437,9 @@ def test_a_folder_opening_or_closing_never_moves_the_rows_below_the_wrong_way(wi
         pause(0.4)
         ys = [y for _t, y in frames.ys]
         assert ys == (sorted(ys, reverse=True) if closing else sorted(ys)), ys  # (only ever the one way)
-        assert len(set(ys)) > 2  # (and gradually: a step between start and end, not a jump; on a busy Mac
-        # a 200 ms animation may only get one frame drawn between them)
+        # (and gradually: a step between start and end, not a jump. On GitHub's virtual Macs none of a 200 ms animation may be
+        # drawn between them)
+        assert at_most(2, len(set(ys))), ys
     for widget in (section, window.sidebar.scroll.viewport(), window.sidebar):
         widget.removeEventFilter(frames)
     space.pinned = []

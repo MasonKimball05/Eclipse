@@ -235,7 +235,7 @@ def test_where_browsers_keep_things_on_windows(tmp_path):
     assert folders["Edge"] == (tmp_path / "Local" / "Microsoft" / "Edge" / "User Data", "")
     assert folders["Opera"][0] == tmp_path / "Roaming" / "Opera Software" / "Opera Stable" and "Arc" not in folders
     assert bi.firefox_folders(True, env)["Firefox"] == tmp_path / "Roaming" / "Mozilla" / "Firefox"
-    assert password_store.data_folders(False, {}, tmp_path)["Chrome"] == (
+    assert password_store.data_folders(False, {}, tmp_path, linux=False)["Chrome"] == (
         tmp_path / "Library" / "Application Support" / "Google" / "Chrome", "Chrome Safe Storage")
 
 
@@ -259,3 +259,23 @@ def test_a_second_bookmarks_file_adds_to_the_first(tmp_path):
         bi.apply(store, _read({"name": "Another Browser", "kind": "file", "file": str(path)}))
     space = store.space("import-imported-bookmarks")
     assert [t.url for t in space.pinned] == ["https://a.example/", "https://b.example/", "https://c.example/"]
+
+
+def test_where_browsers_keep_things_on_linux(tmp_path):
+    from browser import password_store
+    chromium = lambda env=None: password_store.data_folders(False, env or {}, tmp_path, linux=True)  # noqa: E731
+    firefox = lambda env=None: bi.firefox_folders(False, env or {}, tmp_path, linux=True)  # noqa: E731
+    assert chromium()["Chrome"] == (tmp_path / ".config" / "google-chrome", "") and "Arc" not in chromium() and "Dia" not in chromium()
+    assert firefox()["Firefox"] == tmp_path / ".mozilla" / "firefox"
+    assert chromium({"XDG_CONFIG_HOME": str(tmp_path / "mine")})["Edge"][0] == tmp_path / "mine" / "microsoft-edge"
+    # From a Snap or a Flatpak: a corner of its own
+    snap, flat = tmp_path / "snap/chromium/common/chromium", tmp_path / ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"
+    for folder in (snap, flat):
+        folder.mkdir(parents=True)
+    assert chromium()["Chromium"][0] == snap and chromium()["Brave"][0] == flat
+    for place in ("snap/firefox/common/.mozilla/firefox", ".config/mozilla/firefox"):
+        (tmp_path / place).mkdir(parents=True)
+        (tmp_path / place / "profiles.ini").write_text("")
+        assert firefox()["Firefox"] == tmp_path / place  # (Firefox's newer place comes before a Snap's)
+    (tmp_path / ".mozilla/firefox").mkdir(parents=True)  # (left empty, as an older one can be)
+    assert firefox()["Firefox"] == tmp_path / ".config/mozilla/firefox"

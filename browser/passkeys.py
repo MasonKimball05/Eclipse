@@ -986,6 +986,7 @@ class Passkeys(QObject):
         with that request does anything with it."""
         if answer.get("use") != "key":
             self._waiting.get(id(view), set()).discard(asker.id)
+            self.browser.site_asked(view.page(), "passkey", "refused" if "error" in answer else "given", QUrl(asker.origin))
         call = (f"location.origin === {json.dumps(asker.origin)} && window.__eclipsePasskeys && "
                 f"window.__eclipsePasskeys({json.dumps(asker.id)}, {json.dumps(answer)})")
         for frame in _frames_of(view, asker):

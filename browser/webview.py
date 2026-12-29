@@ -131,6 +131,8 @@ EXTENSION_CALL = "\u2063pbx:"
 PASSWORD_CALL = "\u2063pbp:"
 DRAG_CALL = "\u2063pb-drag:"  # (whether a press at the top of the page could move the window: page_drag.py)
 PAINTED_CALL = "\u2063pb-painted"  # (a page's about to draw its first frame: see MainWindow._dark_until_painted)  # (the password script's messages: they can hold a password, so never logged)
+BANNER_CALL = "\u2063pb-banner"  # (a cookie banner was answered: cookies.py)
+AWAKE_CALL = "\u2063pb-awake:"  # (a page would have the screen stay on, or no more: stay_awake.py)
 ADDRESS_CALL = "\u2063pba:"  # (the address script's: never logged either, they're about you)
 CARD_CALL = "\u2063pbc:"  # (the payment card script's: can hold a card number, so never logged)
 
@@ -168,6 +170,8 @@ class WebPage(QWebEnginePage):
     # Set by the window, for every page: (page, url, main_frame, redirect) when a page tries to open
     # another app's link
     external_link = None
+    banner_answered = None  # (page): its cookie banner was turned down for you (cookies.py)
+    awake = None  # (page, on): it asked for the screen to stay on (stay_awake.py)
     # Closed, and only here till its pictures are gone (letting_go.py): it goes nowhere else, and says nothing more
     leaving = False
     quiet = False  # its alert() and the like aren't shown
@@ -238,6 +242,14 @@ class WebPage(QWebEnginePage):
         if message.startswith(DRAG_CALL):
             if self.drag_answer is not None:
                 self.drag_answer(message[len(DRAG_CALL):])
+            return
+        if message.startswith(AWAKE_CALL):
+            if WebPage.awake is not None:
+                WebPage.awake(self, message == AWAKE_CALL + "on")
+            return
+        if message == BANNER_CALL:
+            if WebPage.banner_answered is not None:
+                WebPage.banner_answered(self)
             return
         if message.startswith(PASSWORD_CALL):
             if self.password_messages is not None:
