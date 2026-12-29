@@ -15,6 +15,7 @@ SETTINGS = {  # (the ones a launch can't do without; the rest are looked at wher
     "archive_after_hours": NUMBER, "sidebar_width": NUMBER, "page_chat_width": NUMBER, "whats_new_seen": NUMBER, "extensions_checked_at": NUMBER,
     "sidebar_visible": SWITCH, "media_waits_for_click": SWITCH, "pdfs_in_tabs": SWITCH, "adblock_enabled": SWITCH,
     "claude_enabled": SWITCH, "spell_check_language": str, "web_panel": dict, "my_apps": dict, "site_permissions": dict, "space_rules": dict,
+    "dev_servers": dict, "umbra_workspaces": dict,
     "adblock_allowed_sites": WORDS, "page_index_skip": WORDS, "page_index_unskipped": WORDS, "pinned_extensions": WORDS}
 
 

@@ -391,3 +391,19 @@ def test_the_form(window, feature, github, tmp_path, monkeypatch):  # noqa: F811
     again, = feature.store.all()
     assert feature.store.code(again, again["pieces"][0]) == "x = 1\n"  # (not tidied away)
     assert again["kind"] == "code" and again["repo"] == one["repo"] and again["view"] == "list"
+
+
+def test_its_repo_opens_in_umbra_where_thats_installed(window, feature, one, monkeypatch):  # noqa: F811
+    from browser import code_page
+    opened = []
+    monkeypatch.setattr(code_page, "open_in_umbra", opened.append)
+    named = lambda page: [b for b in page.code.findChildren(QPushButton) if b.text() == "Open in Umbra"]  # noqa: E731
+    here = [False]
+    monkeypatch.setattr(code_page, "umbra_opens", lambda: here[0])
+    page = page_of(window, feature, one)
+    assert page.code.findChildren(QPushButton) and not named(page)
+    here[0] = True
+    page.code._kept()
+    assert wait_until(lambda: named(page), 5)
+    named(page)[0].click()
+    assert opened == [one["repo"]]

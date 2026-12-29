@@ -86,10 +86,14 @@ class Unreachable(QWidget):
         self.search = QPushButton("Search the Web")
         self.search.setObjectName("CardChoice")
         self.search.clicked.connect(lambda: manager.search_for(self))
+        self.start = QPushButton()  # (a server of yours that isn't running: a terminal where it runs from)
+        self.start.setObjectName("CardChoice")
+        self.start.clicked.connect(lambda: self.starting())
+        self.starting = lambda: None
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         buttons.addStretch(1)
-        for button in (self.search, self.again):
+        for button in (self.search, self.start, self.again):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             buttons.addWidget(button)
         buttons.addStretch(1)
@@ -105,6 +109,12 @@ class Unreachable(QWidget):
         icon, title, detail = words_for(code, url, self.manager.watching)
         self.icon.setPixmap(qta.icon(icon, color=self.manager.browser.theme.accent_text).pixmap(40, 40))
         self.title.setText(breakable(title) if " " not in title else " ".join(map(breakable, title.split(" "))))
+        starts = self.manager.browser.gather("server_down", url) if code == REFUSED and is_dev_url(url) else []
+        self.start.setVisible(bool(starts))
+        if starts:
+            text, where, self.starting = starts[0]
+            self.start.setText(text)
+            detail += f"\nIt last ran from {breakable(where)}"
         self.detail.setText(detail)
         self.small.setText(f"HTTP {code}" if code > 0 else name.removeprefix("net::"))
         self.search.setVisible(code == NO_NAME)

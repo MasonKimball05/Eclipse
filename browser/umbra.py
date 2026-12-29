@@ -1,0 +1,304 @@
+# Umbra (github.com/MasonKimball05/umbra), a terminal app, and Eclipse: a terminal where you need one. Everything goes
+# through umbra: links, which open things, or suggest a command: none runs one, and none may be added that does. All of it's
+# only there on a Mac where an app opens those links (Umbra 0.6 and later).
+#   - a repo you've cloned: Open Repo in Umbra (integrations_ui.py), and a code Constellation's own (code_page.py)
+#   - a page of yours whose server isn't running: Open in Umbra, in the folder it last ran from. Which that was is asked of
+#     macOS each time such a page loads, and is never synced (a backup has it, as it has your history), nor kept for a
+#     private window's
+#   - a Space's workspace: the tabs you saved together in Umbra, opened from the Space's own menu or ⌘T. Umbra keeps a
+#     list of their names for other apps to show
+#   - a command you've selected on a page: Send to Umbra, which shows it with where it came from. It's never typed or run
+#     till you press Run there. Cloning a repo is one of those. Only where Umbra says it takes them (can, in its list)
+#
+# A page can say one thing and have you select another, so a command with anything in it you couldn't see isn't sent.
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import unicodedata
+from pathlib import Path
+
+from PyQt6.QtCore import QUrl, pyqtSignal, QObject
+from PyQt6.QtGui import QAction, QDesktopServices
+from PyQt6.QtWidgets import QInputDialog
+
+from . import forms, macos, webengine
+from .features import Feature
+from .integrations import local_clone
+from .live_folders import github_repo
+from .page_menu import menu_item
+
+LINKS = Path.home() / "Library" / "Application Support" / "Umbra" / "links.json"
+SERVERS = "dev_servers"        # {port: the folder its server last ran from}
+WORKSPACES = "umbra_workspaces"  # {a Space's id: {"id", "name"} of its workspace}
+MOST_SERVERS = 40
+MOST_WORDS, MOST_LINES = 1500, 20  # (of a command: Umbra takes a link of under 5,000 characters)
+# Letters and marks, by their kind, that show nothing
+LOOKS_EMPTY = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+ICON = "ph.terminal-window"
+
+
+def link(place: str, **values) -> QUrl:
+    query = "&".join(f"{key}={QUrl.toPercentEncoding(value).data().decode()}" for key, value in values.items() if value)
+    return QUrl(f"umbra://{place}?{query}")
+
+
+def umbra_url(folder: str) -> QUrl:
+    """A terminal tab in `folder`."""
+    return link("open", folder=os.path.abspath(folder))
+
+
+def umbra_opens() -> bool:
+    """Whether an app here opens umbra: links. (Umbra itself being here isn't enough: 0.4.0 has none. Only a Mac says.)"""
+    return macos.app_for_url("umbra://open") is not None
+
+
+def open_folder(folder: str):
+    QDesktopServices.openUrl(umbra_url(folder))
+
+
+def workspaces(path: Path | None = None) -> list[dict]:
+    """The workspaces you've saved in Umbra: [{"id", "name"}], by the list it keeps for other apps."""
+    try:
+        found = json.loads((path or LINKS).read_text(encoding="utf-8"))["workspaces"]
+        out = []
+        for one in found:
+            query = QUrl(one["link"]).query(QUrl.ComponentFormattingOption.FullyDecoded)
+            if isinstance(one["name"], str) and one["name"] and query.startswith("id="):
+                out.append({"id": query.removeprefix("id="), "name": one["name"]})
+        return out
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+# --- A command to suggest ---------------------------------------------------------------------------------------
+
+def suggests(path: Path | None = None) -> bool:
+    """Whether the Umbra here takes a suggested command (it says so in its list)."""
+    try:
+        return "suggest" in json.loads((path or LINKS).read_text(encoding="utf-8"))["can"] and umbra_opens()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def command_in(text: str) -> str:
+    """The command in what's selected: a "$ " before every line of it isn't part of it."""
+    text = text.replace("\r\n", "\n").replace("\u2029", "\n").replace("\u2028", "\n").replace("\xa0", " ").replace("\t", "    ")
+    lines = [line.rstrip() for line in text.strip().split("\n")]
+    if all(line.startswith("$ ") for line in lines if line):
+        lines = [line.removeprefix("$ ") for line in lines]
+    return "\n".join(lines)
+
+
+def wont_send(command: str) -> str:
+    """Why a command isn't sent, "" if it can be."""
+    if not command:
+        return "There's no command in that"
+    if len(command) > MOST_WORDS or command.count("\n") >= MOST_LINES:
+        return f"That's too long to send to Umbra: {MOST_LINES} lines at most"
+    if LOOKS_EMPTY.search(command) or any(c not in "\n " and unicodedata.category(c)[0] in "CZ" for c in command):
+        return "That has hidden characters in it, so it wasn't sent to Umbra"
+    return ""
+
+
+def suggest_url(command: str, page: str = "", folder: str = "") -> QUrl:
+    """`page`: where it's from, without what's after ? or # (a sign-in's token, what you searched for)."""
+    kept = QUrl.UrlFormattingOption
+    source = QUrl(page).adjusted(kept.RemoveQuery | kept.RemoveFragment | kept.RemoveUserInfo).toString()[:500] if page.startswith(("http://", "https://")) else ""
+    return link("suggest", text=command, **{"from": source}, folder=folder)
+
+
+def clone_command(url: str) -> str:
+    """What clones the GitHub repo a page is of, "" if it's of none."""
+    found = github_repo(url)
+    if not found or not all(re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*", part) and part.strip(".") for part in found):
+        return ""
+    return f"git clone https://github.com/{found[0]}/{found[1].removesuffix('.git')}.git"
+
+
+# --- Where a server runs from -----------------------------------------------------------------------------------
+
+def local_port(url: str) -> str:
+    """The port of a page from a server on this computer, "" for any other page."""
+    from .devmode import _loopback
+    q = QUrl(url)
+    host = q.host().lower()
+    if q.scheme() not in ("http", "https") or not (host in ("localhost", "0.0.0.0") or host.endswith(".localhost") or _loopback(host)):
+        return ""
+    return str(q.port(443 if q.scheme() == "https" else 80))
+
+
+def home() -> Path:
+    return Path.home().resolve()
+
+
+def a_projects(folder: str) -> bool:
+    """Whether it's a folder you'd start something from: in your home folder, and not one that apps keep to themselves."""
+    try:
+        inside = Path(folder).resolve().relative_to(home()).parts
+    except (OSError, ValueError):
+        return False
+    return bool(inside) and inside[0] != "Library" and not inside[0].startswith(".") and os.path.isdir(folder)
+
+
+def running_from(port: str) -> str:
+    """The folder the program waiting at `port` was started in, "" if macOS won't say or it isn't a project's. (It takes a
+    moment: not on the main thread.)"""
+    def ask(*what):
+        done = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", *what], capture_output=True, text=True, timeout=10)
+        return done.stdout.splitlines()
+    try:
+        for pid in [line[1:] for line in ask(f"-iTCP:{int(port)}", "-sTCP:LISTEN", "-Fp") if line.startswith("p")]:
+            folder = next((line[1:] for line in ask("-p", pid, "-d", "cwd", "-Fn") if line.startswith("n")), "")
+            if a_projects(folder):
+                return folder
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+
+class _Found(QObject):
+    folder = pyqtSignal(str, str)
+
+
+class UmbraFeature(Feature):
+    name = "umbra"
+
+    def __init__(self, window):
+        super().__init__(window)
+        self._asking = set()
+        self._found = _Found(window)
+        self._found.folder.connect(self._remember)
+
+    # --- A server that isn't running ----------------------------------------------------------------------------
+
+    def load_finished(self, tab, ok):
+        view = tab.view
+        port = local_port(tab.url) if ok and sys.platform == "darwin" and webengine.is_page(view) else ""
+        if not port or port in self._asking or view.page().profile().isOffTheRecord():
+            return
+        self._asking.add(port)
+        found = self._found.folder
+
+        def ask():
+            folder = running_from(port)
+            try:
+                found.emit(port, folder)
+            except RuntimeError:  # (Eclipse quit meanwhile)
+                pass
+        threading.Thread(target=ask, daemon=True).start()
+
+    def _remember(self, port, folder):
+        self._asking.discard(port)
+        servers = self.window.store.settings.setdefault(SERVERS, {})
+        if folder and servers.get(port) != folder:
+            servers.pop(port, None)
+            servers[port] = folder
+            for old in list(servers)[:-MOST_SERVERS]:
+                del servers[old]
+            self.window.store.schedule_save()
+
+    def history_cleared(self):
+        if self.window.store.settings.pop(SERVERS, None):
+            self.window.store.schedule_save()
+
+    def server_down(self, url) -> list:
+        folder = self.window.store.settings.get(SERVERS, {}).get(local_port(url), "")
+        if not folder or not a_projects(folder) or not umbra_opens():
+            return []
+        return [("Open in Umbra", "~/" + str(Path(folder).resolve().relative_to(home())), lambda: open_folder(folder))]
+
+    # --- A command to suggest -------------------------------------------------------------------------------------
+
+    def selection_menu(self, menu, view, text) -> list:
+        if not command_in(text) or len(text) > 4 * MOST_WORDS or not suggests():
+            return []
+        action = menu_item(QAction("Send to Umbra", menu), "selection", ICON)
+        page = self._from(view, view.url().toString())
+        action.triggered.connect(lambda: self.suggest(command_in(text), page))
+        return [action]
+
+    def suggest(self, command, page="", folder=""):
+        if why := wont_send(command):
+            self.window.toast(why)
+        else:
+            QDesktopServices.openUrl(suggest_url(command, page, folder))
+
+    @staticmethod
+    def _from(view, url) -> str:
+        """Where a command's from, for Umbra to say; not for a private window's."""
+        return "" if webengine.is_page(view) and view.page().profile().isOffTheRecord() else url
+
+    def _clone(self, tab, url) -> list[tuple]:
+        """Clone in Umbra, for the page of a repo you haven't got here."""
+        command = clone_command(url)
+        apps = self.window.feature("integrations")
+        if not command or apps is None or local_clone(url, root := apps.config()["repos_root"]) or not suggests():
+            return []
+        folder = os.path.expanduser(root or "~/projects/GitHub")
+        return [("Clone in Umbra", ICON, lambda: self.suggest(command, self._from(tab.view, url), folder if os.path.isdir(folder) else ""))]
+
+    def tab_menu(self, menu, tab, kind):
+        for text, icon, run in self._clone(tab, tab.url or tab.home_url or ""):
+            self.window._act(menu, icon, text, run)
+
+    # --- A Space's workspace --------------------------------------------------------------------------------------
+
+    def workspace(self, space) -> dict | None:
+        """The Space's workspace, by its name now; None if it has none, or it's gone from Umbra."""
+        kept = self.window.store.settings.get(WORKSPACES, {}).get(space.id)
+        return next((one for one in workspaces() if kept and one["id"] == kept.get("id")), None)
+
+    def set_workspace(self, space, one: dict | None):
+        kept = self.window.store.settings.setdefault(WORKSPACES, {})
+        if one:
+            kept[space.id] = {"id": one["id"], "name": one["name"]}
+        else:
+            kept.pop(space.id, None)
+        self.window.store.schedule_save()
+
+    def space_deleted(self, space):
+        self.window.store.settings.get(WORKSPACES, {}).pop(space.id, None)
+
+    def open_workspace(self, one):
+        QDesktopServices.openUrl(link("workspace", id=one["id"], name=one["name"]))
+
+    def _rows(self, space) -> list[tuple]:
+        if not umbra_opens() or not workspaces():
+            return []
+        one = self.workspace(space)
+        choose = ("Umbra Workspace…", ICON, lambda: self.choose(space))
+        return [(f"Open “{one['name']}” in Umbra", ICON, lambda: self.open_workspace(one)), choose] if one else [choose]
+
+    def space_actions(self, space) -> list:
+        return [(icon, text, action) for text, icon, action in self._rows(space)]
+
+    def commands(self) -> list:
+        tab = self.window.current_tab
+        return self._rows(self.window.store.outer_space) + (self._clone(tab, tab.url) if tab is not None else [])
+
+    def choose(self, space):
+        """Which of Umbra's workspaces goes with this Space."""
+        found, now = workspaces(), self.workspace(space)
+        title, by_id = f"Umbra Workspace · {space.name}", {one["id"]: one for one in found}
+        form = forms.open_form(
+            self.window, title,
+            [forms.section({"id": "workspace", "kind": "menu", "label": "Workspace", "value": now["id"] if now else "",
+                            "options": [{"value": "", "label": "None"}] + [{"value": one["id"], "label": one["name"]} for one in found]},
+                           footer=f"Open it from {space.name}'s menu or ⌘T. Save workspaces in Umbra: Save Tabs, beside Workspaces.")],
+            forms.save_buttons(), lambda _button, values: self.set_workspace(space, by_id.get(values.get("workspace"))), width=460, height=230)
+        if form is not None:
+            return form
+        names = ["None"] + [one["name"] for one in found]
+        at = next((n for n, one in enumerate(found, 1) if now and one["id"] == now["id"]), 0)
+        picked, ok = QInputDialog.getItem(self.window, title, "Workspace", names, at, False)
+        if ok:
+            at = names.index(picked)
+            self.set_workspace(space, found[at - 1] if at else None)
+        return None
+
+
+FEATURE = UmbraFeature

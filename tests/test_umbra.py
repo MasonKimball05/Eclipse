@@ -1,0 +1,107 @@
+"""Umbra, a terminal app, where Eclipse needs a terminal (umbra.py)."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+
+import pytest
+
+from browser import umbra
+
+
+def test_which_pages_are_a_server_of_yours():
+    said = umbra.local_port
+    assert [said(u) for u in ("http://localhost:3000/a", "http://127.0.0.1:8090/", "http://[::1]:5173/", "http://app.localhost:80/", "https://localhost/")] == \
+        ["3000", "8090", "5173", "80", "443"]
+    assert not any(said(u) for u in ("https://example.com:3000/", "http://127.example.com/", "file:///Users/me/a.html", "http://site.test:3000/", ""))
+
+
+def test_the_list_umbra_keeps(tmp_path):
+    path = tmp_path / "links.json"
+    assert umbra.workspaces(path) == []  # (no Umbra)
+    path.write_text(json.dumps({"version": 1, "devices": [], "workspaces": [
+        {"name": "School & work", "detail": "3 tabs", "link": "umbra://workspace?id=AB-12"}, {"name": "", "link": "umbra://workspace?id=x"},
+        {"name": "Odd", "link": "umbra://workspace?name=Odd"}]}))
+    assert umbra.workspaces(path) == [{"id": "AB-12", "name": "School & work"}]
+    for damaged in ("", "[]", '{"workspaces": 3}', '{"workspaces": [{"name": "a"}]}', '{"workspaces": ["a"]}'):
+        path.write_text(damaged)
+        assert umbra.workspaces(path) == []
+
+
+def test_only_a_projects_folder_counts(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("code/site", "Library/Containers/x", ".config/y"):
+        (tmp_path / name).mkdir(parents=True)
+    assert umbra.a_projects(str(tmp_path / "code/site"))
+    assert not any(umbra.a_projects(str(p)) for p in (tmp_path, tmp_path / "Library/Containers/x", tmp_path / ".config/y", tmp_path / "gone", "/", "/usr"))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="asks macOS's lsof")
+def test_the_folder_a_server_was_started_in(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    site = tmp_path / "my site"
+    site.mkdir()
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = str(free.getsockname()[1])
+    assert umbra.running_from(port) == ""
+    server = subprocess.Popen([sys.executable, "-m", "http.server", port, "--bind", "127.0.0.1"], cwd=site, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        end = time.monotonic() + 10
+        while not (found := umbra.running_from(port)) and time.monotonic() < end:
+            time.sleep(0.05)
+        assert found and os.path.samefile(found, site)
+    finally:
+        server.kill()
+        server.wait()
+    assert umbra.running_from("no port") == ""
+
+
+def test_a_command_as_its_selected():
+    assert umbra.command_in("\n  $ npm install\u2029$ npm\xa0start  \n") == "npm install\nnpm start"
+    assert umbra.command_in("echo $HOME\n$ ls") == "echo $HOME\n$ ls"  # (not every line: left as it is)
+    assert umbra.command_in("  \n ") == ""
+
+
+@pytest.mark.parametrize("command, sent", [
+    ("npm install", True), ("printf 'é — ✓ 日本'\nls", True), ("", False), ("a" * 1501, False), ("a\n" * 20 + "a", False),
+    ("ls \u202egnp.x", False), ("ls\u200b", False), ("ls \x1b[2J", False), ("ls\rrm", False), ("ls\u3000-a", False), ("ls\u3164", False),
+    ("ls\ue000", False), ("ls\U000e0041", False), ("ls\ufe0f", False), ("ls\u034f", False), ("ls\u180b", False), ("ls\U000e0101", False)])
+def test_nothing_you_couldnt_see_is_sent(command, sent):
+    assert bool(umbra.wont_send(command)) is not sent
+
+
+def test_the_link_says_where_its_from_and_no_more():
+    from urllib.parse import parse_qsl
+    url = umbra.suggest_url("a && b #1+2\nc", "https://me:secret@docs.example/x?token=1#y", "/tmp/my code")
+    values = dict(parse_qsl(url.query(url.ComponentFormattingOption.FullyEncoded), separator="&"))
+    assert (url.scheme(), url.host()) == ("umbra", "suggest")
+    assert values == {"text": "a && b #1+2\nc", "from": "https://docs.example/x", "folder": "/tmp/my code"}
+    assert "from" not in umbra.suggest_url("ls", "file:///Users/me/x.html").query()
+    longest = umbra.suggest_url("a b\n" * 19 + "~" * 1400, "https://docs.example/" + "x" * 900, "/" + "y" * 200)
+    assert len(longest.toString(url.ComponentFormattingOption.FullyEncoded)) < 5000
+
+
+def test_a_page_of_a_repo_can_be_cloned():
+    assert umbra.clone_command("https://github.com/me/my.repo-1/pull/3") == "git clone https://github.com/me/my.repo-1.git"
+    for url in ("https://github.com/me", "https://github.com/settings/profile", "https://example.com/me/repo", "https://github.com/me/a;b", "https://github.com/me/--upload", "https://github.com/me/.."):
+        assert umbra.clone_command(url) == "", url
+
+
+def test_only_where_umbra_takes_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(umbra, "umbra_opens", lambda: True)
+    path = tmp_path / "links.json"
+    assert not umbra.suggests(path)
+    for text, can in (('{"version": 1}', False), ('{"can": []}', False), ('{"can": 3}', False), ('{"can": ["suggest"]}', True)):
+        path.write_text(text)
+        assert umbra.suggests(path) is can
+
+
+def test_where_your_servers_run_from_isnt_synced(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from browser import sync
+    here = SimpleNamespace(spaces=[], favorites=[], settings={umbra.SERVERS: {"3000": "/Users/me/secret"}, umbra.WORKSPACES: {"a": {"id": "1", "name": "secret"}}})
+    assert "secret" not in str(sync.snapshot(here))

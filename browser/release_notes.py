@@ -49,6 +49,13 @@ NOTES = """
 # 26.1.11.0
 ## General
 ! A screenshot of a whole page could lose a section's heading, on sites where headings stick to the top as you scroll.
++ [mine] **Open Repo in Umbra**: a terminal in a repo you've cloned, from its tab's menu, its page's or ⌘T. A code
+  Constellation has it for its own repo.
++ [mine] When a server of yours isn't running, its page says which folder it last ran from, and opens a terminal there
+  in Umbra.
++ [mine] A Space can have an **Umbra workspace**: choose it in the Space's own menu, then open it from there or ⌘T.
++ [mine] **Send to Umbra**: right-click a command you've selected on a page. Umbra shows it, and runs nothing till you
+  press Run. **Clone in Umbra** does the same for a GitHub repo you don't have yet.
 
 # 26.1.10.0
 

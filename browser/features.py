@@ -19,7 +19,7 @@ import traceback
 FEATURE_MODULES = [
     "self_update", "move_to_applications", "arc_import", "welcome", "addresses", "cards", "member_card", "notes", "highlights", "read_later", "constellations", "listen", "other_tabs", "passkey_sync", "easel", "gestures", "page_drag", "now_playing", "media_control", "upnext",
     "integrations_ui", "github_status", "live_folder_dialog", "boosts", "claude_feature", "page_chat",
-    "handoff", "sync", "scripting", "linux_bus", "spotlight", "power_saver", "memory_saver", "low_memory", "limit_frames", "privacy_report", "space_rules", "focus", "recipes",
+    "handoff", "sync", "scripting", "linux_bus", "spotlight", "power_saver", "memory_saver", "low_memory", "limit_frames", "privacy_report", "space_rules", "focus", "recipes", "umbra",
     "page_watch", "site_mute", "download_arc", "web_panel", "pdf_markup", "ext.ui", "top_bar", "space_name", "search_panel", "downloads_button", "moons", "since", "where",
     "advanced",
 ]
@@ -232,6 +232,10 @@ class Feature:
 
     def space_actions(self, space) -> list:
         """Rows for a Space's editor (right-click a Space), beside New Folder and Share Space: (icon, text, action)."""
+        return []
+
+    def server_down(self, url) -> list:
+        """Buttons for the card a page of yours has when its server isn't running: (text, the folder it ran from, action)."""
         return []
 
     def site_menu(self, menu, tab):

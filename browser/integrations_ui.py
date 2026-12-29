@@ -23,6 +23,7 @@ from .models import display_host
 from .page_menu import menu_item, rounded
 from .shortcuts import for_here
 from .theme import FittedLabel, dot_icon, mono_font, stylesheet
+from .umbra import umbra_opens, umbra_url
 
 
 def _dialog(browser, title, width=520):
@@ -156,6 +157,8 @@ class AppsUI(QObject):
         clone = local_clone(tab.url, cfg.get("repos_root"))
         if clone and cfg.get("editor"):
             out.append((f"Open Repo in {cfg['editor']}", "ph.code", lambda: open_in_app(cfg["editor"], clone)))
+        if clone and umbra_opens():
+            out.append(("Open Repo in Umbra", "ph.terminal-window", lambda: open_external(umbra_url(clone))))
         if github_issue(tab.url) and base(cfg["homebase"]):
             out.append(("Give Issue to the Away Queue", "ph.robot", lambda: self.issue_to_away(tab)))
         return out
@@ -472,6 +475,8 @@ class IntegrationsFeature(Feature):
         if clone and self.config().get("editor"):  # a repo you have here (a GitHub page, or a Repo Radar item)
             editor = self.config()["editor"]
             self.window._act(menu, "ph.code", f"Open Repo in {editor}", lambda: integrations.open_in_app(editor, clone))
+        if clone and umbra_opens():
+            self.window._act(menu, "ph.terminal-window", "Open Repo in Umbra", lambda: open_external(umbra_url(clone)))
         if clone:
             self.window._act(menu, "ph.folder-open", for_here("Show Repo in Finder"),
                              lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(clone)))

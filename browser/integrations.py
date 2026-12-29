@@ -1,7 +1,8 @@
 # My Apps: the browser working with your own apps and sites.
 #
 # Anyone's copy has the general parts: Local AI (questions answered by a model on an Ollama server, instead
-# of Claude, if you choose it in Settings → My Apps), your repos (Repo Radar, Open Repo in your editor) and
+# of Claude, if you choose it in Settings → My Apps), your repos (Repo Radar, Open Repo in your editor, or in a
+# terminal in Umbra, where that's installed) and
 # your GitHub account's Live Folders and search shortcut.
 #
 # The maker's copy also comes set up for the maker's own apps (nobody else has them):

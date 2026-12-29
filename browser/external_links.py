@@ -27,8 +27,8 @@ from .permissions import origin_key
 SETTING = "external_apps"  # {origin: [schemes it may open without asking]}
 ARM_MS = 600
 # Links that are commands, with values a page chooses (hop://deadlines?…), not just "open this app": asked about each
-# time, never "Always allow", so a site you allowed once can't go on sending them unseen
-ASK_EVERY_TIME = {"hop"}
+# time, never "Always allow", so a site you allowed once can't go on sending them unseen (umbra: opens terminals)
+ASK_EVERY_TIME = {"hop", "umbra"}
 QUIET_AFTER_CANCEL = 3.0   # seconds a page can't ask again about a kind of link you just turned down
 ALLOWED_GAP = 2.0          # seconds between links an allowed site opens by itself (no relaunch loops)
 # Eclipse's own links, for Shortcuts and other apps (scripting.py): never followed from a page, which mustn't

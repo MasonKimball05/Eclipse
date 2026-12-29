@@ -258,6 +258,8 @@ def test_command_links_are_asked_about_every_time():
     external_links.set_allowed(settings, "https://example.com", "hop", True)  # (allowed before this rule)
     assert external_links.allowed(settings, "https://example.com", "zoommtg")
     assert not external_links.allowed(settings, "https://example.com", "hop")
+    external_links.set_allowed(settings, "https://example.com", "umbra", True)  # (it opens terminals)
+    assert not external_links.allowed(settings, "https://example.com", "umbra")
 
 
 def test_a_long_address_loses_whole_parts_from_the_front_not_its_site_name(qapp):

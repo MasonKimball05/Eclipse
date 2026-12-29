@@ -92,6 +92,16 @@ def test_send_to_links():
     assert hop_url("brief").toString() == "hop://brief"
 
 
+def test_a_repo_opens_in_umbra_by_its_folder_whatever_its_called():
+    from urllib.parse import parse_qsl
+    from browser.umbra import umbra_url
+    for folder in ("/Users/me/projects/GitHub/umbra", "/tmp/R&D 100% #1+2?x=y;'é"):
+        url = umbra_url(folder)
+        assert (url.scheme(), url.host()) == ("umbra", "open")
+        # (the folder, and nothing a name could add to the link)
+        assert parse_qsl(url.query(QUrl.ComponentFormattingOption.FullyEncoded), separator="&") == [("folder", folder)]
+
+
 def test_repo_radar(tmp_path):
     clean, dirty = tmp_path / "clean", tmp_path / "Dirty"
     for repo in (clean, dirty):

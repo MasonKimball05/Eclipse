@@ -18,6 +18,7 @@ from .shortcuts import for_here
 from .sidebar_common import allow
 from .theme import mono_font, quiet_scrollbars, rgba
 from .theme import ink as as_ink
+from .umbra import open_folder as open_in_umbra, umbra_opens
 
 VIEWS = (("list", "Overview", "Your project, and the code you've kept for it"), ("find", "Find Code", "Find code on GitHub, in your folders or on the web"),
          ("files", "Files", "What's in your project, and its commits"), ("ask", "Ask Claude", "Ask Claude about the code"))
@@ -363,6 +364,8 @@ class CodeView(QWidget):
             self.v.addWidget(_label("Reading…", "Hint"))
             return False
         buttons = [_button(for_here("Show in Finder"), lambda: open_folder(one["repo"])), _button("Look Again", project.look, "Link", "Read the repo again")]
+        if umbra_opens():
+            buttons.insert(1, _button("Open in Umbra", lambda: open_in_umbra(one["repo"]), says="Open a terminal in the repo, in Umbra"))
         if project.dirty:
             self.commit = _button("Commit…", lambda: self.page.feature._show(commit_form(self.page.feature, one)), "Primary", "Commit your changes")
             buttons.insert(0, self.commit)
