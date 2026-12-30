@@ -7,7 +7,8 @@
 # the paragraphs whose marks weren't there the last time are the new ones.
 #
 # It says nothing when it can't tell: the first time on a page, a page that's mostly another one now (a news site's
-# front page), and what a page adds as you scroll or while you're there. The tint is drawn with the browser's own
+# front page), what a page adds as you scroll or while you're there, and what else there is to read or watch beside it
+# (related and recommended lists: others every time). The tint is drawn with the browser's own
 # highlighting (CSS.highlights), so nothing in the page itself is touched.
 
 import json
@@ -38,6 +39,8 @@ LEAST = 12  # letters a paragraph has to have
 STILL_THERE = 0.6  # how much of what you saw last time has to be there yet
 MOST_NEW = 0.7  # of the page
 WORLD = webengine.OURS
+# Mostly suggestions, others on every visit: a video's page is the same but for the list beside it, whose titles were all "new"
+SUGGESTS = ("youtube.com",)  # (and what's under them: m., music.)
 
 # The page's paragraphs, in order: {texts: [text, …], hidden: [the numbers of those not shown], cut: whether it's so
 # long that its end was left off, or nearly}, or null if nothing's changed since the last look. Kept (__eclipseSince) as
@@ -60,9 +63,11 @@ READ = r"""
   const SKIP = 'script,style,noscript,template,textarea,select,button,nav,footer,aside,iframe,svg,[aria-hidden=true],' +
                '[role=navigation],[contenteditable=true],[contenteditable=""],dialog,[role=dialog],[role=alertdialog],[role=alert]';
   const NOTICE = /banner|cookie|consent|fundrais|advert|sponsor|promo|newsletter|(central|site)-?notice/i;
+  const OTHERS = /(^|[\s_-])(related|recommend|suggested|up-?next)/i;  // (lists of other pages)
   const words = (el) => [...el.querySelectorAll('style, script')].reduce((n, s) => n - s.textContent.length, el.textContent.length);
   const whole = words(root);
-  const notice = (el) => (NOTICE.test(el.id) || NOTICE.test(el.getAttribute('class') || '')) &&
+  const named = (el, what) => what.test(el.id) || what.test(el.getAttribute('class') || '');
+  const notice = (el) => (named(el, NOTICE) || named(el, OTHERS)) &&
     words(el) < whole / 4;  // (not one that's round the page itself)
   const blocks = new Map(), of = new Map(), skipped = new Map();
   const block = (el) => {
@@ -120,8 +125,15 @@ NEXT = r"""
   const kept = window.__eclipseSince;
   if (!kept || !kept.fresh || !kept.fresh.length) return -1;
   kept.at = ((kept.at ?? -1) + 1) % kept.fresh.length;
-  const node = kept.fresh[kept.at][0].startContainer, el = node.parentElement;
+  const node = kept.fresh[kept.at][0].startContainer;
+  let el = node.parentElement;
   if (!el || !el.isConnected) return -1;
+  // To what cuts it short, if something does (a title kept to three lines): that would be scrolled too, for good
+  for (let up = el; up && up !== document.body; up = up.parentElement) {
+    const how = getComputedStyle(up).overflowY;
+    if (how === 'auto' || how === 'scroll') break;  // (one you can scroll back)
+    if (how === 'hidden' && up.scrollHeight > up.clientHeight && up.clientHeight < innerHeight) el = up;
+  }
   el.scrollIntoView({block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
   return kept.at;
 })()
@@ -179,6 +191,11 @@ def since_when(at: float, now: float | None = None) -> str:
     return time.strftime(portable("%B %-d" if day.tm_year == today.tm_year else "%B %-d, %Y"), day)
 
 
+def suggests(url: str) -> bool:
+    host = f".{display_host(url)}"
+    return any(host.endswith(f".{site}") for site in SUGGESTS)
+
+
 class Visit:
     """A tab, on a page: what was there before, and what's new."""
 
@@ -216,7 +233,7 @@ class SinceFeature(Feature):
     def _wanted(self, tab) -> bool:
         view = getattr(tab, "view", None)
         return (self.on() and self.window.page_index.enabled and view is not None and hasattr(view, "page") and view.url().toString() == tab.url
-                and display_host(tab.url) not in self._off() and not view.page().profile().isOffTheRecord()
+                and display_host(tab.url) not in self._off() and not suggests(tab.url) and not view.page().profile().isOffTheRecord()
                 and indexable(tab.url, skipped_sites(self.settings)))
 
     def _off(self) -> list:

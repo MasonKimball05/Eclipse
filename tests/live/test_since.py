@@ -120,6 +120,18 @@ def test_banners_and_whats_hidden_arent_new(window, site, read, feature):
     assert wait_until(lambda: visit.count == had + 1, 5)
 
 
+def test_lists_of_other_pages_arent_new(window, read, feature):
+    """What a site suggests beside a page is something else every time."""
+    visit = look(feature, read)
+    had = visit.count
+    run_js(read.view, """document.querySelector('p').insertAdjacentHTML('beforebegin',
+        '<div id="related"><a href="#a">Another story you might like to read</a></div>' +
+        '<div class="post-recommendations"><a href="#b">People also read this other story</a></div>' +
+        '<div class="unrelated">These words can be seen by everybody</div>'); 1""", 0)
+    feature.look(read)
+    assert wait_until(lambda: visit.count == had + 1, 5)
+
+
 def test_left_open_overnight_its_another_visit(window, read, feature):
     visit = look(feature, read)
     assert visit.count == 3
@@ -159,3 +171,20 @@ def test_forgotten_with_the_page_and_the_history(window, read, feature):
     assert wait_until(lambda: index.seen(key)[3], 3)
     index.clear()
     assert wait_until(lambda: not index.seen(key)[3], 3)
+
+
+def test_going_to_one_thats_cut_short_doesnt_scroll_it(window, read, feature):
+    """A title cut off at three lines (YouTube's) was scrolled inside its own box, to its middle: the top of it was gone."""
+    visit = look(feature, read)
+    had = visit.count
+    run_js(read.view, """document.querySelector('p').insertAdjacentHTML('beforebegin',
+        '<h3 id="cut" style="width: 120px; font: 16px/20px sans-serif; height: 60px; overflow: hidden; margin: 1500px 0"><a href="#a">' +
+        'A title that is a good deal longer than the three lines there are for it here, and goes on and on for many more' +
+        '</a></h3>'); 1""", 0)
+    feature.look(read)
+    assert wait_until(lambda: visit.count == had + 1, 5)
+    feature.next()
+    assert wait_until(lambda: run_js(read.view, "(() => { const r = document.querySelector('#cut')"
+                                                ".getBoundingClientRect(); return r.top > 0 && r.bottom < innerHeight; })()"), 4)
+    pause(0.4)
+    assert run_js(read.view, "document.querySelector('#cut').scrollTop") == 0

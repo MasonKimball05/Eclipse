@@ -1,7 +1,7 @@
 """New since you were here: which paragraphs count as new, and when it says nothing. (On a page: live/test_since.py.)"""
 import time
 
-from browser.since import fresh, marks, pack, since_when, unpack
+from browser.since import fresh, marks, pack, since_when, suggests, unpack
 
 OLD = [f"A paragraph about {word}, long enough" for word in "apples pears plums figs dates limes".split()]
 
@@ -47,3 +47,11 @@ def test_when_you_were_last_here():
     now = time.mktime((2026, 12, 21, 15, 0, 0, 0, 0, -1))
     assert since_when(now - 3600, now) == "earlier today" and since_when(now - 86400, now) == "yesterday"
     assert since_when(now - 3 * 86400, now) == "Friday" and since_when(now - 20 * 86400, now) == "December 1"
+
+
+def test_not_on_sites_that_are_mostly_suggestions():
+    """YouTube's suggested videos are others each time, and every title was tinted."""
+    for url in ("https://www.youtube.com/watch?v=aqz-KE-bpKQ", "https://m.youtube.com/", "https://music.youtube.com/"):
+        assert suggests(url)
+    for url in ("https://github.com/youtube.com", "https://notyoutube.com/", "https://youtube.com.example.org/"):
+        assert not suggests(url)

@@ -59,6 +59,9 @@ NOTES = """
 + Sync can reach a computer with no iCloud Drive: this one carries the changes there and back over SSH. Settings →
   General → Carry it to another computer.
 ! A screenshot of a whole page could lose a section's heading, on sites where headings stick to the top as you scroll.
+! **New since you were here** no longer tints the titles of YouTube's suggested videos, or other sites' lists of related
+  pages.
+! Going to the next new part of a page could leave a title that's cut short scrolled out of its place.
 ! Closing a window or quitting could crash Eclipse, if something in the background was finishing at that moment.
 + [mine] **Open Repo in Umbra**: a terminal in a repo you've cloned, from its tab's menu, its page's or ⌘T. A code
   Constellation has it for its own repo.
