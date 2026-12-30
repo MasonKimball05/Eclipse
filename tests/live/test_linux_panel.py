@@ -146,3 +146,25 @@ def test_a_question_qt_makes_itself_has_its_top_too(window):
     finally:
         QApplication.instance().removeEventFilter(dressed)
     assert seen == [(True, 255)]
+
+
+def test_the_sandbox_question_has_its_top_too(window):
+    """The first thing a new copy can say. Titled as it was made, its top was given to a stand-in for it, gone at the next
+    collection: from then on every drawing of it failed."""
+    from PyQt6.QtCore import QTimer
+    from browser import linux_system
+    seen = []
+    dressed = linux_box.Dressed(window)
+    QApplication.instance().installEventFilter(dressed)
+
+    def look():
+        gc.collect()
+        box = QApplication.activeModalWidget()
+        seen.append(getattr(box, "_top", None) is not None and box._top.size() == box.size())
+        box.done(0)
+    try:
+        QTimer.singleShot(600, look)
+        linux_system.explain()
+    finally:
+        QApplication.instance().removeEventFilter(dressed)
+    assert seen == [True]

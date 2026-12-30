@@ -236,7 +236,10 @@ def explain():
     from PyQt6.QtWidgets import QMessageBox
     print(f"{brand.NAME} can't keep web pages in their sandbox yet, so it hasn't opened. Run this once:\n  {command()}",
           file=sys.stderr)
-    box = QMessageBox(QMessageBox.Icon.Warning, brand.NAME, f"{brand.NAME} needs one thing from Linux first")
+    box = QMessageBox()  # (its title after: it's given its top at that (linux_panel.py), and as it's made there's only a stand-in to give it to)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle(brand.NAME)
+    box.setText(f"{brand.NAME} needs one thing from Linux first")
     box.setInformativeText("Web pages are kept in a sandbox, away from the rest of your computer. This system only "
                            f"allows that for apps it has a rule for, and {brand.NAME} doesn't have one yet.\n\n"
                            f"Run this once in a terminal, then open {brand.NAME} again:\n\n{command()}")
