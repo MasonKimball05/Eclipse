@@ -67,6 +67,7 @@ NOTES = """
   Constellation has it for its own repo.
 + [mine] When a server of yours isn't running, its page says which folder it last ran from, and opens a terminal there
   in Umbra.
+~ [mine] Open Repo in Loom is **Open Repo in Perihelion**, the app's new name, once that's installed.
 + [mine] A Space can have an **Umbra workspace**: choose it in the Space's own menu, then open it from there or ⌘T.
 + [mine] **Send to Umbra**: right-click a command you've selected on a page. Umbra shows it, and runs nothing till you
   press Run. **Clone in Umbra** does the same for a GitHub repo you don't have yet.

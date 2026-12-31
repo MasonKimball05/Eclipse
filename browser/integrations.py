@@ -10,7 +10,7 @@
 #              in its title), a toast when one goes down; its menu (⌘T → Homebase Apps) opens, restarts,
 #              stops and shows the logs of each one; Local AI goes through its Ollama proxy
 #   Send to    the current page to Job Tracker (a new job from a posting), to Daybook (as a task), to
-#              Sentinel's checkup (a security grade for the site), or a GitHub repo to Loom
+#              Sentinel's checkup (a security grade for the site), or a GitHub repo to Perihelion
 #   Presets    Live Folders and search shortcuts for Parliament, Job Tracker, gradtrack and homebase's Away queue
 #   Hop        the maker's launcher, through hop:// links: Ask Claude in Hop about the page (Hop attaches its
 #              text from pages.db), its due dates to Daybook, and a focus session for the Space you're in
@@ -56,11 +56,12 @@ DEFAULTS = {
     "hop": "yes",  # (an app on the Mac: Ask Claude in Hop, due dates, focus sessions)
     "github_user": "MasonKimball05",
     "repos_root": "~/projects/GitHub",
-    "editor": "Loom",
+    "editor": "Perihelion",
     "ollama": "",  # (through Homebase's Ollama proxy)
     "local_model": "qwen3-coder:30b",
 }
 POLL_MS = 60_000
+APP_FOLDERS = ("/Applications", os.path.expanduser("~/Applications"))
 STATE_DOTS = {"running": "#30d158", "external": "#30d158", "starting": "#ffd60a", "stopping": "#ffd60a",
               "backoff": "#ff9f0a", "crashed": "#ff453a", "stopped": "#8e8e93"}
 
@@ -72,7 +73,19 @@ def defaults() -> dict:
 
 
 def config(settings: dict) -> dict:
-    return {**defaults(), **settings.get(SETTING, {})}
+    cfg = {**defaults(), **settings.get(SETTING, {})}
+    if defaults() is DEFAULTS and cfg["editor"] in PERIHELION:  # (the maker's: anyone else's Loom is another app)
+        cfg["editor"] = _perihelion()
+    return cfg
+
+
+PERIHELION = ("Perihelion", "Loom")  # (what it was called till the end of 2026)
+
+
+def _perihelion() -> str:
+    """The maker's editor, by the name it's installed under: its old one, if that's the only one here."""
+    there = [name for name in PERIHELION if any(os.path.isdir(os.path.join(folder, f"{name}.app")) for folder in APP_FOLDERS)]
+    return there[0] if there else PERIHELION[0]
 
 
 def ollama_url(cfg: dict) -> str:

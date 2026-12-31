@@ -225,6 +225,21 @@ def test_site_changes():
 
 
 
+def test_the_makers_editor_goes_by_the_name_its_installed_under(tmp_path, monkeypatch):
+    """Loom became Perihelion: a saved "Loom" still opens it, and it opens under its old name till the new one's installed."""
+    from browser import integrations, member_card
+    monkeypatch.setattr(integrations, "APP_FOLDERS", (str(tmp_path),))
+    saved = {"my_apps": {"editor": "Loom"}}
+    assert config({})["editor"] == config(saved)["editor"] == "Perihelion"  # (neither)
+    (tmp_path / "Loom.app").mkdir()
+    assert config({})["editor"] == config(saved)["editor"] == "Loom"
+    (tmp_path / "Perihelion.app").mkdir()
+    assert config({})["editor"] == config(saved)["editor"] == "Perihelion"
+    assert config({"my_apps": {"editor": "Zed"}})["editor"] == "Zed" and config({"my_apps": {"editor": ""}})["editor"] == ""
+    monkeypatch.setattr(member_card, "_maker", False)
+    assert config(saved)["editor"] == "Loom"  # (someone else's is another app)
+
+
 def test_anyone_elses_copy_has_only_the_general_parts(monkeypatch):
     from browser import member_card
     from browser.integrations import GENERAL, ollama_url
