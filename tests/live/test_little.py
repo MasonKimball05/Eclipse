@@ -310,7 +310,7 @@ def test_reader_opens_over_its_own_page(window, site, little):
     assert wait_until(lambda: "no article" in little.toast.text(), 5)
     assert not little.reader.isVisible() and not window.toasts
     little.view.load(little.view.url().resolved(little.view.url().__class__("article.html")))
-    assert wait_until(lambda: little.view.url().path() == "/article.html" and little.view.title() != "Test Page", 5)
+    assert wait_until(lambda: little.view.url().path() == "/article.html" and run_js(little.view, "document.readyState") == "complete", 10)  # (its title comes before its article)
     little.menu_action("Reader View")
     assert wait_until(little.reader.isVisible, 5) and not window.reader.isVisible()
     assert little.reader.geometry() == little.card.rect()
@@ -326,7 +326,7 @@ def test_listening_to_its_page(window, site, little):
     little.menu_action("Listen to This Page")
     assert wait_until(lambda: "no article" in little.toast.text(), 5) and feature._wanted is None
     little.view.load(little.view.url().resolved(little.view.url().__class__("article.html")))
-    assert wait_until(lambda: little.view.url().path() == "/article.html" and little.view.title() != "Test Page", 5)
+    assert wait_until(lambda: little.view.url().path() == "/article.html" and run_js(little.view, "document.readyState") == "complete", 10)  # (its title comes before its article)
     little.menu_action("Listen to This Page")
     assert wait_until(lambda: listener.active, 8) and listener.tab_id == little.tab.id
     assert little.reader.listen_btn.text() == "Pause" and not little.can_take_a_link()
@@ -345,7 +345,7 @@ def test_listening_to_its_page(window, site, little):
 def test_closing_it_stops_the_reading(window, site, little):
     listener = window.feature("listen").listener
     little.view.load(little.view.url().resolved(little.view.url().__class__("article.html")))
-    assert wait_until(lambda: little.view.url().path() == "/article.html" and little.view.title() != "Test Page", 5)
+    assert wait_until(lambda: little.view.url().path() == "/article.html" and run_js(little.view, "document.readyState") == "complete", 10)  # (its title comes before its article)
     little.listen()
     assert wait_until(lambda: listener.active, 8)
     shut(window, little)
