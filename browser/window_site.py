@@ -30,19 +30,17 @@ class SiteControls:
         self.store.schedule_save()
         self.apply_dark_pages()
 
-    def show_site_settings(self, pos=None, tab=None):
-        """Site Settings for the site you're on (or `tab`'s): the native popover beside the address pill, or the
-        shield's menu where native pages aren't built, or for a page that isn't a website."""
+    def show_site_settings(self, button=None, tab=None):
+        """Site Settings for the site you're on (or `tab`'s): the native popover at the address (under `button`, the one
+        in it that was pressed), or the shield's menu where native pages aren't built, or for a page that isn't a website."""
         from . import native, site_settings
         tab = tab or self.current_tab
         if tab is not None and tab is not self.current_tab:
             self.activate_tab(tab)  # (beside its page, the one it's about)
-        if native.available() and site_settings.open_for(self, tab) is not None:
+        if native.available() and site_settings.open_for(self, tab, button) is not None:
             return
-        if pos is None:
-            shield = self.sidebar.shield_btn
-            pos = shield.mapToGlobal(QPoint(0, shield.height()))
-        self.show_adblock_menu(pos)
+        button = button or self.sidebar.shield_btn
+        self.show_adblock_menu(button.mapToGlobal(QPoint(0, button.height())))
 
     def show_adblock_menu(self, pos):
         tab = self.current_tab

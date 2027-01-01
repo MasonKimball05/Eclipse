@@ -46,6 +46,11 @@ AREAS = [
 KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed")}
 
 NOTES = """
+# 27.1.1.0
+## General
+! *Site Settings* opens under its button in the top bar and in Little windows, not under the middle of the address, and the
+  button stays while it's open.
+
 # 27.1.0.0
 ## Constellations
 + **Presentations**: a new kind of Constellation, with slides. Paste an outline and each part of it becomes a slide, have

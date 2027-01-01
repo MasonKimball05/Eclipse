@@ -132,7 +132,7 @@ class Sidebar(QWidget):
         self.shield_btn.setIconSize(QSize(12, 12))
         self.shield_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.shield_btn.clicked.connect(
-            lambda: browser.show_site_settings(self.shield_btn.mapToGlobal(QPoint(0, self.shield_btn.height()))))
+            lambda: browser.show_site_settings(self.shield_btn))
         # Developer Mode: a DEV chip on localhost and file pages, with the error count; opens the console
         self.dev_btn = TipToolButton()
         self.dev_btn.setObjectName("DevChip")
@@ -164,7 +164,7 @@ class Sidebar(QWidget):
         self.site_btn.setToolTip("Site Settings")
         self.site_btn.setAccessibleName("Site Settings")
         self.site_btn.clicked.connect(
-            lambda: browser.show_site_settings(self.site_btn.mapToGlobal(QPoint(0, self.site_btn.height()))))
+            lambda: browser.show_site_settings(self.site_btn))
         self.site_btn.hide()
         pill_layout.addWidget(self.site_btn)
         # The features' chips that go at the end, after the shield (extensions' puzzle piece…)

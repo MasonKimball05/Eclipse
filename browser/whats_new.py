@@ -11,11 +11,11 @@ from .shortcuts import for_here
 from .motion import FadesIn
 from .theme import quiet_scrollbars, stylesheet
 
-EDITION = 40
+EDITION = 41
 SETTING = "whats_new_seen"
 
 NOTES = """
-## This week
+## Lately
 
 - **Make a presentation in a Constellation**: paste an outline to get slides, show them with your notes on your own screen, and
   save them as PowerPoint. *New Constellation*, then *A Presentation*.
@@ -26,9 +26,6 @@ NOTES = """
   recipe can keep the screen on.
 - [mine] **Eclipse and Umbra**: open a repo, a Space's workspace or a web app from another device, and send Umbra a command
   you've selected. Umbra runs nothing till you press Run.
-
-## Lately
-
 - **Constellations**: a paper or a project kept whole. Its sources, quotations and tabs live in a place of their own inside
   a Space, with a star sign you pick. *New Constellation* in the sidebar starts one, and ⌥⌘K adds the page you're on.
 - **Citations that write themselves**: copy one, a quotation with its page, or the whole Works Cited or References, in MLA,

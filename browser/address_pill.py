@@ -20,6 +20,7 @@ class AddressPill(QPushButton):
         super().__init__()
         self.sidebar = sidebar
         self.plain = self.pointed = False
+        self.held = 0  # (how many menus of its buttons' are open: one can open as the last is still closing)
         self.site_ends = 0  # (what's after this much of the text is dimmer)
         self._icon, self._calm = QIcon(), False
 
@@ -31,7 +32,7 @@ class AddressPill(QPushButton):
         if on == self.plain:
             return
         self.plain = on
-        self.pointed = self.underMouse()
+        self.pointed = self.underMouse() or self.held > 0
         repolish(self, plain=on)
         self._apply_icon()
 
@@ -59,8 +60,13 @@ class AddressPill(QPushButton):
         super().leaveEvent(event)
         self._point(False)
 
+    def hold(self, on: bool):
+        """Kept as it is pointed at, its buttons showing, while one's menu is open: the pointer's gone to that."""
+        self.held += 1 if on else -1
+        self._point(self.underMouse())
+
     def _point(self, on: bool):
-        self.pointed = on
+        self.pointed = on or self.held > 0
         if self.plain:
             self.sidebar.update_shield()
             self.sidebar.fit_pill()

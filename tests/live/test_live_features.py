@@ -5523,11 +5523,11 @@ def test_the_shield_opens_site_settings_or_its_menu_where_theres_no_native(windo
     from browser import native, site_settings
     tab = open_page(window, f"{site}/index.html")
     opened, menus = [], []
-    monkeypatch.setattr(site_settings, "open_for", lambda browser, t: opened.append(t) or object())
+    monkeypatch.setattr(site_settings, "open_for", lambda browser, t, under: opened.append((t, under)) or object())
     monkeypatch.setattr(window, "show_adblock_menu", lambda pos: menus.append(pos))
     monkeypatch.setattr(native, "available", lambda: True)
     window.sidebar.shield_btn.click()
-    assert opened == [tab] and not menus
+    assert opened == [(tab, window.sidebar.shield_btn)] and not menus
     monkeypatch.setattr(native, "available", lambda: False)  # (Windows: the shield's menu, as before)
     window.sidebar.shield_btn.click()
     assert len(opened) == 1 and len(menus) == 1

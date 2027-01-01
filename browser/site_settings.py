@@ -114,8 +114,9 @@ def _zoom_value(factor: float) -> str:
     return f"{round(factor * 100)}"
 
 
-def open_for(browser, tab=None, beside: QRect | None = None, window=None):
-    """The popover for `tab`'s site (the current one), beside `beside` (global: the address pill, by default).
+def open_for(browser, tab=None, under=None, window=None):
+    """The popover for `tab`'s site (the current one): beside the address in the sidebar, and where the address is wide
+    (the top bar, a Little window) under `under`, the button in it that was pressed (by default, Site Settings' own).
     `window`: a Little window, whose page `tab` stands for: it opens there, and says things there.
     Returns the form, or None where it can't be shown (no site, or no native pages: the shield's menu then)."""
     from . import forms
@@ -151,13 +152,29 @@ def open_for(browser, tab=None, beside: QRect | None = None, window=None):
             browser.adblock.update_lists(force=True)
             say("Updating block lists…")
 
-    if beside is None:
-        pill = browser.sidebar.url_pill
-        beside = QRect(pill.mapToGlobal(QPoint(0, 0)), pill.size()) if pill.isVisible() else None
-    return forms.open_form(browser, f"Site Settings for {display_host(tab.url)}", sections, [], lambda *_: None,
+    pill, buttons = (window.pill, (window.site_btn,)) if window is not None else \
+        (browser.sidebar.url_pill, (browser.sidebar.site_btn, browser.sidebar.shield_btn))
+    at = beside = None
+    if not pill.isVisible():
+        at = (window or browser).mapToGlobal(QPoint(40, 40))
+    elif window is None and not browser.sidebar.in_top_bar:
+        beside = QRect(pill.mapToGlobal(QPoint(0, 0)), pill.size())
+    else:
+        pill.hold(True)  # (the button it points at stays, with the pointer gone to the popover)
+        pill.layout().activate()
+        button = next((b for b in (under, *buttons) if b is not None and b.isVisible()), pill)
+        at = button.mapToGlobal(QPoint(button.width() // 2, button.height()))
+
+    def let_go():
+        if not sip.isdeleted(pill):
+            pill.hold(False)
+
+    form = forms.open_form(browser, f"Site Settings for {display_host(tab.url)}", sections, [], lambda *_: None,
                            heading=display_host(tab.url), width=360, height=620, on_change=changed, on_field=act,
-                           popover_at=browser.mapToGlobal(QPoint(40, 40)) if beside is None else None,
-                           popover_beside=beside, window=window)
+                           on_closed=let_go, popover_at=at, popover_beside=beside, window=window)
+    if form is None:
+        let_go()
+    return form
 
 
 def apply_changes(browser, tab, host, origin, profile, started: dict, now: dict):

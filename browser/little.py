@@ -754,8 +754,7 @@ class LittleWindow(QWidget):
         view = self.view
         if view is None:
             return None
-        return site_settings.open_for(self.browser, self.tab, QRect(self.pill.mapToGlobal(QPoint(0, 0)), self.pill.size()),
-                                      window=self)
+        return site_settings.open_for(self.browser, self.tab, self.site_btn, window=self)
 
     def menu_action(self, text):
         """The main menu's item `text`, chosen (by its keys, most likely) with this window in front: this window's,
