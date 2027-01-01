@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QKeyEvent, QMouseEvent
-from PyQt6.QtWidgets import QApplication, QLabel
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 
 from live_helpers import open_page, pause, run_js, wait_until
 from test_constellation_live import added, feature, shot, shown  # noqa: F401  (feature: the fixture)
@@ -119,7 +119,14 @@ def test_one_two_and_none(window, feature):
     feature.store.save(one)
     feature.open(one)
     page = window.current_tab.view
-    assert page.map is None and "How it works" in words(page)
+    assert page.views["map"].isVisible() and page.map is not None and "Each source you add is a star here" in words(page)
+    press(page.map.sky, Qt.Key.Key_Down)  # (nowhere to go)
+    page.map.sky.setFocus()
+    shot(window, "map_empty")
+    next(b for b in page.map.findChildren(QPushButton) if b.text() == "Add a Source").click()
+    assert wait_until(lambda: page.map is None and "How it works" in words(page), 3)
+    page.set_view("map")
+    assert wait_until(lambda: page.map is not None, 3)
     feature.store.add(one, {"kind": "book", "title": "<b>Wolf</b> Hall"})
     assert wait_until(lambda: page.map is not None, 3)
     click(page.map.sky, 0)

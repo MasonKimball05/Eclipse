@@ -3,7 +3,7 @@
 #
 # Each part is an item of its own: "star:<id>" (its name, style, assignment, and the Space it's in), and "star:<id>/s/<id>" for a
 # source, /q/ a quotation, /p/ a piece of code, /m/ a molecule, /r/ a
-# reaction, /c/ a flashcard. So a source added on one and a quotation on another both stay.
+# reaction, /c/ a flashcard, /t/ a slide. So a source added on one and a quotation on another both stay.
 #
 # A part only makes sense with what it's in, and the merging (sync.merge) knows nothing of that:
 # - A part whose Constellation isn't there, or is a kind this Eclipse doesn't know, or a quotation whose source isn't, is left
@@ -19,7 +19,7 @@
 # ("held", its own): fetched when it's there, however long after. Carried on a thread, since iCloud makes a read wait.
 #
 # Not sent: which folder a code project is in and where a piece was put in it (Git is for that), the star map's places, what its
-# page shows, when it was last used, its tabs, what you've asked Claude, and your draft: two computers' paragraphs can't be merged,
+# page shows, the documents attached to it (and so the pictures on slides), when it was last used, its tabs, what you've asked Claude, and your draft: two computers' paragraphs can't be merged,
 # and one of them would lose what was written.
 
 import json
@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 
+from . import slides
 from .errand import Errand
 
 SETTING = "sync_constellations"
@@ -36,10 +37,10 @@ KEY = "star:"
 FOLDER = "texts"
 LARGEST = 20_000_000  # (a text's file)
 OLD = 30 * 86400  # (s: a text nothing uses any more is kept this long, for a computer that's been off)
-_KEY = re.compile(r"star:([A-Za-z0-9_-]{1,64})(?:/([sqpmrc])/([A-Za-z0-9_-]{1,64}))?")
+_KEY = re.compile(r"star:([A-Za-z0-9_-]{1,64})(?:/([sqpmrct])/([A-Za-z0-9_-]{1,64}))?")
 WHOLE = ("kind", "name", "style", "sign", "created", "assignment", "finished")
-OWN = {"s": ("id", "offline", "held"), "q": ("id",), "p": ("id", "held", "placed"), "m": ("id",), "r": ("id",), "c": ("id",)}
-LISTS = {"s": "sources", "q": "quotes", "p": "pieces", "m": "molecules", "r": "reactions", "c": "cards"}
+OWN = {"s": ("id", "offline", "held"), "q": ("id",), "p": ("id", "held", "placed"), "m": ("id",), "r": ("id",), "c": ("id",), "t": ("id",)}
+LISTS = {"s": "sources", "q": "quotes", "p": "pieces", "m": "molecules", "r": "reactions", "c": "cards", "t": "slides"}
 
 
 def on(settings) -> bool:
@@ -60,9 +61,14 @@ def part(which, entry) -> dict:
     return {k: v for k, v in entry.items() if k not in OWN[which]}
 
 
+def whole_of(one) -> dict:
+    """What it is. (How its slides look goes only with a presentation: the others would all seem changed.)"""
+    return {k: one[k] for k in (*WHOLE, *(("look", "face") if one["kind"] == "talk" else ()))}
+
+
 def items_of(one, space="") -> dict:
     key = KEY + one["id"]
-    out = {key: {**{k: one[k] for k in WHOLE}, "space": space}}
+    out = {key: {**whole_of(one), "space": space}}
     for which, name in LISTS.items():
         out.update({f"{key}/{which}/{entry['id']}": part(which, entry) for entry in one[name]})
     return out
@@ -100,8 +106,8 @@ def clean_item(key, data) -> dict | None:
         if data.get("kind") not in KINDS:
             return None  # (a later Eclipse's: read as a paper, it'd be made one)
         space = data.get("space")
-        return {**{k: v for k, v in _checked(data, found[1]).items() if k in WHOLE}, "space": space[:64] if isinstance(space, str) else ""}
-    made = {"s": _source, "q": _quote, "p": _piece, "m": _molecule, "r": _reaction, "c": _card}[found[2]]({**data, "id": found[3]})
+        return {**whole_of(_checked(data, found[1])), "space": space[:64] if isinstance(space, str) else ""}
+    made = {"s": _source, "q": _quote, "p": _piece, "m": _molecule, "r": _reaction, "c": _card, "t": slides.checked}[found[2]]({**data, "id": found[3]})
     return part(found[2], made) if made is not None else None
 
 
@@ -191,7 +197,7 @@ def take_in(feature, plan):
     store, tabs = feature.store, feature.window.store
     came, touched = [], {}
     parts = sorted(((found, data) for key, data in plan["apply"].items() if (found := _KEY.fullmatch(key))),
-                   key=lambda p: " spqmrc".index(p[0][2] or " "))  # (what others are in, first)
+                   key=lambda p: " spqmrct".index(p[0][2] or " "))  # (what others are in, first)
     for key in plan["delete"]:
         found = _KEY.fullmatch(key)
         if found and found[2] is None and (one := store.get(found[1])) is not None:
@@ -199,7 +205,7 @@ def take_in(feature, plan):
     for found, data in parts:
         one = store.get(found[1])
         if found[2] is None:
-            space, whole = tabs.space(data["space"]), {k: data[k] for k in WHOLE}
+            space, whole = tabs.space(data["space"]), {k: data[k] for k in (*WHOLE, "look", "face") if k in data}
             if one is None:
                 # (never the one you used last: that's where what you add here goes)
                 used = min([data["created"] or time.time(), *(c["used"] - 1 for c in store.all())])
@@ -218,7 +224,7 @@ def take_in(feature, plan):
             if old is not None:
                 old.update(data)  # (the same one: what's on screen has hold of it)
             elif found[2] != "q" or store.source(one, data["source"]) is not None:
-                own = {"s": {"offline": False, "held": ""}, "p": {"held": "", "placed": {}}, "q": {}, "m": {}, "r": {}, "c": {}}[found[2]]
+                own = {"s": {"offline": False, "held": ""}, "p": {"held": "", "placed": {}}, "q": {}, "m": {}, "r": {}, "c": {}, "t": {}}[found[2]]
                 entries.append({"id": found[3], **data, **own})
                 entries.sort(key=lambda e: e["added"], reverse=found[2] in ("m", "r"))  # (molecules and reactions: the newest first)
         if one is not None:

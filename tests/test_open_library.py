@@ -39,3 +39,25 @@ def test_editions_are_only_sent_with_the_key_asked_for(monkeypatch):
     monkeypatch.setattr(books.Books, "_ask", lambda _self, path, given, then: asked.append((path, given)))
     books.Books().search("silent spring", lambda *_a: None)
     assert asked[0][1]["fields"].split(",")[0] == "key"
+
+
+EDITIONS = {"entries": [
+    {"title": "Wolf Hall", "publishers": ["Picador"], "publish_date": "August 31, 2010", "edition_name": "1st ed."},
+    {"title": "Wolf Hall", "publishers": ["Fourth Estate"], "publish_date": "2009"}, {"title": "Wolf Hall", "publishers": ["Fourth Estate"], "publish_date": "2009"},
+    {"title": "Wolf Hall", "publishers": ["Picador"], "publish_date": "2021", "edition_name": "Second revised edition"}, {"title": "Wolf Hall"}, {"publishers": 3}]}
+
+
+def test_the_editions_of_one():
+    body = {"docs": [{**SEARCH["docs"][0], "key": "/works/OL1W", "edition_count": 3}, {**SEARCH["docs"][1], "key": "/../x", "edition_count": 9}]}
+    first, second = books.read_search(json.dumps(body).encode())
+    assert (first["work"], first["count"]) == ("/works/OL1W", 3) and (second["work"], second["count"]) == ("", 0)
+    some = books.read_editions(json.dumps(EDITIONS).encode(), first)
+    assert [(b["publisher"], b["date"], b["edition"]) for b in some] == [("Picador", [2021], "2"), ("Picador", [2010], ""), ("Fourth Estate", [2009], "")]
+    assert all(b["authors"] == first["authors"] and b["title"] == "Wolf Hall" for b in some)
+    for wrong in (b"{}", b"[]", b"", b"null", b'{"entries": 3}', b'{"entries": [3]}'):
+        assert books.read_editions(wrong, first) == []
+
+
+def test_which_edition():
+    for said, n in {"2nd ed.": "2", "Third edition": "3", "12th ed": "12", "4th rev. ed.": "4", "1st ed.": "", "First edition": "", "New ed.": "", "": "", None: "", "Vintage Books ed.": ""}.items():
+        assert books.edition_in(said) == n, said

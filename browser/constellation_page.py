@@ -14,13 +14,15 @@ from PyQt6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit,
                              QPushButton, QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 
-from . import assignment_text, chem_page, citations, code_page, code_repo, constellations, days, flashcards, open_library, pdf_source, prompt_fit, storage
+from . import assignment_text, chem_page, citations, code_page, code_repo, constellations, days, documents, flashcards, open_library, page_photo, pdf_source, prompt_fit, storage
 from .cards_page import SHOWN as CARDS_SHOWN
 from .cards_page import CardsView
 from .constellation_ask import AskView
 from .constellation_sidebar import Sign
+from .documents_page import DocumentsView
 from .downloads import open_folder
 from .draft_page import DraftView
+from .errand import Errand
 from .icons import icon
 from .models import walk_tabs
 from .prompt_fit import foldable
@@ -28,6 +30,8 @@ from .prompts import ask_text
 from .shortcuts import for_here
 from .sidebar_common import allow
 from .source_details import clean, date, date_words, doi_in, line, people, person
+from .slide_view import PICTURES
+from .slides_page import SlidesView
 from .star_map_view import StarMap
 from .theme import quiet_scrollbars, stylesheet
 
@@ -181,7 +185,8 @@ class ConstellationPage(QWidget):
         self.setFocusProxy(self.scroll)
         outer.addWidget(self.scroll)
         self.cards: list[SourceCard] = []
-        self.ask = self.code = self.molecules = self.writing = None
+        self.ask = self.code = self.molecules = self.writing = self.documents = None
+        self.setAcceptDrops(True)  # (files, to attach)
         self.going, self.cards_shown = None, CARDS_SHOWN  # (the flashcards being gone over: {"left": [ids], "shown": the answer is})
         self.opened = set()  # (pieces of code shown whole)
         self.finding = False  # (⌘F: the box to find one's there, however few they are)
@@ -194,7 +199,8 @@ class ConstellationPage(QWidget):
         self._soon = QTimer(self, singleShot=True, interval=0, timeout=self.refresh)
         self._later = QTimer(self, singleShot=True, interval=180, timeout=self.refresh)  # (once you've stopped typing)
         self._said = {}  # (each piece of code's words, once they've been looked through)
-        self.store.changed.connect(lambda which: self._soon.start() if which == self.id else None)
+        self.slides, self.slide, self.slide_typing, self.holding = None, "", None, False  # (a presentation's: which you're on, where in it you were typing, and whether it's only that being kept)
+        self.store.changed.connect(lambda which: self._soon.start() if which == self.id and not self.holding else None)
         if constellations.is_code(self.one):
             feature.project(its_id).changed.connect(self._soon.start)
         self.refresh()
@@ -240,10 +246,13 @@ class ConstellationPage(QWidget):
         if self.code is not None and self.code.box is not None:
             self.code.project.focused |= self._typing_in(self.code.box) and one is not None and self.code.shows == one["view"]
             self._typed_at = self.code.box.cursorPosition()
+        if self.slides is not None:
+            self.slides.flush()
+            self.slide_typing = self.slide_typing or self.slides.typing()
         finding = self.finder.cursorPosition() if self.finder is not None and self._typing_in(self.finder) else -1
         self.open_here, self.day = None, datetime.date.today()
-        self.writing = None
-        self.cards, self.map, self.ask, self.code, self.molecules, self.finder = [], None, None, None, None, None
+        self.writing = self.slides = None
+        self.cards, self.map, self.ask, self.code, self.molecules, self.finder, self.documents = [], None, None, None, None, None, None
         if one is None:
             v.addWidget(_label("This Constellation isn't on this computer", "PanelTitle"))
             v.addWidget(_label("A newer Eclipse made it, or changed it in a way this one can't read. Update this one to open it. Nothing in it is lost."
@@ -254,7 +263,7 @@ class ConstellationPage(QWidget):
             self.wide = QVBoxLayout(below)
             self.wide.setContentsMargins(0, 0, 0, 0)
             self._fill(v, one)
-            if self.map is not None or self.writing is not None:
+            if self.map is not None:
                 more.addStretch(1)
                 more.addWidget(below, 100)
                 more.addStretch(1)
@@ -353,16 +362,17 @@ class ConstellationPage(QWidget):
         beside = Flow(spacing=2)  # (on two lines where there isn't room for all of them)
         around.addLayout(beside)
         self.views = {}
-        for view, called, says in code_page.VIEWS if code else (
+        attached = ("documents", "Documents", "Files that go with it")
+        for view, called, says in (*code_page.VIEWS, attached) if code else (
                 *([("cards", "Flashcards", "Cards to learn it by")] if constellations.is_study(one) else []),
                 *([("molecules", "Molecules", "Its molecules")] if constellations.is_biochem(one) else []),
+                *([("slides", "Slides", "Write the slides, and show them")] if constellations.is_talk(one) else []),
                 ("list", "Sources", "The sources as a list"),
-                *([] if constellations.is_study(one) else [("draft", "Draft", "Write the paper here, with your sources beside it")]), ("map", "Star Map", "The sources as a star map"), ("ask", "Ask Claude", "Ask Claude about the sources"),
+                *([] if constellations.is_study(one) or constellations.is_talk(one) and one["view"] != "draft" and not self.store.draft_file(one).exists() else [("draft", "Draft", "Write the paper here, with your sources beside it")]), ("map", "Star Map", "The sources as a star map"), ("ask", "Ask Claude", "Ask Claude about the sources"), attached,
                 *([("cards", "Flashcards", "Cards to learn it by")] if not constellations.is_study(one) and (one["cards"] or one["view"] == "cards") else [])):
             button = self.views[view] = _button(called, lambda w=view: self.set_view(w), "Segment", says)
             button.setCheckable(True)
             button.setChecked(view == ("files" if one["view"] == "history" else one["view"]))  # (its commits are in with its files)
-            button.setVisible(bool(one["sources"]) or view != "map")
             button.setToolTip(says)
             beside.addWidget(button)
         line_ = QHBoxLayout()
@@ -376,6 +386,11 @@ class ConstellationPage(QWidget):
             v.addWidget(notes)
             if len(said) > 280:
                 v.addLayout(_row(_button("Show All of It" if short else "Show Less", self._unfold, "Link", "The whole assignment" if short else "Less of the assignment")))
+        if one["view"] == "documents":
+            self.documents = DocumentsView(self, one)
+            v.addWidget(self.documents)
+            self.look_at_open()
+            return
         if code:
             if one["view"] == "ask":
                 self.ask = AskView(self, one, self.feature.helper(one["id"]))
@@ -383,6 +398,10 @@ class ConstellationPage(QWidget):
                 return
             self.code = code_page.CodeView(self, one, self.feature.project(one["id"]))
             v.addWidget(self.code)
+            return
+        if one["view"] == "slides":
+            self.slides = SlidesView(self, one, self.feature.slide_maker(one["id"]))
+            v.addWidget(self.slides)
             return
         if one["view"] == "molecules":
             self.molecules = chem_page.MoleculesView(self, one)
@@ -392,7 +411,7 @@ class ConstellationPage(QWidget):
             self.ask = AskView(self, one, self.feature.helper(one["id"]))
             v.addWidget(self.ask)
             return
-        if one["view"] == "map" and one["sources"]:
+        if one["view"] == "map":
             sky = self.store.sky(one)
             self.map = StarMap(self, one, sky, self.drawn, self.star)
             self.wide.addWidget(self.map)  # (wider than the rest, which stays where it was: the button you pressed too)
@@ -407,7 +426,7 @@ class ConstellationPage(QWidget):
         if one["view"] == "draft":
             self.writing = DraftView(self, one, self.feature.draft(one["id"]))
             v.addLayout(self.writing.bar)
-            self.wide.addWidget(self.writing)
+            v.addWidget(self.writing)
             return
         self.copy_all = _button(f"Copy {citations.LIST_NAME[one['style']]}", self.copy_list, "Primary")
         self.copy_all.setEnabled(bool(one["sources"]))
@@ -417,19 +436,9 @@ class ConstellationPage(QWidget):
             button.setVisible(bool(one["sources"]) and not constellations.is_study(one))
         self.copy_all.setToolTip(f"The whole {citations.LIST_NAME[one['style']]}, to paste in Word or Google Docs")
         self._adder(v)
-        self.open_here = QFrame()
-        self.open_here.setObjectName("OptionsCard")
-        beside = QHBoxLayout(self.open_here)
-        beside.setContentsMargins(18, 10, 12, 10)
-        self.open_says = _label("", "Hint")
-        self.open_add = _button("Add", self.add_open, says="Add it as a source")
-        beside.addWidget(self.open_says, 1)
-        beside.addWidget(self.open_add)
-        beside.addWidget(_button("Not Now", self.not_open, "Link", "Don't offer these pages again"))
-        v.addWidget(self.open_here)
-        self.look_at_open()
+        self.offer_open(v)
         self.guide = None
-        if not constellations.is_study(one):
+        if not constellations.is_study(one) and not constellations.is_talk(one):
             self._guide(v, one)
         if self.guide is None and not one["sources"]:
             v.addWidget(_label("Nothing in it yet. Paste a link above, or open a page in here and press Add This Page in the sidebar.", "Hint"))
@@ -474,7 +483,8 @@ class ConstellationPage(QWidget):
         self.add_box.setMaxLength(2000)
         self.add_box.returnPressed.connect(self.add_typed)
         self.add_button = _button("Add", self.add_typed)
-        self.others = _button("PDF or Book ▾", lambda: self.pop(self.others, self.fill_others), says="Other ways to add a source")
+        self.book = _button("Find a Book…", lambda: self.feature._show(BookForm(self.feature, self.one)), says="Find a printed book by its title or ISBN")
+        self.others = _button("More ▾", lambda: self.pop(self.others, self.fill_others), says="Other ways to add a source")
         self.add_says = _label("", "Hint")
 
         def typed(text):
@@ -486,6 +496,7 @@ class ConstellationPage(QWidget):
         across.setSpacing(8)
         across.addWidget(self.add_box, 1)
         across.addWidget(self.add_button)
+        across.addWidget(self.book)
         across.addWidget(self.others)
         v.addLayout(across)
         v.addWidget(self.add_says)
@@ -520,8 +531,9 @@ class ConstellationPage(QWidget):
     def fill_others(self, menu):
         act = self.browser._act
         act(menu, "ph.file-pdf", "Add a PDF…", lambda: self.feature.choose_pdfs(self.one))
-        act(menu, "ph.book", "Find a Book…", lambda: self.feature._show(BookForm(self.feature, self.one)))
         act(menu, "ph.pencil-simple", "Type One In…", self.add_by_hand)
+        menu.addSeparator()
+        act(menu, "ph.paperclip", "Attach a Document…", lambda: self.feature.choose_documents(self.one))
 
     def steps(self, one) -> list:
         room = self.browser.store.room(one["id"])
@@ -534,10 +546,10 @@ class ConstellationPage(QWidget):
                     (bool(one["cards"]), "Make some cards", "Write your own, or have Claude make some from what you've added."),
                     (any(c["box"] or c["due"] for c in one["cards"]), "Go over them", "A few minutes most days beats one long evening. The better you know one, the longer till you see it again.")]
         return [(some or bool(room and list(walk_tabs(room.pinned + room.today))), "Find a page to use",
-                 "Search as you would anywhere. The tabs you open in here stay with this paper.",
+                 "Search as you would anywhere. The tabs you open in here stay with this paper. For a book on paper, press Find a Book above.",
                  ("Search the Web", lambda: self.browser.open_command_bar("new"))),
                 (some, "Add it", f"With the page open, press Add This Page in the sidebar, under “{one['name']}”. Eclipse writes its citation for you."),
-                (bool(one["quotes"]), "Quote from it", "Select some words on the page, and press Quote Selected Words in the sidebar. They're kept with where they're from."),
+                (bool(one["quotes"]), "Quote from it", "Select some words on the page, and press Quote Selected Words in the sidebar. They're kept with where they're from. For a printed book, press Add a Quotation under it."),
                 (False, "Put it in your paper", f"Write it under Draft, with your sources beside it. Or, for one in Word or Google Docs, Copy {listed} gives you the whole list.")]
 
     def set_guide(self, on):
@@ -595,9 +607,17 @@ class ConstellationPage(QWidget):
         one, words = self.one, self.looking.strip()
         found = constellations.matching(one, words)
         cards = [(card, card.source["id"] in found["sources"]) for card in self.cards]
+        if self.slides is not None:
+            self.slides.find(found["slides"] if words else None)
+            self.found.setText(f"{len(found['slides']) or 'None'} of {len(one['slides'])}")
+            self.found.setVisible(bool(words))
+            self.also.hide()
+            return
         if self.molecules is not None:
             cards = [(card, card.entry["id"] in found[name]) for name, some in (("reactions", self.molecules.reactions), ("molecules", self.molecules.cards))
                      for card in some]
+        elif self.documents is not None:
+            cards = [(card, card.entry["id"] in found["documents"]) for card in self.documents.cards]
         for card, fits in cards:
             card.setVisible(fits or not words)
         count, total = sum(fits for _card, fits in cards), len(cards)
@@ -608,7 +628,7 @@ class ConstellationPage(QWidget):
         self.found.setText(f"{count or 'None'} of {total}")
         self.found.setVisible(bool(words) and bool(total))
         there, where = 0, ""
-        if constellations.is_biochem(one):
+        if constellations.is_biochem(one) and self.documents is None:
             there, where = (len(found["sources"]), "Sources") if self.molecules is not None else (len(found["molecules"]) + len(found["reactions"]), "Molecules")
         self.also.setText(f"{there} in {where}")
         self.also.setVisible(bool(words and there))
@@ -619,8 +639,8 @@ class ConstellationPage(QWidget):
             return
         if self.finder is None:
             self.finding = True
-            first = "molecules" if constellations.is_biochem(self.one) and not self.one["sources"] else "list"
-            if self.one["view"] not in (first, "molecules") and not (self.one["view"] == "cards" and self.one["cards"] and self.going is None):
+            first = "molecules" if constellations.is_biochem(self.one) and not self.one["sources"] else "slides" if constellations.is_talk(self.one) and self.one["slides"] else "list"
+            if self.one["view"] not in (first, "list", "molecules") and not (self.one["view"] == "documents" and self.one["documents"]) and not (self.one["view"] == "cards" and self.one["cards"] and self.going is None):
                 self.set_view(first)
             self.refresh()
         if self.finder is not None:
@@ -634,6 +654,42 @@ class ConstellationPage(QWidget):
             self.scroll.setFocus()
             return
         super().keyPressEvent(event)
+
+    # --- Files dragged onto it ------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _files(event) -> list:
+        return [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+
+    def dragEnterEvent(self, event):
+        if self.one is not None and self._files(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        """Attached; or, on the list of a paper's sources, a PDF is one of those."""
+        some = self._files(event)
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        listed = self.one["view"] == "list" and not constellations.is_code(self.one)
+        sources = [p for p in some if listed and pdf_source.is_pdf(p)][:30]
+        # (once the drag's over: the Finder waits for it)
+        QTimer.singleShot(0, lambda: sip.isdeleted(self) or self._take(sources, [p for p in some if p not in sources]))
+
+    def show_slide(self, its_id):
+        self.slide = its_id
+        self.set_view("slides")
+
+    def _take(self, sources, rest):
+        if self.slides is not None and self.slides.slide is not None and len(rest) == 1 and documents.ending(rest[0]) in PICTURES:
+            self.feature.picture_on(self.one, self.slides.slide, rest[0])
+            return
+        for path in sources:
+            self.feature.add_pdf(path, self.one)
+        self.feature.attach(rest, self.one)
 
     def _share(self):
         self.share = _button("Share…", self.share_menu, says="Send this Constellation, or save it as a file or a PDF")
@@ -698,17 +754,39 @@ class ConstellationPage(QWidget):
             one.setCheckable(True)
             one.setChecked(style == self.one["style"])
 
+    def offer_open(self, v):
+        self.open_here = QFrame()
+        self.open_here.setObjectName("OptionsCard")
+        beside = QHBoxLayout(self.open_here)
+        beside.setContentsMargins(18, 10, 12, 10)
+        self.open_says = _label("", "Hint")
+        self.open_add = _button("Add", self.add_open, says="Add what's open in here")
+        beside.addWidget(self.open_says, 1)
+        beside.addWidget(self.open_add)
+        beside.addWidget(_button("Not Now", self.not_open, "Link", "Don't offer these pages again"))
+        v.addWidget(self.open_here)
+        self.look_at_open()
+
     def look_at_open(self):
-        """The pages that are open in here and aren't sources yet, offered."""
+        """The pages that are open in here and aren't sources yet, offered; and first, a Google Doc that isn't attached."""
         if self.open_here is None or sip.isdeleted(self.open_here):
             return
-        some = self.feature.open_pages(self.one)
+        if some := self.feature.open_online(self.one):
+            self.open_says.setText(f"“{line(documents.online_name(some[0].title, some[0].url), 80)}” is open in here, and isn't attached yet" if len(some) == 1 else
+                                   f"{len(some)} documents open in here aren't attached yet")
+            self.open_add.setText("Attach" if len(some) == 1 else "Attach All")
+            self.open_here.show()
+            return
+        some = self.feature.open_pages(self.one) if self.documents is None else []
         self.open_says.setText(f"“{line(some[0].title or some[0].url, 80)}” is open in here, and isn't a source yet" if len(some) == 1 else
                                f"{len(some)} pages open in here aren't sources yet")
         self.open_add.setText("Add" if len(some) == 1 else "Add…")
         self.open_here.setVisible(bool(some))
 
     def add_open(self):
+        if some := self.feature.open_online(self.one):
+            self.feature.attach_open(self.one, some)
+            return
         some = self.feature.open_pages(self.one)
         if len(some) > 1:
             self.pop(self.open_add, self.fill_open)
@@ -723,7 +801,7 @@ class ConstellationPage(QWidget):
         menu.addAction(f"Add All {len(some)}", lambda: self.feature.add_open(self.one, some))
 
     def not_open(self):
-        self.feature.not_offered(self.one, self.feature.open_pages(self.one))
+        self.feature.not_offered(self.one, self.feature.open_online(self.one) or self.feature.open_pages(self.one))
         self.look_at_open()
 
     def fill_more(self, menu):
@@ -737,11 +815,14 @@ class ConstellationPage(QWidget):
             quiet = self.one["assignment"]["quiet"]
             act(menu, "ph.bell" if quiet else "ph.bell-slash", ("Remind Me Before the Exam" if quiet else "Don't Remind Me of the Exam") if constellations.is_study(self.one) else
                 "Remind Me Before It's Due" if quiet else "Don't Remind Me It's Due", self.set_quiet)
+        if self.one["kind"] in ("paper", "talk"):
+            talk = constellations.is_talk(self.one)
+            act(menu, "ph.article" if talk else "ph.presentation", "Make It a Paper" if talk else "Make It a Presentation", lambda: self.feature.set_kind(self.one, "paper" if talk else "talk"))
         if not constellations.is_code(self.one) and "cards" not in self.views:
             act(menu, "ph.cards", "Flashcards", lambda: self.set_view("cards"))
         if self.one["repo"]:
             act(menu, "ph.folder-open", for_here("Show in Finder"), lambda: open_folder(self.one["repo"]))
-        if not constellations.is_code(self.one) and self.browser.store.settings.get(GUIDE) is False:
+        if not constellations.is_code(self.one) and not constellations.is_talk(self.one) and self.browser.store.settings.get(GUIDE) is False:
             act(menu, "ph.question", "How It Works", self.show_guide)
         menu.addSeparator()
         self.feature.finish_item(menu, self.one)
@@ -829,6 +910,8 @@ class SourceCard(QFrame):
             buttons.append(_button("Open", lambda: page.feature.open_source(source), says="Open its page"))
         elif source["offline"]:
             buttons.append(kept)
+        else:  # (a book on your desk: nowhere to select its words)
+            buttons.append(_button("Add a Quotation…", self.add_quote))
         if constellations.waiting(source):
             v.addWidget(_label("Its text is on its way from your other computer", "Hint"))
         self.more = _button("•••", lambda: page.pop(self.more, self.fill_more), says="More for this source")
@@ -848,9 +931,14 @@ class SourceCard(QFrame):
         said = citations.as_text(citations.in_text(self.source, self.one["style"], self.one["sources"]))
         act(menu, "ph.brackets-round", f"Copy {said[:50]} for Your Text".replace("&", "&&"), self.copy_in_text)
         act(menu, "ph.pencil-simple", "Edit Details…", self.edit)
+        if self.source["url"] or self.source["offline"]:
+            act(menu, "ph.quotes", "Type a Quotation…", self.add_quote)
         act(menu, "ph.note-pencil", "Edit Note…" if self.source["note"] else "Add a Note…", self.edit_note)
         if self.source["offline"] and self.source["url"]:
             act(menu, "ph.article", "Open Kept Text", self.open_kept)
+        if self.source["kind"] == "book":
+            act(menu, "ph.book-open", "Cite a Chapter by Someone Else…", self.add_chapter)
+            act(menu, "ph.books", "Find It in a Library", self.find_in_library)
         if self.one["style"] in citations.NUMBERED and len(self.one["sources"]) > 1:
             act(menu, "ph.list-numbers", "Change Its Number…", self.ask_number)
         menu.addSeparator()
@@ -879,6 +967,21 @@ class SourceCard(QFrame):
     def copy_in_text(self):
         runs = citations.in_text(self.source, self.one["style"], self.one["sources"])
         self.page.copied([runs], f"{citations.as_text(runs)} copied")
+
+    def add_quote(self):
+        self.page.feature._show(QuoteForm(self.page.feature, self.one, self.source))
+
+    def add_chapter(self):
+        """One chapter of a book that others wrote the rest of: the book's details are there already. (Not its address: by that,
+        it'd be taken for the book itself.)"""
+        book = self.source
+        start = clean({"kind": "chapter", "container": book["title"], "editors": book["editors"] or book["authors"],
+                       **{k: book[k] for k in ("publisher", "date", "edition")}})
+        self.page.feature._show(SourceForm(self.page.feature, self.one, None, "author", start))
+
+    def find_in_library(self):
+        words = " ".join(filter(None, [self.source["title"], *(citations.family(a) for a in citations.people(self.source)[:1])]))
+        self.browser.open_url(f"https://search.worldcat.org/search?q={constellations.quote_plain(words)}")
 
     def edit_note(self):
         self.page.feature._show(NoteForm(self.page.feature, self.one, self.source))
@@ -1079,8 +1182,9 @@ class Choice(QPushButton):
         v.setContentsMargins(12, 12, 12, 12)
         v.setSpacing(3)
         image = QLabel()
-        image.setPixmap(icon(picture, theme.accent_text).pixmap(22, 22))
-        for part in (image, _label(title, "InfoTitle"), _label(about, "Hint")):
+        if picture:
+            image.setPixmap(icon(picture, theme.accent_text).pixmap(22, 22))
+        for part in (*([image] if picture else []), _label(title, "InfoTitle"), _label(about, "Hint")):
             part.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             v.addWidget(part)
         v.addStretch(1)
@@ -1094,6 +1198,7 @@ class Choice(QPushButton):
 
 
 CHOICES = {"paper": ("ph.article", "A Paper", "Sources, quotations, and citations written for you"),
+           "talk": ("ph.presentation", "A Presentation", "Slides, from an outline or one by one, and what to say"),
            "biochem": ("ph.flask", "Biochemistry", "A paper, with molecules and reactions to draw"),
            "study": ("ph.cards", "Studying", "Pages and PDFs for a class or an exam, with flashcards"),
            "code": ("ph.code", "Code", "Code you find, beside your own project")}
@@ -1226,6 +1331,13 @@ class AssignmentForm(_Form):
         self.read = found
         self._say_found()
 
+    def take_assignment(self, said):
+        """The words of a document that's attached (documents.py), after what was here."""
+        self.yours_already.discard("style")  # (what it asks for goes, unless you choose here)
+        before = self.notes.toPlainText().strip()
+        said = said.strip()[:20_000 - len(before) - 2]
+        self.notes.setPlainText(before if said in before else "\n\n".join(filter(None, [before, said])))
+
     def _say_found(self):
         used = {k: v for k, v in self.read.items() if k not in self.yours_already}
         said = assignment_text.said(used)
@@ -1273,13 +1385,13 @@ class AssignmentForm(_Form):
         self.say("")
 
     def _kind_changed(self):
-        code, study = self.kind.currentData() == "code", self.kind.currentData() == "study"
+        code, study, talk = (self.kind.currentData() == kind for kind in ("code", "study", "talk"))
         for row in (self.beside, self.about):
             self.form.setRowVisible(row, code)
         for row in (self.cite, *self.counts.values(), self.access):
             self.form.setRowVisible(row, not code and not study and self.opened)
-        self.form.setRowVisible(self.due, study or not code and self.opened)
-        self.form.labelForField(self.due).setText("Exam day" if study else "Due")
+        self.form.setRowVisible(self.due, study or talk or not code and self.opened)
+        self.form.labelForField(self.due).setText("Exam day" if study else "Presenting" if talk else "Due")
         self.form.setRowVisible(self.notes, not code or self.opened)
         self.form.setRowVisible(self.options, not code and not study and not self.opened)
         for kind, button in self.choices.items():
@@ -1287,8 +1399,8 @@ class AssignmentForm(_Form):
         self._say_found()
         self._about_folder()
         self.form.labelForField(self.notes).setText("Notes" if code or study else "Assignment")
-        self.notes.setPlaceholderText("What it's for" if code else "What it covers (optional)" if study else "Paste what you were given (optional)")
-        self.name.setPlaceholderText("Search box" if code else "Biology midterm" if study else "Enzyme kinetics" if self.kind.currentData() == "biochem" else "Biology paper")
+        self.notes.setPlaceholderText("What it's for" if code else "What it covers (optional)" if study else "Who it's for, how long you have, or what you were asked for (optional)" if talk else "Paste what you were given (optional)")
+        self.name.setPlaceholderText("Search box" if code else "Biology midterm" if study else "Budget pitch" if talk else "Enzyme kinetics" if self.kind.currentData() == "biochem" else "Biology paper")
         self.fit()
 
     def start_folder(self) -> str:
@@ -1379,10 +1491,10 @@ def _in_box(source, field) -> str:
 class SourceForm(_Form):
     """A source's details, with its citation as you type. `source` None: one you're adding by hand."""
 
-    def __init__(self, feature, one, source, focus=""):
+    def __init__(self, feature, one, source, focus="", start=None):
         super().__init__(feature, "Source" if source else "Add a Source")
         self.store, self.one, self.source = feature.store, one, source
-        now = source or clean({"kind": "book"})
+        now = source or start or clean({"kind": "book"})
         self.kind = QComboBox()
         for kind, called in citations.KINDS.items():
             self.kind.addItem(called, kind)
@@ -1537,13 +1649,115 @@ class SourceForm(_Form):
         self.close()
 
 
+class QuoteForm(_Form):
+    """Words typed from a source that's on paper, with the page they're on."""
+
+    def __init__(self, feature, one, source):
+        super().__init__(feature, "Quotation")
+        self.store, self.one, self.source, self.kept = feature.store, one, source, 0
+        self.v.insertWidget(0, _label(source["title"] or source["file"] or source["url"] or "Untitled", "InfoTitle"))
+        self.words = QPlainTextEdit()
+        self.words.setPlaceholderText("The words, just as they're printed")
+        self.words.setAccessibleName("Quotation")
+        self.words.setTabChangesFocus(True)
+        self.words.setMinimumHeight(130)
+        self.v.insertWidget(1, self.words)
+        self.where = QLineEdit()
+        self.where.setPlaceholderText("12 or 12-13")
+        self.where.setMaxLength(40)
+        self.form.addRow("Page", self.where)
+        self.where.setAccessibleName("Page")
+        photo = _button("Read a Photo of the Page…", self.from_photo, "Link", "Fill it in from a photo of the page")
+        photo.setAutoDefault(False)
+        photo.setStyleSheet(f"color: {feature.window.theme.accent_text.name()};")
+        photo.setToolTip("Read on this computer. The photo isn't kept or sent anywhere")
+        photo.setVisible(page_photo.available())
+        self.v.addLayout(_row(photo))
+        self.preview = QLabel()
+        self.preview.setTextFormat(Qt.TextFormat.RichText)
+        self.preview.setWordWrap(True)
+        self.v.addWidget(self.preview)
+        self.errand = Errand(self)
+        self.finish("Add")
+        self.another = _button("Add and Type Another", self.add_another)
+        self.another.setAutoDefault(False)
+        row = self.v.itemAt(self.v.count() - 1).layout()
+        row.insertWidget(row.count() - 1, self.another)
+        self.words.textChanged.connect(self._typed)
+        self.where.textChanged.connect(self._typed)
+        self._typed()
+        self.resize(520, 0)
+        self.words.setFocus()
+
+    def typed(self) -> str:
+        """The words, without the marks round them: those are the style's to put."""
+        said = self.words.toPlainText().strip()
+        for first, last in ("“”", '""'):
+            if len(said) > 2 and said[0] == first and said[-1] == last and first not in said[1:-1] and last not in said[1:-1]:
+                said = said[1:-1].strip()
+        return said
+
+    def _typed(self):
+        said = self.typed()
+        self.say("")
+        self.another.setEnabled(bool(said))
+        paragraphs = citations.quotation(self.source, {"text": said, "where": self.where.text()}, self.one["style"], self.one["sources"])[0] if 0 < len(said) <= 1500 else []
+        self.preview.setText("".join(shown(runs, hanging=False) for runs in paragraphs))
+        self.preview.setVisible(bool(paragraphs))
+
+    def from_photo(self):
+        path = page_photo.choose(self, "A Photo of the Page")
+        if not path:
+            return
+        self.say("Reading it…")
+
+        def got(said):
+            text = page_photo.words(said["lines"])
+            if not text:
+                self.say("No words could be read in that photo")
+                return
+            self.words.appendPlainText(text)
+            self.say("Keep only the words you're quoting, and check them against the page.")
+        self.errand.run(lambda: page_photo.read(path), lambda said: sip.isdeleted(self) or got(said), lambda wrong: sip.isdeleted(self) or self.say(wrong))
+
+    def _kept(self) -> bool:
+        said = self.typed()
+        if self.store.get(self.one["id"]) is not self.one or self.source not in self.one["sources"]:
+            self.say("That source isn't here any more")
+        elif not said:
+            self.say("Type the words first")
+        elif len(said) > constellations.MAX_NOTE:
+            self.say(f"That's too long: {constellations.MAX_NOTE:,} letters at most")
+        else:
+            quote, where = self.store.quote(self.one, self.source, said, self.where.text()), " ".join(self.where.text().split())
+            if where and quote["where"] != where:  # (it was here already, without its page or with another)
+                quote["where"] = where
+                self.store.save(self.one)
+            return True
+        return False
+
+    def add_another(self):
+        if self._kept():
+            self.kept += 1
+            self.words.clear()
+            self.say(f"{self.kept} added")
+            self.words.setFocus()
+
+    def save(self):
+        if self.kept and not self.typed() or self._kept():
+            self.close()
+
+
+SHOWN = 6  # (of the books found, or of one's editions)
+
+
 class BookForm(_Form):
     """A book, found by its title or its ISBN in Open Library."""
 
     def __init__(self, feature, one):
         super().__init__(feature, "Find a Book")
         self.one, self.busy = one, False
-        self.found = []
+        self.found, self.which, self.shown = [], None, []
         self.typed = QLineEdit()
         self.typed.setPlaceholderText("Its title and author, or the ISBN by its barcode")
         self.typed.setAccessibleName("Title or ISBN")
@@ -1557,7 +1771,12 @@ class BookForm(_Form):
         by_hand = _button("Type It In Instead…", self.by_hand, "Link", "Type its details in yourself")
         by_hand.setAutoDefault(False)
         by_hand.setStyleSheet(f"color: {feature.window.theme.accent_text.name()};")
-        self.v.addLayout(_row(by_hand))
+        photo = _button("Read a Photo of Its Barcode…", self.from_photo, "Link", "Find it from a photo of its barcode")
+        photo.setAutoDefault(False)
+        photo.setStyleSheet(by_hand.styleSheet())
+        photo.setVisible(page_photo.available())
+        self.v.addLayout(_row(by_hand, photo))
+        self.errand = Errand(self)
         self.finish("Find")
         self.resize(520, 0)
         self.typed.setFocus()
@@ -1565,6 +1784,21 @@ class BookForm(_Form):
     def by_hand(self):
         self.close()
         self.feature._show(SourceForm(self.feature, self.one, None))
+
+    def from_photo(self):
+        path = page_photo.choose(self, "A Photo of Its Barcode")
+        if not path:
+            return
+        self.say("Reading it…")
+
+        def got(said):
+            found = next(filter(None, map(open_library.isbn_in, said["codes"])), "")
+            if found:
+                self.typed.setText(found)
+                self.save()
+            else:
+                self.say("There's no book's barcode in that photo. Its number starts with 978 or 979")
+        self.errand.run(lambda: page_photo.read(path), lambda said: sip.isdeleted(self) or got(said), lambda wrong: sip.isdeleted(self) or self.say(wrong))
 
     def closeEvent(self, event):
         self.feature.books.stop()
@@ -1576,6 +1810,12 @@ class BookForm(_Form):
             item.widget().deleteLater()
 
     def save(self):
+        if self.which is not None and not sip.isdeleted(self.which) and self.focusWidget() is self.which:  # (Return, in the box that finds an edition)
+            if len(self.shown) == 1:
+                self.add(self.shown[0])
+            else:
+                self.say("Click the one you have" if self.shown else "None like that here")
+            return
         typed = " ".join(self.typed.text().split())
         if not typed:
             self.say("Type its title or ISBN first")
@@ -1595,14 +1835,75 @@ class BookForm(_Form):
         self.say(wrong)
         self.found = some
         if some:
-            self.some.addWidget(_label("Click the one you have. Its publisher and year are in its first pages.", "Hint"))
-        for book in some[:6]:
+            self.some.addWidget(_label("Click the one you have.", "Hint"))
+        for book in some[:SHOWN]:
             who = ", ".join(citations.family(a) if a.get("literal") else f"{a.get('given', '')} {a['family']}".strip() for a in citations.people(book)[:2])
-            about = " · ".join(filter(None, [who, book["publisher"], str(book["date"][0]) if book["date"] else ""]))
-            button = Choice(self.feature.window.theme, "ph.book", line(book["title"], 90), about or "No details")
-            button.setCheckable(False)
-            button.clicked.connect(lambda _on=False, b=book: self.add(b))
-            self.some.addWidget(button)
+            several = f"{book['count']} editions" if book.get("count", 0) > 1 else ""
+            self._choice(book, [who, *([several] if several else [book["publisher"], self._year(book)])], self.choose)
+        self.fit()
+
+    @staticmethod
+    def _year(book) -> str:
+        return str(book["date"][0]) if book["date"] else ""
+
+    def _choice(self, book, about, action, called=""):
+        said = " · ".join(filter(None, about))
+        button = Choice(self.feature.window.theme, "" if called else "ph.book", called or line(book["title"], 90), line(said, 90) or ("" if called else "No details"))
+        button.setCheckable(False)
+        button.clicked.connect(lambda _on=False: action(book))
+        self.some.addWidget(button)
+
+    def choose(self, book):
+        """One the search gave: added, or, if it's been printed more than once, which one have you got? (Its citation says.)"""
+        if book.get("count", 0) < 2:
+            self.add(book)
+            return
+        self._clear()
+        self.say("Looking…")
+        self.save_btn.setEnabled(False)
+        self.feature.books.editions(book, lambda some, wrong: self._editions(book, some, wrong))
+
+    def _editions(self, book, some, wrong):
+        if sip.isdeleted(self):
+            return
+        self.save_btn.setEnabled(True)
+        if len(some) < 2 and not wrong:
+            self.add(some[0] if some else book)
+            return
+        self.say(wrong)
+        self.found = some or [book]
+        self.some.addWidget(_label("Which one do you have? Its year and publisher are on the back of its title page.", "Hint"))
+        self.which = QLineEdit()
+        self.which.setPlaceholderText("Its year or publisher")
+        self.which.setAccessibleName("Year or publisher")
+        self.which.textChanged.connect(lambda _text: self._narrow(book))
+        self.which.setVisible(len(self.found) > SHOWN)
+        self.some.addWidget(self.which)
+        self._narrow(book)
+        (self.which if len(self.found) > SHOWN else self.typed).setFocus()
+
+    def _narrow(self, book):
+        """The editions that have what's typed in them."""
+        while self.some.count() > 2:
+            widget = self.some.takeAt(2).widget()
+            widget.hide()
+            widget.deleteLater()
+        words = self.which.text().casefold().split()
+        about = lambda b: [b["publisher"], self._year(b), f"{citations.ordinal(b['edition'])} edition" if b["edition"] else ""]  # noqa: E731
+        some = [b for b in self.found if all(w in " ".join([b["title"], *about(b)]).casefold() for w in words)]
+        self.shown = some
+        for each in some[:SHOWN]:
+            self._choice(each, [about(each)[2], each["title"] if each["title"].casefold() != book["title"].casefold() else ""], self.add,
+                         " · ".join(filter(None, about(each)[:2])))
+        if len(some) > SHOWN:
+            self.some.addWidget(_label(f"and {len(some) - SHOWN} more. Type its year or publisher to find it", "Hint"))
+        elif not some:
+            self.some.addWidget(_label("None like that here. You can add it anyway, and change its year and publisher after", "Hint"))
+        unsure = _button("It's None of These", lambda: self.add({**book, "publisher": "", "date": []}), "Link", "Add it without a year or publisher")
+        unsure.setAutoDefault(False)
+        unsure.setToolTip("Adds it with no year or publisher, to fill in from the book")
+        unsure.setStyleSheet(f"color: {self.feature.window.theme.accent_text.name()};")
+        self.some.addWidget(unsure, 0, Qt.AlignmentFlag.AlignLeft)
         self.fit()
 
     def add(self, book):

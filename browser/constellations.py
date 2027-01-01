@@ -16,7 +16,8 @@
 #
 # Or for biochemistry ("biochem"): a paper, with molecules too, looked up or drawn (chem_page.py; molecule.py, shape.py).
 #
-# A PDF goes in too (pdf_source.py): one open in a tab, one in Downloads, or a file you choose.
+# A PDF goes in too (pdf_source.py): one open in a tab, one in Downloads, or a file you choose. And any document can be attached,
+# which isn't a source (documents.py, documents_page.py).
 #
 # In the data folder: constellations/<id>.json (one each: write it down in one place, and one file is all there is to share or
 # lose) and constellations/<id>/<source>.json (the texts, and the code). They're yours, as notes are: clearing history leaves them. Never
@@ -41,7 +42,7 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import QApplication, QPushButton
 
-from . import citations, draft_text, flashcards, star_map, star_signs, storage, webengine
+from . import citations, documents, draft_text, flashcards, slides, star_map, star_signs, storage, webengine
 from .days import DAYS, date_of, day_words
 from .errand import Errand
 from .features import Feature, LibrarySection
@@ -67,7 +68,7 @@ KEYS = "Ctrl+Alt+K"
 MAX_QUOTE = 20_000  # (a longer one isn't cut, but said to be too long)
 MAX_NOTE = 5000  # (letters, in a note of yours)
 MOST_ASKED = 999
-KINDS = {"paper": "A paper", "code": "Code", "biochem": "Biochemistry", "study": "Studying"}  # (biochem: a paper, with molecules (chem_page.py); study: flashcards first)
+KINDS = {"paper": "A paper", "talk": "A presentation", "code": "Code", "biochem": "Biochemistry", "study": "Studying"}  # (biochem: a paper, with molecules (chem_page.py); study: flashcards first; talk: slides (slides_page.py))
 MOST_TURNS, LONGEST_ANSWER = 100, 40_000  # (questions asked of Claude that are kept)
 VERSION = 1
 GONE = ".removed"  # (deleted, till Eclipse is next opened: Undo)
@@ -107,7 +108,7 @@ def due_words(one, today=None, long=False) -> str:
     when, today = date_of(one["assignment"]["due"]), today or datetime.date.today()
     if when is None or one.get("finished"):
         return ""
-    what = "Exam" if one.get("kind") == "study" else "Due"
+    what = {"study": "Exam", "talk": "Presenting"}.get(one.get("kind"), "Due")
     if not long:
         return f"{what} {day_words(when.isoformat(), today)}"
     left = (when - today).days
@@ -226,6 +227,10 @@ def is_biochem(one) -> bool:
     return one is not None and one["kind"] == "biochem"
 
 
+def is_talk(one) -> bool:
+    return one is not None and one["kind"] == "talk"
+
+
 def is_code(one) -> bool:
     return one is not None and one["kind"] == "code"
 
@@ -239,8 +244,8 @@ def _checked(data, its_id) -> dict:
     spot = lambda p: isinstance(p, list) and len(p) == 2 and all(type(v) in (int, float) and abs(v) < 100 for v in p)  # noqa: E731
     places = data.get("map") if isinstance(data.get("map"), dict) else {}
     kind = data["kind"] if data.get("kind") in KINDS else "paper"
-    views = {"paper": ("list", "draft", "map", "ask", "cards"), "biochem": ("molecules", "list", "draft", "map", "ask", "cards"),
-             "study": ("cards", "list", "map", "ask")}.get(kind, ("list", "find", "files", "history", "ask"))
+    views = (*{"paper": ("list", "draft", "map", "ask", "cards"), "biochem": ("molecules", "list", "draft", "map", "ask", "cards"),
+               "talk": ("slides", "list", "draft", "map", "ask", "cards"), "study": ("cards", "list", "map", "ask")}.get(kind, ("list", "find", "files", "history", "ask")), "documents")
     return {"version": VERSION, "id": its_id, "kind": kind,
             "repo": str(data.get("repo") or "")[:2000], "folders": fields(data.get("folders"))[:20],  # (its own, and those looked in)
             "pieces": [_piece(p) for p in dicts(data.get("pieces"))], "name": line(data.get("name"), 120) or "Constellation",
@@ -252,6 +257,10 @@ def _checked(data, its_id) -> dict:
             "molecules": [m for m in map(_molecule, dicts(data.get("molecules"))) if m is not None],
             "reactions": [r for r in map(_reaction, dicts(data.get("reactions"))) if r is not None],
             "cards": [c for c in map(_card, dicts(data.get("cards"))) if c is not None][:flashcards.MOST],
+            "slides": [slides.checked(s) for s in dicts(data.get("slides"))][:slides.MOST],
+            "look": data["look"] if data.get("look") in slides.LOOKS else slides.FIRST,  # (of its slides)
+            "face": data["face"] if data.get("face") in slides.FONTS else slides.FONT,  # (their font)
+            "documents": [d for d in map(documents.checked, dicts(data.get("documents"))) if d is not None][:documents.MOST],
             "told": data["told"] if isinstance(data.get("told"), str) else "",  # (the last day you were reminded it's due)
             "asked": [t for t in map(_turn, data["asked"][-MOST_TURNS:]) if t] if isinstance(data.get("asked"), list) else [],
             "map": {k: p for k, p in places.items() if k in known and spot(p)},  # (where each star was last)
@@ -268,7 +277,7 @@ def _from_later(data) -> bool:
 def _with_the_rest(one, data) -> dict:
     """What a later Eclipse has added stays in it, though this one doesn't know what it is."""
     rest = lambda now, was: {**{k: v for k, v in was.items() if k not in now}, **now}  # noqa: E731
-    for name in ("sources", "quotes", "pieces", "molecules", "reactions", "cards"):
+    for name in ("sources", "quotes", "pieces", "molecules", "reactions", "cards", "slides", "documents"):
         was = {e["id"]: e for e in data[name] if isinstance(e, dict) and isinstance(e.get("id"), str)} if isinstance(data.get(name), list) else {}
         one[name] = [rest(e, was.get(e["id"], {})) for e in one[name]]
     return rest(one, data)
@@ -309,6 +318,10 @@ class Constellations(QObject):
             for path in (self.folder / one["id"]).glob("*.json"):
                 if path.stem not in kept:
                     path.unlink(missing_ok=True)
+            attached = {d["id"] for d in one["documents"]}
+            for path in (self.folder / one["id"] / documents.FOLDER).glob("*"):
+                if path.name not in attached and path.is_dir():
+                    shutil.rmtree(path, ignore_errors=True)
 
     def get(self, its_id) -> dict | None:
         self.all()
@@ -549,6 +562,43 @@ class Constellations(QObject):
                 self.save(one)
         return undo
 
+    # --- Slides (slides.py) -----------------------------------------------------------------------------------
+
+    def add_slides(self, one, some, after=None) -> list[dict]:
+        """In the order given, after the `after`th (-1: first of all), or at the end."""
+        there = slides.in_order(one["slides"])
+        slides.spread(there)
+        some = some[:max(0, slides.MOST - len(there))]
+        i = len(there) if after is None else after + 1
+        first, last = there[i - 1]["at"] if i else None, there[i]["at"] if i < len(there) else None
+        first = first if first is not None else (last - len(some) - 1 if last is not None else 0.0)
+        step = 1.0 if last is None else (last - first) / (len(some) + 1)
+        now = time.time()
+        added = [slides.checked({**given, "id": new_id(), "at": first + step * (n + 1), "added": now + n / 1000}) for n, given in enumerate(some)]
+        one["slides"] += added
+        self.save(one)
+        return added
+
+    def move_slide(self, one, slide, to):
+        """To before the one that's `to`th now."""
+        there = slides.in_order(one["slides"])
+        slides.spread(there)
+        to -= to > there.index(slide)
+        slide["at"] = slides.between([s for s in there if s is not slide], to)
+        self.save(one)
+
+    def remove_slides(self, one, some):
+        gone = {s["id"] for s in some}
+        one["slides"] = [s for s in one["slides"] if s["id"] not in gone]
+        self.save(one)
+
+        def undo():
+            if self.get(one["id"]) is one:
+                have = {s["id"] for s in one["slides"]}
+                one["slides"] += [s for s in some if s["id"] not in have]
+                self.save(one)
+        return undo
+
     # --- What you're writing (draft_page.py) -------------------------------------------------------------------
 
     def draft_file(self, one):
@@ -561,6 +611,28 @@ class Constellations(QObject):
         path = self.draft_file(one)
         path.parent.mkdir(parents=True, exist_ok=True)
         storage.write_json(path, data)
+
+    # --- Documents attached to it (documents.py) ---------------------------------------------------------------
+
+    def document_folder(self, one, its_id):
+        return self.folder / one["id"] / documents.FOLDER / its_id
+
+    def document(self, one, entry):
+        """Its file here, or None (as for one online)."""
+        if entry.get("url"):
+            return None
+        return documents.found(self.document_folder(one, entry["id"]), entry["name"])
+
+    def add_document(self, one, its_id, name, size, url=None) -> dict:
+        """One that's been copied in (documents.copy_in), or one online, at `url`."""
+        entry = documents.checked({"id": its_id, "name": name, "size": size, "added": time.time(), "url": url})
+        one["documents"].insert(0, entry)
+        self.save(one)
+        return entry
+
+    def remove_document(self, one, entry):
+        """Gone from here. Its file stays till Eclipse is next opened, for Undo."""
+        return self._remove(one, "documents", entry)
 
     # --- Pieces of code ------------------------------------------------------------------------------------
 
@@ -701,6 +773,10 @@ def _progress(one) -> str:
                                         f"{there} in the repo" if there else "", f"{pages} page{'' if pages == 1 else 's'}" if pages else ""]))
     asked, sources = one["assignment"], one["sources"]
     total = len(sources)
+    if is_talk(one):
+        some = len(one["slides"])
+        return " · ".join(filter(None, [f"{some} slide{'' if some == 1 else 's'}" if some else "No slides yet", slides.minutes_words(one["slides"]),
+                                        f"{total} of {asked['sources']} sources" if asked["sources"] else f"{total} source{'' if total == 1 else 's'}" if total else ""]))
     if is_study(one):
         some, now = len(one["cards"]), len(flashcards.to_study(one["cards"]))
         return " · ".join(filter(None, [f"{some} card{'' if some == 1 else 's'}" if some else "No cards yet", f"{now} to go over" if now else "",
@@ -756,11 +832,11 @@ def reminder(one, today=None) -> str:
     if told is not None and told >= when - datetime.timedelta(days=step) and told <= today:
         return ""
     said = {0: "today", 1: "tomorrow"}.get(days, f"in {days} days")
-    return f"“{one['name']}” is {'' if is_study(one) else 'due '}{said}"
+    return f"“{one['name']}” is {'' if is_study(one) or is_talk(one) else 'due '}{said}"
 
 
 def matching(one, words) -> dict:
-    """{"sources", "molecules", "reactions", "pieces", "cards": the ids of those that say every one of the `words`}, in what they're
+    """{"sources", "molecules", "reactions", "pieces", "cards", "slides", "documents": the ids of those that say every one of the `words`}, in what they're
     called, who by, your notes and the quotations. (Not the whole text that's kept of a page.)"""
     wanted = citations._plain(words).split()
     quotes = {}
@@ -772,7 +848,9 @@ def matching(one, words) -> dict:
             "molecules": lambda m: [m["title"], m["note"]],
             "reactions": lambda r: [r["title"], r["over"], r["under"], r["note"], *(s["title"] for s in r["left"] + r["right"])],
             "pieces": lambda p: [p["file"], p["title"], p["url"], p["license"], p["note"]],
-            "cards": lambda c: [c["front"], c["back"], c["words"]]}
+            "cards": lambda c: [c["front"], c["back"], c["words"]],
+            "slides": lambda s: [s["title"], s["body"], s["notes"]],
+            "documents": lambda d: [d["name"]]}
 
     def fits(parts):
         text = citations._plain("\n".join(parts)).replace("’", "'")
@@ -836,6 +914,9 @@ class ConstellationsFeature(Feature):
         self.lookup = Lookup(window)
         self.books = Books(window)
         self.makers = {}  # {id: cards_page.Maker}: Claude, writing flashcards
+        self.slide_makers = {}  # {id: slides_page.Maker}: and slides
+        self.typed_slides = {}  # {id: a presentation with something typed in its slides that isn't kept yet}
+        self.showing = None  # (slides_show.Show: the presentation that's on)
         self._due = QTimer(window, interval=600_000, timeout=self.remind)
         self._first = QTimer(window, singleShot=True, interval=20_000, timeout=self.remind)  # (once Eclipse has settled)
         self.helpers = {}  # {id: constellation_ask.Helper}: what's being asked of Claude
@@ -865,6 +946,12 @@ class ConstellationsFeature(Feature):
     def shutdown(self):
         for draft in self.drafts.values():
             draft.save()
+        for its_id, one in [*self.typed_slides.items()]:
+            if self.store.get(its_id) is one:
+                self.store.save(one, used=False)
+        self.typed_slides.clear()
+        if self.showing is not None:
+            self.showing.end()
 
     def put_away(self):
         self.shutdown()
@@ -1089,6 +1176,10 @@ class ConstellationsFeature(Feature):
             return {}
         if view.hasSelection() and view.selectedText().strip():
             return {"does": "quote", "says": "Keep Selected Code" if is_code(one) else "Quote Selected Words", "about": f"Keep what you've selected in “{one['name']}”"}
+        if documents.attached(one["documents"], tab.url) is not None:
+            return {"does": "show", "says": "Attached", "about": f"This is in the Documents of “{one['name']}”. Click to see it there"}
+        if self.store.find(one, tab.url) is None and (which := documents.online(tab.url)):  # (yours to write in, as a rule: not a source)
+            return {"does": "add", "says": f"Attach This {documents.ONLINE[which[0]].removeprefix('Google ')}", "about": f"Keep it with “{one['name']}”, under Documents. To cite it, add it as a source instead  ({for_here('⌥⌘K')})"}
         if self.store.find(one, tab.url) is not None:
             return {"does": "show", "says": "Added", "about": f"This page is in “{one['name']}”. Click to see it there"}
         if QUrl(tab.url).path().strip("/") in ("", "search"):  # (a site's front page, or a search)
@@ -1098,7 +1189,12 @@ class ConstellationsFeature(Feature):
     def take_offer(self):
         does, tab = self.offer().get("does"), self.window.current_tab
         one = self.here()
-        if does == "add":
+        there = documents.online(tab.url) and self.store.find(one, tab.url) is None
+        if does == "add" and there:
+            self.attach_open(one, [tab])
+        elif does == "show" and there:
+            self.open_documents(one)
+        elif does == "add":
             self.add_tab(tab, one)
         elif does == "quote":
             self.add_view(tab.view, one, quote=tab.view.selectedText())
@@ -1212,7 +1308,24 @@ class ConstellationsFeature(Feature):
 
     def open_pages(self, one) -> list:
         """The tabs open in it (loaded, and ones that can be kept) that aren't its sources yet."""
-        room = self.window.store.room(one["id"]) if one is not None and not is_code(one) else None
+        return [] if one is None or is_code(one) else [t for t in self._open_in(one) if not documents.online(t.url)]
+
+    def open_online(self, one) -> list:
+        """The Google Docs, Sheets and Slides open in it that aren't attached yet."""
+        some = {documents.online(t.url): t for t in self._open_in(one) if documents.online(t.url)} if one is not None else {}
+        return [t for t in some.values() if documents.attached(one["documents"], t.url) is None]
+
+    def attach_open(self, one, tabs):
+        for tab in tabs[:max(0, documents.MOST - len(one["documents"]))]:
+            self.store.add_document(one, new_id(), documents.online_name(tab.title, tab.url), 0, tab.url)
+        self._look_soon()
+        name = documents.online_name(tabs[0].title, tabs[0].url)[:60] if len(tabs) == 1 else ""
+        seen = getattr(getattr(self.window.current_tab, "view", None), "id", "") == one["id"] and one["view"] == "documents"
+        self.window.toast(f"“{name}” attached to “{one['name'][:40]}”" if name else f"{len(tabs)} documents attached to “{one['name'][:40]}”",
+                          *(() if seen else (lambda: self.open_documents(one), "Show")))
+
+    def _open_in(self, one) -> list:
+        room = self.window.store.room(one["id"])
         found = []
         for tab in walk_tabs(room.pinned + room.today) if room is not None else ():
             view = getattr(tab, "view", None)
@@ -1383,6 +1496,197 @@ class ConstellationsFeature(Feature):
         self.window.toast("Reading the PDF…")
         self.errand.run(lambda: pdf_source.read(path, url), read, lambda why: (over(), self.window.toast(why)))
 
+    # --- Documents attached to one ------------------------------------------------------------------------------
+
+    def choose_documents(self, one=None):
+        from PyQt6.QtWidgets import QFileDialog
+        from .downloads import ytdlp_settings
+        self.attach(QFileDialog.getOpenFileNames(self.window, "Attach Documents", ytdlp_settings(self.window.store)["folder"])[0], one)
+
+    def attach(self, paths, one=None, then=None):
+        """Copies of these files, kept in it. (One downloaded from an Excluded Site isn't, as for a page there.) `then`: told the ids of
+        them, those that were attached already too."""
+        paths = [str(p) for p in paths]
+        if paths:
+            self._with_one(one, lambda one: self._attach(paths, one, then))
+
+    def _attach(self, paths, one, then=None):
+        from pathlib import Path
+        history, sites = getattr(self.window, "download_history", None), skipped_sites(self.window.store.settings)
+        came = {e.get("path"): e.get("url") or "" for e in history.entries} if history is not None else {}
+        barred = {p for p in paths if came.get(p) and any(matches_site(QUrl(came[p]).host(), site) for site in sites)}
+        wrong = [f"“{Path(p).name}” is from a site on your Excluded Sites" for p in paths if p in barred]
+        paths = [p for p in paths if p not in barred]
+        if len(paths) > (room := documents.MOST - len(one["documents"])):
+            paths, wrong = paths[:max(0, room)], [*wrong, f"{documents.MOST} documents is the most one can have"]
+        here = [(self.store.document(one, d), d["id"]) for d in one["documents"]]
+        going = [(p, self.store.document_folder(one, its_id), its_id) for p in paths for its_id in [new_id()]]
+
+        def work():
+            done, there, wrong, twins = [], [*here], [], []
+            for path, folder, its_id in going:
+                if twin := next((its for other, its in there if documents.same(path, other)), ""):
+                    twins.append(twin)
+                    if then is not None:
+                        continue
+                    wrong.append(f"“{Path(path).name}” is attached already")
+                    continue
+                try:
+                    documents.copy_in(path, folder)
+                except documents.Refused as why:
+                    wrong.append(str(why))
+                    continue
+                there.append((folder / Path(path).name, its_id))
+                done.append((its_id, Path(path).name, there[-1][0].stat().st_size))
+            return done, wrong, twins
+
+        def copied(got):
+            done, refused, twins = got
+            if self.store.get(one["id"]) is not one:  # (deleted meanwhile, or come again from another computer)
+                for _path, folder, _id in going:
+                    shutil.rmtree(folder, ignore_errors=True)
+                return
+            for each in done:
+                self.store.add_document(one, *each)
+            if then is not None and (done or twins):
+                then([each[0] for each in done] + twins)
+            said = [] if then is not None else [f"“{done[0][1][:60]}” attached to “{one['name'][:40]}”" if len(done) == 1 else f"{len(done)} documents attached to “{one['name'][:40]}”"] if done else []
+            not_in = [*wrong, *refused]
+            said += not_in[:1] + ([f"{len(not_in) - 1} more couldn't be attached"] if len(not_in) > 1 else [])
+            view = getattr(self.window.current_tab, "view", None)
+            seen = getattr(view, "id", "") == one["id"] and one["view"] == "documents"
+            show = () if seen or not done else (lambda: self.open_documents(one), "Show")
+            if said:
+                self.window.toast(". ".join(said), *show)
+        if going:
+            self.errand.run(work, copied, self.window.toast)
+        elif wrong:
+            self.window.toast(". ".join(wrong[:2]))
+
+    # --- Slides (slides_page.py) ------------------------------------------------------------------------------
+
+    def slide_maker(self, its_id):
+        from .slides_page import Maker
+        if its_id not in self.slide_makers:
+            self.slide_makers[its_id] = Maker(self, its_id)
+        return self.slide_makers[its_id]
+
+    def outline(self, one, given=""):
+        from .slides_page import OutlineForm
+        self._show(OutlineForm(self, one, given))
+
+    def outline_from(self, one, entry):
+        """Slides from a document that's attached: its words are looked over first."""
+        path = self.store.document(one, entry)
+        if path is None:
+            self.window.toast("Its file isn't here any more")
+            return
+        self.errand.run(lambda: documents.words(path), lambda said: self.outline(one, said) if self.store.get(one["id"]) is one else None, self.window.toast)
+
+    def add_slides(self, one, some, also=""):
+        """After those that are there, and shown."""
+        some = [{k: v for k, v in s.items() if k != "id"} for s in some]
+        first = not one["slides"]
+        one["view"] = "slides"
+        added = self.store.add_slides(one, some)
+        if not added:
+            self.window.toast(f"{slides.MOST} slides is the most one can have")
+            return
+        count = f"{len(added)} slide{'' if len(added) == 1 else 's'}"
+        less = f". {slides.MOST} is the most one can have" if len(added) < len(some) else ""
+        page = getattr(self.window.current_tab, "view", None)
+        if getattr(page, "id", "") == one["id"]:
+            page.slide = added[0]["id"]
+        self.window.toast(f"{count} {'made' if first else 'added at the end'}{less}{'. ' + also if also else ''}", lambda: self.store.remove_slides(one, added), "Undo")
+
+    def present(self, one=None, at=0, rehearse=False):
+        """Full screen, from the `at`th."""
+        from .slides_show import Show
+        one = one or self.here()
+        if not is_talk(one) or not one["slides"]:
+            self.window.toast("There are no slides to show yet")
+            return
+        if self.showing is not None:
+            self.showing.end()
+        show = self.showing = Show(self.window, self.store, one, at, rehearse)
+
+        def ended(i):
+            self.showing = None
+            page = getattr(self.window.current_tab, "view", None)
+            if getattr(page, "id", "") == one["id"]:
+                page.show_slide(show.deck.slides[i]["id"])
+        show.ended.connect(ended)
+
+    def choose_picture(self, one, slide):
+        from PyQt6.QtWidgets import QFileDialog
+        from .downloads import ytdlp_settings
+        from .slide_view import PICTURES
+        path = QFileDialog.getOpenFileName(self.window, "Choose a Picture", ytdlp_settings(self.window.store)["folder"], f"Pictures ({' '.join(f'*.{end}' for end in PICTURES)})")[0]
+        if path:
+            self.picture_on(one, slide, path)
+
+    def picture_on(self, one, slide, path):
+        """Attached, as a document is, and put on that slide."""
+        def put(ids):
+            if slide in one["slides"]:
+                slide.update(picture=ids[0], layout=slide["layout"] if slide["layout"] in ("points", "picture") else "points")
+                self.store.save(one)
+        self.attach([path], one, put)
+
+    def set_kind(self, one, kind):
+        """A paper made a presentation, or back: nothing in it goes."""
+        was = one["kind"], one["view"]
+
+        def make(kind, view):
+            if self.store.get(one["id"]) is one:
+                one.update(kind=kind, view=view)
+                self.store.save(one)
+                self.window.sidebar.constellations_changed()
+        make(kind, "slides" if kind == "talk" else "list")
+        self.window.toast(f"“{one['name'][:40]}” is {'a presentation' if kind == 'talk' else 'a paper'} now. Everything in it is still there", lambda: make(*was), "Undo")
+
+    def open_documents(self, one):
+        one["view"] = "documents"
+        self.store.save(one)
+        self.open(one)
+
+    def open_document(self, one, entry):
+        """Its copy here: a PDF in a tab, as any is, and the rest in its own app. One online, in its tab if it's open."""
+        if entry.get("url"):
+            there = documents.online(entry["url"])
+            room = self.window.store.room(one["id"])
+            tab = next((t for t in walk_tabs(room.pinned + room.today) if documents.online(t.url) == there), None) if room is not None else None
+            self.window.activate_tab(tab) if tab is not None else self.window.open_url(entry["url"])
+            return
+        path = self.store.document(one, entry)
+        if path is None or not documents.opens(path.name):  # (never one that would run)
+            self.window.toast("Its file isn't here any more" if path is None else f"{path.name} can't be opened from here", *(() if path is None else (
+                lambda: self.show_document(one, entry), for_here("Show in Finder"))))
+        elif documents.ending(path.name) == "pdf" and self.window.store.settings.get(PDFS, True):
+            self.window.open_url(QUrl.fromLocalFile(str(path)).toString())
+        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.window.toast(f"No app on this computer opens {path.name}", lambda: self.show_document(one, entry), for_here("Show in Finder"))
+
+    def show_document(self, one, entry):
+        from .downloads import reveal_in_finder
+        path = self.store.document(one, entry)
+        reveal_in_finder(str(path)) if path else self.window.toast("Its file isn't here any more")
+
+    def read_assignment(self, one, entry):
+        """Its words put in the assignment, and what they ask for filled in: nothing's kept till you've looked it over and pressed Save."""
+        path = self.store.document(one, entry)
+        if path is None:
+            self.window.toast("Its file isn't here any more")
+            return
+
+        def read(said):
+            if self.store.get(one["id"]) is one:
+                self.edit(one)
+                self.dialog.take_assignment(said)
+        self.errand.run(lambda: documents.words(path), read, self.window.toast)
+
+    # --- Where a source's opened ----------------------------------------------------------------------------------
+
     def show_quote(self, source, quote):
         """Where it's from: its page with the words marked, or the PDF at its page."""
         if source["leaves"]:
@@ -1415,7 +1719,10 @@ class ConstellationsFeature(Feature):
         from .pdf_source import is_pdf
         if str(path).lower().endswith(constellation_share.SUFFIX):
             return [("Open Constellation", lambda: self.open_file(path))]
-        return [(f"Add to {self._to()}", lambda: self.add_pdf(path))] if is_pdf(path) else []
+        out = [(f"Add to {self._to()}", lambda: self.add_pdf(path))] if is_pdf(path) else []
+        if isinstance(self.window.store.active_space, Room) and (one := self.here()) is not None:  # (only inside one: it'd be on every download)
+            out.append((f"Attach to “{one['name'][:40]}”", lambda: self.attach([path], one)))
+        return out
 
     def open_file(self, path):
         """One someone sent (constellation_share.py), opened from the Finder, the Dock or your downloads."""
@@ -1570,8 +1877,9 @@ class ConstellationsFeature(Feature):
             self.helpers[one["id"]].stop()
         if one["id"] in self.drafts:
             self.drafts[one["id"]].save()
-        if one["id"] in self.makers:
-            self.makers[one["id"]].stop()
+        for makers in (self.makers, self.slide_makers):
+            if one["id"] in makers:
+                makers[one["id"]].stop()
         window, room = self.window, self.window.store.room(one["id"])
         count = 0
         if room is not None:
@@ -1689,13 +1997,16 @@ class ConstellationsFeature(Feature):
         inside, here = isinstance(self.window.store.active_space, Room), self.here()
         code = is_code(here)
         return [("Add This Page to a Constellation", ICON, self.add_tab), ("New Constellation", ICON, self.new),
-                *([("Write a Draft", "ph.pencil-line", lambda: self.open_view("draft"))] if here and not code and not is_study(here) else []),
+                *([("Write a Draft", "ph.pencil-line", lambda: self.open_view("draft"))] if here and not code and not is_study(here) and not is_talk(here) else []),
+                *([("Slides", "ph.presentation", lambda: self.open_view("slides")), ("Present These Slides", "ph.presentation-chart", self.present)] if is_talk(here) else []),
                 *([("Flashcards", "ph.cards", lambda: self.open_view("cards"))] if here and not code else []),
-                *([("Star Map", ICON, lambda: self.open_view("map"))] if not code and (here or {}).get("sources") else []),
+                *([("Star Map", ICON, lambda: self.open_view("map"))] if here and not code else []),
                 *([("Ask About This Constellation", "ph.sparkle", lambda: self.open_view("ask"))] if here else []),
                 *([("Molecules", "ph.flask", lambda: self.open_view("molecules"))] if is_biochem(here) else []),
                 *([("Find Code", "ph.code", lambda: self.open_view("find"))] if code else []),
                 ("Add a PDF to a Constellation", "ph.file-pdf", self.choose_pdfs),
+                *([("Attach a Document", "ph.paperclip", lambda: self.choose_documents(here)),
+                   ("Documents in This Constellation", "ph.files", lambda: self.open_view("documents"))] if here else []),
                 *([("Share This Constellation", "ph.share-network", self.share)] if here else []),
                 ("Open a Constellation File", ICON, self.choose_file),
                 *([("Leave Constellation", "ph.sign-out", self.leave)] if inside else []),

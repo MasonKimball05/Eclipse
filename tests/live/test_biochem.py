@@ -239,7 +239,7 @@ def test_the_model_follows_what_you_draw(window, lab):
 
 def test_it_has_what_a_paper_has(window, lab):
     feature, one, there = lab
-    assert list(there().views) == ["molecules", "list", "draft", "map", "ask"]
+    assert list(there().views) == ["molecules", "list", "draft", "map", "ask", "documents"]
     there().set_view("list")
     pause(0.3)
     assert there().molecules is None and there().copy_all is not None

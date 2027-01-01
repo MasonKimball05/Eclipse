@@ -47,6 +47,35 @@ KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed
 
 NOTES = """
 # 27.1.0.0
+## Constellations
++ **Presentations**: a new kind of Constellation, with slides. Paste an outline and each part of it becomes a slide, have
+  Claude write them, or make them one by one. A paper can be made one, and back, from its •••.
++ *Present* shows the slides full screen; with a second screen, your notes, the next slide and a clock are on this one.
+  *Rehearse* is those in a window.
++ Slides can be saved as **PowerPoint**, with words you can still change and your notes, or as a PDF. The sources they cite
+  go on a slide at the end.
++ **Attach documents** to a Constellation of any kind: the assignment sheet, a rubric, slides, notes, or the paper itself in
+  Word. They're under Documents on its page. Attach them there, or drag them onto the page.
++ A **Google Doc, Sheet or Slides** open in a Constellation can be attached too: *Attach This Doc*, under its name in the
+  sidebar. It stays in Google, and Eclipse keeps its link.
+~ The *Star Map* can be opened at any time, before there are any sources too.
++ **Draft has formatting**: font, size, alignment, spacing, indents and lists. With words selected it's for those, and otherwise
+  for the whole paper. *Copy Paper* copies it as it looks, to paste in Word or Google Docs.
++ A draft can be saved as a **Word** file: Save, above it. It opens in Google Docs too, and keeps everything where
+  pasting may lose an indent.
++ Slides have formatting: a font for all of them, and each one's sizes, bold and italic words, alignment, spacing and bullets. *Use
+  on Every Slide* gives the rest one's look.
++ *Save for Google Slides…* and *Save for Google Docs…* save the file, then open Google's page to put it in.
++ **Heading…,** above a draft, puts your name, instructor, course and the date at the top as MLA has them, or on a title page as APA
+  does. Saved as Word, its pages are numbered too.
++ **Printed books** can be quoted: *Add a Quotation…*, under one, takes the words and their page. On a Mac, *Read a Photo of the
+  Page…* types them for you, and nothing leaves your computer.
++ *Find a Book…* has a button of its own, asks which edition you have, and on a Mac reads a photo of the barcode.
++ Under a book's •••: cite a chapter by someone else, or find the book in a library near you.
+~ Draft's page shows a paper's real spacing, and where its style puts the title.
+~ Draft's page to write on lines up with the rest of the Constellation's page.
++ An attached assignment sheet can fill in the citation style, how many sources and when it's due: Use as the Assignment…, in
+  its •••.
 ## General
 + **The Privacy Report shows what each site asked for**: your location, camera, password and the rest, and whether it got
   it, beside what Eclipse blocked, cleaned up and turned down there. Pick a site on the left.

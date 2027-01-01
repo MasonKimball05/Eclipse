@@ -157,7 +157,7 @@ def _url(source, style) -> list:
     return [(re.sub(r"^https?://", "", url) if style == "mla" else url, "url")] if url else []
 
 
-def _ordinal(edition: str) -> str:
+def ordinal(edition: str) -> str:
     if not edition.isdigit():
         return re.sub(r"\s*\b(edition|ed\.?)$", "", edition.strip(), flags=re.I)
     n = int(edition)
@@ -234,7 +234,7 @@ def _mla(source, *, again=False, access=False) -> list:
     pages = _mla_pages(source.get("pages") or "")
     if pages and _numbered(pages) and (pages[0].isdigit() or _several(pages)):
         pages = ("pp. " if _several(pages) else "p. ") + pages
-    edition = _ordinal(source.get("edition") or "")
+    edition = ordinal(source.get("edition") or "")
     parts = [[(_curly(container), "i")] if container and source["kind"] != "book" else [],
              [(_curly(f"edited by {_forward(editors[0])}" + (" et al." if len(editors) > 2 else f" and {_forward(editors[1])}" if len(editors) > 1 else "")), "")]
              if (editors := _editors(source)) else [],
@@ -284,7 +284,7 @@ def _apa_date(source, letter) -> str:
 def _apa(source, *, letter="") -> list:
     authors, kind = _authors(source, "apa"), source["kind"]
     title = [(_curly(source["title"]), "i" if _own_italics(source, "apa") else "")] if source.get("title") else []
-    edition = _ordinal(source.get("edition") or "")
+    edition = ordinal(source.get("edition") or "")
     if title and kind == "book" and edition:
         title += [(f" ({edition} ed.)", "")]
     title = _stop(title)
@@ -388,7 +388,7 @@ def _acs(source) -> list:
     elif kind == "web":
         what = _sentences(title, _joined([_said(container), _said(_long_date(date) or "n.d.")], ", "))
     else:
-        edition = _ordinal(source.get("edition") or "")
+        edition = ordinal(source.get("edition") or "")
         printed = _joined([_said(publisher), _said(year or "n.d.")], ", ")
         if kind == "book":
             edited = ", ".join(a.get("literal") or f"{a['family']}, {initials(a.get('given') or '')}".rstrip(", ") for a in _edited_by(source))
@@ -433,10 +433,10 @@ def _ama(source) -> list:
     elif kind == "web":
         parts = [_said(container), _said(_long_date(date) or "Date unknown")]
     elif kind == "book":
-        edition = _ordinal(source.get("edition") or "")
+        edition = ordinal(source.get("edition") or "")
         parts = [_said(edition and f"{edition} ed."), _said(printed)]
     elif kind == "chapter":
-        editors, edition = [_bare_initials(a) for a in _editors(source)], _ordinal(source.get("edition") or "")
+        editors, edition = [_bare_initials(a) for a in _editors(source)], ordinal(source.get("edition") or "")
         edited = f"{', '.join([*editors[:3], 'et al'] if len(editors) > 6 else editors)}, ed{'s' if len(editors) > 1 else ''}" if editors else ""
         whose = [(f"In: {_curly(edited)}{'. ' if edited else ''}", "")]
         parts = [[*whose, *_said(container, "i")] if container else [], _said(edition and f"{edition} ed."), _said(printed + (f":{pages}" if pages else ""))]
@@ -475,10 +475,10 @@ def _cse(source, *, letter="", access=False) -> list:
     elif kind == "news":
         parts = [_said(container), _said(pages)]
     elif kind == "book":
-        edition = _ordinal(source.get("edition") or "")
+        edition = ordinal(source.get("edition") or "")
         parts = [_said(edition and f"{edition} ed."), _said(publisher)]
     elif kind == "chapter":
-        editors, edition = _editors(source), _ordinal(source.get("edition") or "")
+        editors, edition = _editors(source), ordinal(source.get("edition") or "")
         edited = f"{_cse_names(editors)}, editor{'s' if len(editors) > 1 else ''}" if editors else ""
         parts = [_said(container and "In: " + (edited or container)), _said(container if edited else ""), _said(edition and f"{edition} ed."),
                  _said(publisher), _said(pages and f"p. {pages}")]

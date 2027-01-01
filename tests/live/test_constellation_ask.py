@@ -115,7 +115,7 @@ def test_it_may_ask_for_more_but_not_for_ever(window, site, feature, ai):  # noq
 def test_failed_stopped_and_deleted(window, site, feature, ai):  # noqa: F811
     one = feature.store.new("Biology paper")
     page = asking(window, feature, one)
-    assert [b.text() for b in page.ask.starters][0] == "Where should I start?" and not page.views["map"].isVisible()
+    assert [b.text() for b in page.ask.starters][0] == "Where should I start?"
     page.ask.starters[0].click()
     ai.requests[0].failed.emit("It's signed out")
     assert wait_until(lambda: page.ask.wrong.text() == "It's signed out" and page.ask.box.toPlainText(), 2)

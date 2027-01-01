@@ -220,6 +220,26 @@ def put(whole, path) -> bool:
         return False
 
 
+def save_as(window, title, name, end, kind, make, google=""):
+    """Asked where, then what `make` gives put there. `google`: the page of Google's to open next, where a file is put in."""
+    from .downloads import reveal_in_finder
+    from .shortcuts import for_here
+    start = Path.home() / "Downloads" / f"{safe_filename(name[:60], 'Untitled')}{end}"
+    path = QFileDialog.getSaveFileName(window, title, str(start), kind)[0]
+    if not path:
+        return
+    path = path if path.lower().endswith(end) else path + end
+    if not put(make(), path):
+        window.toast("It couldn't be saved there")
+        return
+    show = lambda: reveal_in_finder(path)  # noqa: E731
+    if google:
+        window.open_url(google)
+        window.toast(f"Saved as {Path(path).name}. Upload it on Google's page: its file picker has a place for one", show, for_here("Show in Finder"))
+    else:
+        window.toast(f"Saved as {Path(path).name}", show, for_here("Show in Finder"))
+
+
 def _molecules(book, feature, one):
     from . import acidity, model_view, molecule
     from .chem_page import about, at_ph, too_many

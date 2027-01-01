@@ -5,26 +5,66 @@
 # time (draft_text.py), so a new style changes them all. The document is the feature's (`Draft`), not the page's, which is made
 # again whenever the Constellation changes: your place in it, and Undo, stay.
 
+import datetime
 import json
 import re
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QMimeData, QObject, QPoint, QSizeF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (QFont, QFontMetricsF, QKeySequence, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
-                         QTextObjectInterface)
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QTextEdit, QToolTip, QVBoxLayout, QWidget
+from PyQt6.QtGui import (QFont, QFontDatabase, QFontMetricsF, QKeySequence, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
+                         QTextListFormat, QTextObjectInterface)
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QTextEdit, QToolTip, QVBoxLayout, QWidget
 
-from . import citation_check, citations, draft_text, pdf_source, prompt_fit
+from . import citation_check, citations, days, draft_text, pdf_source, prompt_fit
+from .shortcuts import for_here
 from .source_details import line
 from .theme import plain_tip
 
 CITE = QTextFormat.ObjectTypes.UserObject.value + 7
-SOURCE, WHERE, KIND = (QTextFormat.Property.UserProperty.value + n for n in (71, 72, 73))
+SOURCE, WHERE, KIND, BOLD, OWN_LOOK, OWN_FONT, OWN_SIZE, PAPER = (QTextFormat.Property.UserProperty.value + n for n in (71, 72, 73, 74, 75, 76, 77, 78))
+# (what's yours is in these, and the formats Qt draws by are worked out from them: so a new style or font for the paper leaves yours)
 OWN = "application/x-eclipse-draft"
 MARK = "\ufffc"
-BESIDE = 860  # (px: narrower than this, the sources are a menu rather than beside it)
+BESIDE = 700  # (px: narrower than this, the sources are a menu rather than beside it)
 KINDS = {"": "Text", "h1": "Title", "h2": "Heading", "quote": "Block Quotation"}
 FONT = 16
+PX, INCH = 4 / 3, 96  # (a point, and an inch, on the page)
+_SHAPES = {"number": (QTextListFormat.Style.ListDecimal, QTextListFormat.Style.ListLowerAlpha, QTextListFormat.Style.ListLowerRoman),
+           "bullet": (QTextListFormat.Style.ListDisc, QTextListFormat.Style.ListCircle, QTextListFormat.Style.ListSquare)}
+_UP = {"sup": QTextCharFormat.VerticalAlignment.AlignSuperScript, "sub": QTextCharFormat.VerticalAlignment.AlignSubScript}
+
+
+def fragments(block) -> list[tuple[int, int, QTextCharFormat]]:
+    out, some = [], block.begin()
+    while not some.atEnd():
+        piece = some.fragment()
+        some += 1
+        out.append((piece.position(), piece.length(), piece.charFormat()))
+    return out
+
+
+def list_of(block) -> dict:
+    """{"list", "level"} of a line that's in one."""
+    if (its := block.textList()) is None:
+        return {}
+    shape = its.format()
+    return {"list": "number" if shape.style() in _SHAPES["number"] else "bullet", "level": max(0, shape.indent() - 1)}
+
+
+def run_of(fmt) -> dict:
+    """What's yours in how some words look, as a draft's runs have it."""
+    out = {}
+    if (bold := fmt.property(BOLD)) is not None:
+        out["b"] = bool(bold)
+    for key, on in (("i", fmt.fontItalic()), ("u", fmt.fontUnderline()), ("s", fmt.fontStrikeOut())):
+        if on:
+            out[key] = True
+    if up := next((key for key, how in _UP.items() if fmt.verticalAlignment() == how), ""):
+        out["raise"] = up
+    for key, prop in (("font", OWN_FONT), ("size", OWN_SIZE)):
+        if (value := fmt.property(prop)) is not None:
+            out[key] = value
+    return out
 
 
 class _Cite(QObject, QTextObjectInterface):
@@ -37,16 +77,17 @@ class _Cite(QObject, QTextObjectInterface):
     def _parts(self, fmt, at):
         out = []
         for text, how in self.draft.says_at(fmt.property(SOURCE), fmt.property(WHERE) or "", at):
-            font = QFont(self.draft.doc.defaultFont())
+            font = QFont(fmt.font())
+            size = font.pixelSize() if font.pixelSize() > 0 else FONT
             font.setItalic(how == "i")
             if how == "sup":
-                font.setPixelSize(round(FONT * 0.7))
-            out.append((text, font, FONT * 0.35 if how == "sup" else 0))
+                font.setPixelSize(max(1, round(size * 0.7)))
+            out.append((text, font, size * 0.35 if how == "sup" else 0))
         return out
 
     def intrinsicSize(self, _doc, at, fmt):
         return QSizeF(max(2.0, sum(QFontMetricsF(font).horizontalAdvance(text) for text, font, _up in self._parts(fmt.toCharFormat(), at))),
-                      QFontMetricsF(self.draft.doc.defaultFont()).ascent())
+                      QFontMetricsF(fmt.toCharFormat().font()).ascent())
 
     def drawObject(self, painter, rect, _doc, at, fmt):
         x = rect.left()
@@ -70,11 +111,15 @@ class Draft(QObject):
         font = QFont("Times New Roman")
         font.setPixelSize(FONT)
         self.doc.setDefaultFont(font)
+        self.doc.setIndentWidth(draft_text.STEP * INCH)
         self.doc.setDocumentMargin(28)
         self.object = _Cite(self)
         self.doc.documentLayout().registerHandler(CITE, self.object)
         self._order, self._cited, self._basis, self._busy = None, [], "", False
         kept = self.store.draft(self.one)
+        self.head = kept.get("head", {})
+        self._set_paper(kept.get("look", {}))
+        self._styled = self.one["style"]
         self.raised = kept["raised"] if kept["paragraphs"] else self.one["style"] in citations.NUMBERED  # (how its citations are set in it)
         self.put(QTextCursor(self.doc), kept["paragraphs"], whole=True)
         self.doc.clearUndoRedoStacks()
@@ -86,6 +131,99 @@ class Draft(QObject):
     @property
     def one(self):
         return self.store.get(self.id)
+
+    # --- How it looks ------------------------------------------------------------------------------------------
+
+    def paper(self) -> dict:
+        """The whole paper's own, where it isn't as it comes. (In the document itself, so Undo takes it back too.)"""
+        try:
+            return json.loads(self.doc.rootFrame().frameFormat().property(PAPER) or "{}")
+        except ValueError:
+            return {}
+
+    def _set_paper(self, look):
+        frame = self.doc.rootFrame().frameFormat()
+        frame.setProperty(PAPER, json.dumps({k: v for k, v in look.items() if v != draft_text.LOOK[k]}, sort_keys=True))
+        self.doc.rootFrame().setFrameFormat(frame)
+
+    def about_line(self, block) -> dict:
+        """A line as draft_text has it, but for its words."""
+        fmt = block.blockFormat()
+        own = json.loads(fmt.property(OWN_LOOK) or "{}")
+        return {"kind": fmt.property(KIND) or "", **list_of(block), **({"as": own} if own else {})}
+
+    def lines(self, start=0, end=None):
+        block, last = self.doc.findBlock(start), self.doc.lastBlock() if end is None else self.doc.findBlock(end)
+        while block.isValid() and block.blockNumber() <= last.blockNumber():
+            yield block
+            block = block.next()
+
+    def set_line(self, block, p):
+        """One line laid out as `p` says, and its words as they come in one like that, with what's yours."""
+        cursor = QTextCursor(block)
+        cursor.setBlockFormat(self.block_format(p))
+        if p.get("list"):
+            self._join_list(block, p)
+        elif block.textList() is not None:
+            block.textList().remove(block)
+            cursor.setBlockFormat(self.block_format(p))
+        cursor.setBlockCharFormat(self.char_format({}, p["kind"]))
+        for at, length, was in fragments(block):
+            self._dress(cursor, at, length, was, p["kind"])
+
+    def _dress(self, cursor, at, length, was, kind, **values):
+        """Those letters as they should be, with some of what's yours changed (None: no longer yours)."""
+        run = {k: v for k, v in {**run_of(was), **values}.items() if v is not None}
+        cursor.setPosition(at)
+        cursor.setPosition(at + length, QTextCursor.MoveMode.KeepAnchor)
+        cursor.setCharFormat(self.cite_format(was.property(SOURCE), was.property(WHERE) or "", run) if was.objectType() == CITE else self.char_format(run, kind))
+
+    def _join_list(self, block, p):
+        """In the list just above it, or a new one."""
+        if block.textList() is not None:
+            block.textList().remove(block)
+            QTextCursor(block).setBlockFormat(self.block_format(p))
+        before = block.previous()
+        while before.isValid() and (there := list_of(before)):
+            if there["level"] == p["level"]:
+                if there["list"] == p["list"]:
+                    before.textList().add(block)
+                    return
+                break
+            if there["level"] < p["level"]:
+                break
+            before = before.previous()
+        shape = QTextListFormat()
+        shape.setStyle(_SHAPES[p["list"]][p["level"] % 3])
+        shape.setIndent(p["level"] + 1)
+        QTextCursor(block).createList(shape)
+
+    def set_paper(self, **values):
+        """For all of it: whatever was different somewhere goes along."""
+        cursor = QTextCursor(self.doc)
+        cursor.beginEditBlock()
+        self._set_paper({**self.paper(), **values})
+        for block in list(self.lines()):
+            p = self.about_line(block)
+            own = {k: v for k, v in p.get("as", {}).items() if k not in values}
+            for at, length, was in fragments(block):
+                if any(run_of(was).get(k) is not None for k in values):
+                    self._dress(cursor, at, length, was, p["kind"], **{k: None for k in values if k in ("font", "size")})
+            self.set_line(block, {**p, "as": own})
+        cursor.endEditBlock()
+
+    def as_it_was(self, start, end):
+        """Nothing of its own left there: every line and letter as it comes. (Bold and italics are what's said, and stay.)"""
+        cursor = QTextCursor(self.doc)
+        cursor.beginEditBlock()
+        for block in list(self.lines(start, end)):
+            p = self.about_line(block)
+            for at, length, was in fragments(block):
+                first, last = max(at, start), min(at + length, end)
+                if first < last or start == end:
+                    self._dress(cursor, first if start != end else at, last - first if start != end else length, was, p["kind"], font=None, size=None)
+            self.set_line(block, {**p, "as": {}})
+        cursor.endEditBlock()
 
     # --- What it says ------------------------------------------------------------------------------------------
 
@@ -161,6 +299,14 @@ class Draft(QObject):
         if self.raised != (raised := one["style"] in citations.NUMBERED):
             self.arrange(raised)
             self.doc.clearUndoRedoStacks()  # (undone, the full stops would be where the other style wants them)
+        if self._styled != one["style"]:
+            self._styled = one["style"]
+            if titles := [b for b in self.lines() if b.blockFormat().property(KIND) in ("h1", "h2")]:
+                self._busy = True  # (where a title goes is the style's too)
+                for block in titles:
+                    self.set_line(block, self.about_line(block))
+                self._busy = False
+                self.doc.clearUndoRedoStacks()
         order = draft_text.cited(self.data())
         cited = draft_text.cited_sources(one["sources"], order, one["style"])
         basis = json.dumps([one["style"], cited], sort_keys=True, default=str)
@@ -181,20 +327,24 @@ class Draft(QObject):
         """As draft_text has it: all of it, or from one place to another."""
         out, block = [], self.doc.findBlock(start)
         while block.isValid() and (end is None or block.position() < end or not out):
-            runs, some = [], block.begin()
-            while not some.atEnd():
-                piece = some.fragment()
-                some += 1
-                fmt, text, at = piece.charFormat(), piece.text(), piece.position()
+            runs = []
+            for at, length, fmt in fragments(block):
+                text = block.text()[at - block.position():at - block.position() + length]
                 text = text[max(0, start - at):] if end is None else text[max(0, start - at):max(0, end - at)]
                 if fmt.objectType() == CITE:
-                    runs += [{"cite": fmt.property(SOURCE), "where": fmt.property(WHERE) or ""} for _ in text]  # (two alike, side by side, are one piece)
+                    runs += [{**run_of(fmt), "cite": fmt.property(SOURCE), "where": fmt.property(WHERE) or ""} for _ in text]  # (two alike, side by side, are one piece)
                 elif text := text.replace(MARK, "").replace("\u2028", " "):
-                    runs.append({"text": text, **({"b": True} if fmt.property(KIND + 1) else {}), **({"i": True} if fmt.fontItalic() else {}),
-                                 **({"u": True} if fmt.fontUnderline() else {})})
-            out.append({"kind": block.blockFormat().property(KIND) or "", "runs": runs})
+                    runs.append({**run_of(fmt), "text": text})
+            out.append({**self.about_line(block), "runs": runs})
             block = block.next()
-        return draft_text.clean({"paragraphs": out})
+        return draft_text.clean({"paragraphs": out, "look": self.paper(), "head": self.head if not start and end is None else {}})
+
+    def set_head(self, head):
+        """Who wrote it, for whom and when ({}: nothing at its top)."""
+        self.head = draft_text.head_of(head)
+        self.doc.setModified(True)
+        self.save()
+        self.moved.emit()
 
     def save(self):
         self._later.stop()
@@ -209,34 +359,45 @@ class Draft(QObject):
 
     # --- Writing in it -----------------------------------------------------------------------------------------
 
-    @staticmethod
-    def block_format(kind) -> QTextBlockFormat:
+    def block_format(self, p) -> QTextBlockFormat:
+        """`p`: a kind, or a line as draft_text has it."""
+        p = {"kind": p} if isinstance(p, str) else p
+        how = draft_text.set_as(p, {**draft_text.LOOK, **self.paper()}, self.one["style"] if self.one else "mla")
         fmt = QTextBlockFormat()
-        fmt.setProperty(KIND, kind)
-        fmt.setLineHeight(165, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
-        if kind == "h1":
-            fmt.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        elif kind == "quote":
-            fmt.setLeftMargin(36)
-        elif kind == "":
-            fmt.setTextIndent(36)
-        if kind in ("h1", "h2"):
-            fmt.setHeadingLevel(int(kind[1]))
+        fmt.setProperty(KIND, p["kind"])
+        if p.get("as"):
+            fmt.setProperty(OWN_LOOK, json.dumps(p["as"], sort_keys=True))
+        fmt.setLineHeight(how["spacing"] * 100, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+        fmt.setBottomMargin(how["after"] * PX)
+        fmt.setAlignment({"left": Qt.AlignmentFlag.AlignLeft, "center": Qt.AlignmentFlag.AlignHCenter, "right": Qt.AlignmentFlag.AlignRight,
+                          "justify": Qt.AlignmentFlag.AlignJustify}[how["align"]])
+        if not p.get("list"):  # (a list's own shape says how far in)
+            fmt.setLeftMargin(how["left"] * INCH)
+            fmt.setTextIndent(how["first"] * INCH)
+        if p["kind"] in ("h1", "h2"):
+            fmt.setHeadingLevel(int(p["kind"][1]))
         return fmt
 
-    @staticmethod
-    def char_format(run=None, kind="") -> QTextCharFormat:
-        fmt, run = QTextCharFormat(), run or {}
-        if run.get("b"):
-            fmt.setProperty(KIND + 1, True)
-        if run.get("b") or kind in ("h1", "h2"):
-            fmt.setFontWeight(QFont.Weight.Bold)
+    def char_format(self, run=None, kind="") -> QTextCharFormat:
+        fmt, run, paper = QTextCharFormat(), run or {}, {**draft_text.LOOK, **self.paper()}
+        fmt.setFontFamilies([run.get("font", paper["font"])])
+        fmt.setProperty(QTextFormat.Property.FontPixelSize, round(run.get("size", paper["size"]) * PX))
+        bold = run.get("b")
+        if bold is not None:
+            fmt.setProperty(BOLD, bold)
+        fmt.setFontWeight(QFont.Weight.Bold if (draft_text.bold(kind, self.one["style"] if self.one else "mla") if bold is None else bold) else QFont.Weight.Normal)
         fmt.setFontItalic(run.get("i") is True)
         fmt.setFontUnderline(run.get("u") is True)
+        fmt.setFontStrikeOut(run.get("s") is True)
+        if run.get("raise") in _UP:
+            fmt.setVerticalAlignment(_UP[run["raise"]])
+        for key, prop in (("font", OWN_FONT), ("size", OWN_SIZE)):
+            if key in run:
+                fmt.setProperty(prop, run[key])
         return fmt
 
-    def cite_format(self, source, where="") -> QTextCharFormat:
-        fmt = QTextCharFormat()
+    def cite_format(self, source, where="", run=None) -> QTextCharFormat:
+        fmt = self.char_format({k: v for k, v in (run or {}).items() if k in ("font", "size")})
         fmt.setObjectType(CITE)
         fmt.setProperty(SOURCE, source)
         fmt.setProperty(WHERE, where)
@@ -249,12 +410,12 @@ class Draft(QObject):
             if n:
                 cursor.insertBlock()
             if fresh:
-                cursor.setBlockFormat(self.block_format(p["kind"]))
+                self.set_line(cursor.block(), p)
             kind = cursor.block().blockFormat().property(KIND) or ""
             cursor.setBlockCharFormat(self.char_format(kind=kind))
             for run in p["runs"]:
                 if "cite" in run:
-                    cursor.insertText(MARK, self.cite_format(run["cite"], run["where"]))
+                    cursor.insertText(MARK, self.cite_format(run["cite"], run["where"], run))
                 else:
                     cursor.insertText(run["text"], self.char_format(run, kind))
         if whole and not paragraphs:
@@ -265,9 +426,15 @@ class Draft(QObject):
         cursor.setPosition(min(self.at, self.doc.characterCount() - 1))
         return cursor
 
+    @staticmethod
+    def own_at(cursor) -> dict:
+        """The font and size the words there have of their own."""
+        return {k: v for k, v in run_of(cursor.charFormat()).items() if k in ("font", "size")}
+
     def cite(self, source, where=""):
         """Cited where you're writing. Just after a full stop, it goes before it (as MLA, APA and CSE have it), or straight after, for a number."""
         one, cursor = self.one, self.cursor()
+        own = self.own_at(cursor)
         raised = one["style"] in citations.NUMBERED
         before = lambda n=1: self.doc.characterAt(cursor.position() - n) if cursor.positionInBlock() >= n else ""  # noqa: E731
         cursor.beginEditBlock()
@@ -282,8 +449,8 @@ class Draft(QObject):
             else:
                 back = 0
             if before().strip():
-                cursor.insertText(" ", self.char_format())
-        cursor.insertText(MARK, self.cite_format(source["id"], where))
+                cursor.insertText(" ", self.char_format(own))
+        cursor.insertText(MARK, self.cite_format(source["id"], where, own))
         cursor.setPosition(cursor.position() + back)
         cursor.endEditBlock()
         self.at, self.focused = cursor.position(), True
@@ -291,16 +458,17 @@ class Draft(QObject):
     def quote(self, source, quote):
         """A quotation of yours, with its citation, as the style writes it."""
         one, cursor = self.one, self.cursor()
+        own = self.own_at(cursor)
         where = quote["where"] or pdf_source.printed(source, quote["leaf"])
         paragraphs, block = citations.quotation(source, {**quote, "where": where}, one["style"], one["sources"], cited=[(MARK, "cite")])
-        run = lambda text, how: {"cite": source["id"], "where": where} if how == "cite" else {"text": text}  # noqa: E731
+        run = lambda text, how: {**own, "cite": source["id"], "where": where} if how == "cite" else {**own, "text": text}  # noqa: E731
         some = [{"kind": "quote" if block else "", "runs": [run(*r) for r in runs if r[0]]} for runs in paragraphs]
         cursor.beginEditBlock()
         if block and cursor.block().length() > 1:
             cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
             cursor.insertBlock(self.block_format("quote"))
         elif not block and cursor.positionInBlock() and self.doc.characterAt(cursor.position() - 1).strip():
-            cursor.insertText(" ", self.char_format())
+            cursor.insertText(" ", self.char_format(own))
         self.put(cursor, some)
         if block:
             cursor.insertBlock(self.block_format(""), self.char_format())
@@ -351,45 +519,99 @@ class Editor(QTextEdit):
     def wheelEvent(self, event):
         event.ignore()  # (the page's to scroll)
 
-    def mark(self, how):
-        cursor, fmt = self.textCursor(), QTextCharFormat()
-        now = cursor.charFormat()
-        if how == "b":
-            on = not now.property(KIND + 1)
-            fmt.setProperty(KIND + 1, on)
-            fmt.setFontWeight(QFont.Weight.Bold if on or self.kind() in ("h1", "h2") else QFont.Weight.Normal)
-        elif how == "i":
-            fmt.setFontItalic(not now.fontItalic())
+    # --- How it looks ------------------------------------------------------------------------------------------
+
+    def _spans(self):
+        """What's selected: [(its line's kind, from, how long, its format)]."""
+        cursor = self.textCursor()
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        return [(block.blockFormat().property(KIND) or "", max(at, start), min(at + length, end) - max(at, start), was)
+                for block in self.draft.lines(start, end) for at, length, was in fragments(block) if at < end and at + length > start]
+
+    def letters(self, **values):
+        """The words selected, or what's typed next, given these. (None: as they come.)"""
+        cursor = self.textCursor()
+        if not cursor.hasSelection():
+            run = {k: v for k, v in {**run_of(self.currentCharFormat()), **values}.items() if v is not None}
+            self.setCurrentCharFormat(self.draft.char_format(run, self.kind()))
         else:
-            fmt.setFontUnderline(not now.fontUnderline())
-        cursor.mergeCharFormat(fmt)
-        self.mergeCurrentCharFormat(fmt)
+            within = QTextCursor(self.document())
+            within.beginEditBlock()
+            for kind, at, length, was in self._spans():
+                self.draft._dress(within, at, length, was, kind, **values)
+            within.endEditBlock()
+        self.view.kind_changed()
+
+    def now(self) -> dict:
+        """How the words selected look, or those where you're writing: {"b", "i", "u", "s", "raise", "font", "size"}."""
+        paper = {**draft_text.LOOK, **self.draft.paper()}
+        spans = [(kind, was) for kind, _at, _length, was in self._spans()] if self.textCursor().hasSelection() else []
+        some = []
+        spans = [(kind, fmt) for kind, fmt in spans if fmt.objectType() != CITE] or spans  # (a citation's own italics aren't yours)
+        for kind, fmt in spans or [(self.kind(), self.currentCharFormat())]:
+            run = run_of(fmt)
+            some.append({"b": run.get("b", draft_text.bold(kind, self.draft.one["style"])), "i": run.get("i", False), "u": run.get("u", False), "s": run.get("s", False),
+                         "raise": run.get("raise", ""), "font": run.get("font", paper["font"]), "size": run.get("size", paper["size"])})
+        return {key: some[0][key] if all(r[key] == some[0][key] for r in some) else None for key in some[0]}  # (None: some of each)
+
+    def mark(self, how):
+        """Bold, italic, underlined or struck out: on, or off if all of it is."""
+        self.letters(**{how: not self.now()[how]} if how == "b" else {how: None if self.now()[how] else True})
+
+    def some(self) -> bool:
+        """Only some of it is selected. (All of it's the whole paper: what it cites, and what's put in later, go along.)"""
+        cursor = self.textCursor()
+        return cursor.hasSelection() and (cursor.selectionStart() > 0 or cursor.selectionEnd() < self.document().characterCount() - 1)
+
+    def set_letters(self, key, value):
+        """A font or a size: for the words selected, or the whole paper."""
+        self.letters(**{key: value}) if self.some() else self.draft.set_paper(**{key: value})
+        self.view.kind_changed()
+
+    def line(self) -> dict:
+        """How the line you're on is laid out."""
+        return draft_text.set_as(self.draft.about_line(self.textCursor().block()), {**draft_text.LOOK, **self.draft.paper()}, self.draft.one["style"])
+
+    def set_lines(self, change):
+        """`change` each line selected: what draft_text has of it, to what it should."""
+        cursor = self.textCursor()
+        within = QTextCursor(self.document())
+        within.beginEditBlock()
+        for block in list(self.draft.lines(cursor.selectionStart(), cursor.selectionEnd())):
+            self.draft.set_line(block, change(self.draft.about_line(block)))
+        within.endEditBlock()
+        self.view.kind_changed()
+
+    def set_own(self, **values):
+        """The lines selected, or the one you're on, given these."""
+        self.set_lines(lambda p: {**p, "as": {**p.get("as", {}), **values}})
+
+    def set_spaced(self, **values):
+        """Spacing, or how far in a first line goes: for the lines selected, or the whole paper."""
+        self.set_own(**values) if self.some() else self.draft.set_paper(**values)
+        self.view.kind_changed()
+
+    def move_in(self, way):
+        """Half an inch further in, or back. In a list, a list in it."""
+        paper = {**draft_text.LOOK, **self.draft.paper()}
+
+        def moved(p):
+            if p.get("list"):
+                return {**p, "level": min(max(p["level"] + way, 0), draft_text.DEEPEST - 1)}
+            left = draft_text.set_as(p, paper, self.draft.one["style"])["left"] + way * draft_text.STEP
+            return {**p, "as": {**p.get("as", {}), "left": min(max(left, 0), draft_text.STEP * draft_text.DEEPEST)}}
+        self.set_lines(moved)
+
+    def set_list(self, which):
+        """The lines selected in a list, or, if they are, out of it."""
+        off = not which or self.draft.about_line(self.textCursor().block()).get("list") == which
+        self.set_lines(lambda p: {"kind": ""} if off else {"kind": "", "list": which, "level": p.get("level", 0)})
 
     def kind(self) -> str:
         return self.textCursor().blockFormat().property(KIND) or ""
 
     def set_kind(self, kind):
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        first, last = (self.document().findBlock(p) for p in (cursor.selectionStart(), cursor.selectionEnd()))
-        while first.isValid() and first.blockNumber() <= last.blockNumber():
-            line_ = QTextCursor(first)
-            line_.setBlockFormat(self.draft.block_format(kind))
-            line_.setBlockCharFormat(self.draft.char_format(kind=kind))
-            some, spans = first.begin(), []
-            while not some.atEnd():
-                piece = some.fragment()
-                some += 1
-                spans.append((piece.position(), piece.length(), piece.charFormat()))
-            for at, length, was in spans:
-                if was.objectType() != CITE:
-                    line_.setPosition(at)
-                    line_.setPosition(at + length, QTextCursor.MoveMode.KeepAnchor)
-                    weight = QTextCharFormat()
-                    weight.setFontWeight(QFont.Weight.Bold if kind in ("h1", "h2") or was.property(KIND + 1) else QFont.Weight.Normal)
-                    line_.mergeCharFormat(weight)
-            first = first.next()
-        cursor.endEditBlock()
+        self.set_lines(lambda _p: {"kind": kind})
         self.setCurrentCharFormat(self.draft.char_format(kind=kind))
         self.view.kind_changed()
         self.setFocus()
@@ -397,11 +619,15 @@ class Editor(QTextEdit):
     def keyPressEvent(self, event):
         # (what's typed right after a citation isn't another citation)
         if self.textCursor().charFormat().objectType() == CITE:
-            self.setCurrentCharFormat(self.draft.char_format(kind=self.kind()))
+            self.setCurrentCharFormat(self.draft.char_format(self.draft.own_at(self.textCursor()), self.kind()))
+        cursor = self.textCursor()
+        if event.key() == Qt.Key.Key_Backspace and not cursor.hasSelection() and cursor.atBlockStart() and cursor.block().textList() is not None:
+            self.set_lines(lambda _p: {"kind": ""})  # (out of its list. Qt's own way left it further in)
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             kind, ends = self.kind(), self.textCursor().atBlockEnd()
             cursor = self.textCursor()
-            if kind == "quote" and not cursor.block().text():
+            if (kind == "quote" or cursor.block().textList() is not None) and not cursor.block().text():
                 self.set_kind("")  # (an empty line ends it)
                 return
             cursor.insertBlock()
@@ -464,7 +690,7 @@ class Editor(QTextEdit):
 
 
 def pasted(source, one) -> list:
-    """What's on the clipboard, as paragraphs: the letters, and bold, italics and underlining. No fonts, colors or pictures."""
+    """What's on the clipboard, as paragraphs: the letters, bold, italics and underlining, and lists. No fonts, colors or pictures."""
     if source.hasFormat(OWN):
         try:
             given = json.loads(bytes(source.data(OWN)))
@@ -485,11 +711,9 @@ def pasted(source, one) -> list:
             some += 1
             fmt, text = piece.charFormat(), " ".join(piece.text().replace(MARK, "").split("\u2028"))
             if text:
-                runs.append({"text": text, "b": fmt.fontWeight() >= QFont.Weight.Bold.value and not level, "i": fmt.fontItalic(), "u": fmt.fontUnderline() and not fmt.isAnchor()})
-        if block.textList() is not None and runs:
-            runs.insert(0, {"text": f"{block.textList().itemText(block)} "})
+                runs.append({"text": text, **({"b": True} if fmt.fontWeight() >= QFont.Weight.Bold.value and not level else {}), "i": fmt.fontItalic(), "u": fmt.fontUnderline() and not fmt.isAnchor()})
         if runs:
-            out.append({"kind": "h1" if level == 1 else "h2" if level else "", "runs": runs})
+            out.append({"kind": "h1" if level == 1 else "h2" if level else "", **({} if level else list_of(block)), "runs": runs})
         block = block.next()
     return draft_text.clean({"paragraphs": out})["paragraphs"]
 
@@ -511,16 +735,46 @@ class DraftView(QWidget):
         self.cite = _button(f"{citations.STYLES[one['style']]} ▾", lambda: page.pop(self.cite, page.fill_styles), says="Choose the citation style")
         self.what = _button("Text ▾", lambda: page.pop(self.what, self.fill_kinds), says="What this line is: text, a title or a heading")
         self.menu = _button("Cite ▾", lambda: page.pop(self.menu, self.fill_sources), says="Cite a source here")
+        self.saves = _button("Save ▾", lambda: page.pop(self.saves, self.fill_saves), says="Save the paper as a Word file")
+        self.top = _button("Heading…", self.edit_head, says="Your name, class and the date, at the top of the paper")
+        self.top.setToolTip("Your name, class and the date, and page numbers in Word")
+        self.top_says = _label("", "Hint")
         self.count = _label("", "Hint", wrap=False)
-        for button in (self.copy_all, self.cite, self.what, self.menu):
+        pops = lambda name, fill, says: _button("", lambda: page.pop(getattr(self, name), fill), says=says)  # noqa: E731
+        self.font = pops("font", self.fill_fonts, "Font")
+        self.size = pops("size", self.fill_sizes, "Font size")
+        self.align = pops("align", self.fill_aligns, "Line it up")
+        self.spaced = _button("Spacing ▾", lambda: page.pop(self.spaced, self.fill_spacing), says="Space between lines and paragraphs")
+        self.inset = _button("Indent ▾", lambda: page.pop(self.inset, self.fill_indents), says="How far in it goes")
+        self.lists = _button("List ▾", lambda: page.pop(self.lists, self.fill_lists), says="Make it a list")
+        self.more = _button("•••", lambda: page.pop(self.more, self.fill_more), says="More ways it can look")
+        marks = QFrame()
+        marks.setObjectName("Segments")
+        inside = QHBoxLayout(marks)
+        inside.setContentsMargins(3, 3, 3, 3)
+        inside.setSpacing(2)
+        self.marks = {}
+        for key, letter, called in (("b", "B", "Bold"), ("i", "I", "Italic"), ("u", "U", "Underline")):
+            button = self.marks[key] = _button(letter, lambda k=key: self.editor.mark(k), "Segment", called)
+            button.setToolTip(for_here(f"{called} (⌘{letter})"))
+            face = button.font()
+            face.setBold(key == "b")
+            face.setItalic(key == "i")
+            face.setUnderline(key == "u")
+            button.setFont(face)
+            button.setCheckable(True)
+            inside.addWidget(button)
+        for button in (self.copy_all, self.cite, self.what, self.menu, self.saves, self.top, self.font, self.size, self.align, self.spaced, self.inset, self.lists, self.more, *self.marks.values()):
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # (clicked, you're still writing where you were)
-        self.bar = _row(self.copy_all, self.cite, self.what, self.menu, self.count)  # (the page puts it, in line with its own buttons)
+        v.addLayout(_row(self.what, self.font, self.size, marks, self.align, self.spaced, self.inset, self.lists, self.more))
+        self.bar = _row(self.copy_all, self.saves, self.cite, self.top, self.menu, self.count)  # (the page puts it, in line with its own buttons)
+        v.addWidget(self.top_says)
         across = QHBoxLayout()
         across.setSpacing(16)
         self.editor = Editor(self, draft)
         across.addWidget(self.editor, 1)
         self.beside = QWidget()
-        self.beside.setFixedWidth(270)
+        self.beside.setFixedWidth(220)
         self.beside.hide()  # (till there's known to be room: it made a narrow page slide sideways)
         self._fill_beside(QVBoxLayout(self.beside))
         across.addWidget(self.beside, 0, Qt.AlignmentFlag.AlignTop)
@@ -554,7 +808,7 @@ class DraftView(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        wide = self.width() >= BESIDE
+        wide = self.width() >= BESIDE and bool(self.one["sources"])  # (with none, the page has it all to write in)
         self.beside.setVisible(wide)
         self.menu.setVisible(not wide and bool(self.one["sources"]))
 
@@ -563,19 +817,16 @@ class DraftView(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(4)
         v.addWidget(label("Your sources", "InfoTitle"))
-        if not one["sources"]:
-            v.addWidget(label("None yet. What you add under Sources shows here, to cite with a click.", "Hint"))
-        else:
-            v.addWidget(label("Click one to cite it where you're writing.", "Hint"))
+        v.addWidget(label("Click one to cite it where you're writing.", "Hint"))
         self.chips = []
         for source in citations.in_order(one["sources"], one["style"]):
             named = line(citations.as_text(citations.named(source, one["style"], one["sources"])) or source["title"] or source["url"], 60)
-            chip = button(line(named, 34), lambda s=source: self.put(s), "DraftSource", f"Cite {named}")
+            chip = button(line(named, 26), lambda s=source: self.put(s), "DraftSource", f"Cite {named}")
             chip.setToolTip(line(source["title"], 200))
             v.addWidget(chip)
             self.chips.append(chip)
             for quote in self.page.store.quotes(one, source):
-                chip = button(f"“{line(quote['text'], 34)}”", lambda s=source, q=quote: self.put(s, q), "DraftQuote", f"Put in the quotation “{line(quote['text'], 80)}”")
+                chip = button(f"“{line(quote['text'], 24)}”", lambda s=source, q=quote: self.put(s, q), "DraftQuote", f"Put in the quotation “{line(quote['text'], 80)}”")
                 chip.setToolTip(line(quote["text"], 400))
                 v.addWidget(chip)
                 self.chips.append(chip)
@@ -605,16 +856,105 @@ class DraftView(QWidget):
     # --- What this line is -------------------------------------------------------------------------------------
 
     def kind_changed(self):
-        self.what.setText(f"{KINDS[self.editor.kind()]} ▾")
+        if not hasattr(self, "editor"):
+            return
+        now = self.editor.now()
+        for button, said in ((self.what, KINDS[self.editor.kind()]), (self.font, now["font"] or "Fonts"), (self.size, f"{now['size']:g}" if now["size"] else "Sizes"),
+                             (self.align, draft_text.ALIGNS[self.editor.line()["align"]])):
+            if button.text() != f"{said} ▾":
+                button.setText(f"{said} ▾")
+                button.setAccessibleDescription(said)
+        for key, button in self.marks.items():
+            button.setChecked(bool(now[key]))
 
     def fill_kinds(self, menu):
         for kind, called in KINDS.items():
-            one = menu.addAction(called, lambda k=kind: self.editor.set_kind(k))
-            one.setCheckable(True)
-            one.setChecked(kind == self.editor.kind())
+            self._choice(menu, called, kind == self.editor.kind(), lambda k=kind: self.editor.set_kind(k))
+
+    def _choice(self, menu, called, on, action):
+        one = menu.addAction(called, action)
+        one.setCheckable(True)
+        one.setChecked(on)
+
+    def _whose(self, menu, lines=False):
+        """What a choice in this menu is for."""
+        said = ("For the Lines Selected" if lines else "For the Words Selected") if self.editor.some() else "For the Whole Paper"
+        menu.addAction(said).setEnabled(False)
+
+    def fill_fonts(self, menu):
+        self._whose(menu)
+        have, now = set(QFontDatabase.families()), self.editor.now()["font"]
+        for font in draft_text.FONTS:
+            self._choice(menu, font if font in have else f"{font} (not on this computer)", font == now, lambda f=font: self.editor.set_letters("font", f))
+
+    def fill_sizes(self, menu):
+        self._whose(menu)
+        now = self.editor.now()["size"]
+        for size in draft_text.SIZES:
+            self._choice(menu, str(size), size == now, lambda n=size: self.editor.set_letters("size", n))
+
+    def fill_aligns(self, menu):
+        now = self.editor.line()["align"]
+        for align, called in draft_text.ALIGNS.items():
+            self._choice(menu, called, align == now, lambda a=align: self.editor.set_own(align=a))
+
+    def fill_spacing(self, menu):
+        self._whose(menu, lines=True)
+        now = self.editor.line()
+        for spacing, called in draft_text.SPACINGS.items():
+            self._choice(menu, called, spacing == now["spacing"], lambda n=spacing: self.editor.set_spaced(spacing=n))
         menu.addSeparator()
-        for called, how in (("Bold", "b"), ("Italic", "i"), ("Underline", "u")):
-            menu.addAction(called, lambda h=how: (self.editor.mark(h), self.editor.setFocus()))
+        for after, called in ((0, "No Space After a Paragraph"), (6, "A Little Space After"), (12, "A Line's Space After")):
+            self._choice(menu, called, after == now["after"], lambda n=after: self.editor.set_spaced(after=n))
+
+    def fill_indents(self, menu):
+        menu.addAction("Move In", lambda: self.editor.move_in(1))
+        menu.addAction("Move Out", lambda: self.editor.move_in(-1))
+        menu.addSeparator()
+        self._whose(menu, lines=True)
+        now = self.editor.line()["first"]
+        for first, called in ((0.5, "Indent the First Line"), (-0.5, "Indent All but the First Line"), (0, "No First-Line Indent")):
+            self._choice(menu, called, first == now, lambda n=first: self.editor.set_spaced(first=n) if n >= 0 else self.editor.set_own(first=n, left=0.5))
+
+    def fill_lists(self, menu):
+        now = self.draft.about_line(self.editor.textCursor().block()).get("list", "")
+        for which, called in draft_text.LISTS.items():
+            self._choice(menu, called, which == now, lambda w=which: self.editor.set_list(w))
+        self._choice(menu, "Not a List", not now, lambda: self.editor.set_list(""))
+
+    def fill_more(self, menu):
+        now = self.editor.now()
+        self._choice(menu, "Struck Out", bool(now["s"]), lambda: self.editor.mark("s"))
+        for up, called in (("sup", "Raised (Superscript)"), ("sub", "Lowered (Subscript)")):
+            self._choice(menu, called, now["raise"] == up, lambda u=up: self.editor.letters(**{"raise": None if now["raise"] == u else u}))
+        menu.addSeparator()
+        some = self.editor.some()
+        self.page.browser._act(menu, "ph.eraser", "Clear Formatting of What's Selected" if some else f"Put the Paper Back to {citations.STYLES[self.one['style']]}", self.clear)
+
+    def clear(self):
+        """What's selected as the paper has it, or the paper as it came."""
+        cursor = self.editor.textCursor()
+        if self.editor.some():
+            self.draft.as_it_was(cursor.selectionStart(), cursor.selectionEnd())
+        else:
+            self.draft.set_paper(**draft_text.LOOK)
+        self.kind_changed()
+
+    # --- Saved -------------------------------------------------------------------------------------------------
+
+    def fill_saves(self, menu):
+        act = self.page.browser._act
+        act(menu, "ph.article", "Save as Word…", self.save)
+        act(menu, "ph.google-logo", "Save for Google Docs…", lambda: self.save(google=True))
+
+    def save(self, google=False):
+        from .constellation_pdf import save_as
+        from . import docx
+        data, one = self.draft.data(), self.one
+        save_as(self.page.browser, "Save Paper", one["name"], ".docx", "Word (*.docx)",
+                lambda: docx.whole(one["name"], draft_text.worked_out(data, one["sources"], one["style"], one["assignment"]["access"], called=one["name"]),
+                                   draft_text.paper_look(data), draft_text.corner(data, one["style"])),
+                "https://docs.google.com/document/u/0/" if google else "")
 
     # --- Its list, and how far along it is -----------------------------------------------------------------------
 
@@ -626,7 +966,12 @@ class DraftView(QWidget):
         data = draft.data()
         words, cited = draft_text.words(data), draft._cited
         self.count.setText(f"{words:,} word{'' if words == 1 else 's'}" if words else "")
-        self.copy_all.setEnabled(bool(words or cited))
+        for button in (self.copy_all, self.saves):
+            button.setEnabled(bool(words or cited))
+        head = data.get("head")
+        self.top_says.setText(f"{'At the top' if one['style'] == 'mla' else 'On a title page'}: {' · '.join(draft_text.heading(head, one['style']))}" if head else "")
+        self.top_says.setVisible(bool(head))
+        self.kind_changed()  # (Undo may have changed how it looks)
         said = "".join(shown(e) for e in citations.entries(cited, one["style"], one["assignment"]["access"]))
         if said != self._shown:
             self._shown = said
@@ -650,7 +995,7 @@ class DraftView(QWidget):
 
         def change(text):
             if self.draft.doc.characterAt(at) == MARK:
-                cursor.insertText(MARK, self.draft.cite_format(fmt.property(SOURCE), " ".join(text.split())[:40]))
+                cursor.insertText(MARK, self.draft.cite_format(fmt.property(SOURCE), " ".join(text.split())[:40], run_of(fmt)))
         if source is not None:
             from .prompts import ask_text
             act(menu, "ph.hash", "Change Its Page Number…" if where else "Add a Page Number…", lambda: ask_text(
@@ -662,12 +1007,82 @@ class DraftView(QWidget):
     def copy(self):
         from . import constellations
         one = self.one
-        constellations.put_on_clipboard(*draft_text.page(self.draft.data(), one["sources"], one["style"], one["assignment"]["access"]))
+        constellations.put_on_clipboard(*draft_text.page(self.draft.data(), one["sources"], one["style"], one["assignment"]["access"], called=one["name"]))
         gone = sum(i not in {s["id"] for s in one["sources"]} for i in draft_text.cited(self.draft.data()))
-        self.page.browser.toast("Paper copied" + (f" · {gone} citation{'' if gone == 1 else 's'} to a source you've removed" if gone else ""))
+        self.page.browser.toast("Paper copied" + (f" · {gone} citation{'' if gone == 1 else 's'} to a source you've removed" if gone else "")
+                                + (". Save as Word has its page numbers too" if self.draft.head else ""))
+
+    def edit_head(self):
+        self.page.feature._show(HeadForm(self.page.feature, self.one, self.draft))
 
     def check(self):
         self.page.feature._show(CheckForm(self.page.feature, self.one))
+
+
+# --- What's at its top ----------------------------------------------------------------------------------------------
+
+NAME, SCHOOL = "paper_name", "paper_school"  # (settings, on this computer only: as you last typed them, for your next paper)
+
+
+def HeadForm(feature, one, draft):
+    from .constellation_page import _button, _Form, _label, _row
+    settings, mla, now = feature.window.store.settings, one["style"] == "mla", draft.head
+
+    class Head(_Form):
+        def __init__(self):
+            super().__init__(feature, "Heading")
+            self.v.insertWidget(0, _label(
+                "MLA has these at the top of the first page. Saved as Word, each page has your last name and its number in the corner." if mla else
+                f"These go on a page of their own, under your title{', as APA has it' if one['style'] == 'apa' else ''}. Saved as Word, each page has its number in the corner.", "Hint"))
+            said = lambda key, other="": now.get(key, "") if now else str(settings.get(other) or "")  # noqa: E731
+            day = now.get("date", "") if now else one["assignment"]["due"] or datetime.date.today().isoformat()
+            self.boxes = {}
+            for key, called, text, hint in (("name", "Your name", said("name", NAME), "Jane Doe"), ("last", "Last name", now.get("last", ""), ""),
+                                            ("school", "School", said("school", SCHOOL), "Department of Biology, State University"),
+                                            ("teacher", "Instructor", said("teacher"), "Professor Lee"),
+                                            ("course", "Course", said("course"), "English 101" if mla else "BIO 201: Cell Biology"),
+                                            ("date", "Date", draft_text.dated(day, one["style"]), draft_text.dated("2027-01-15", one["style"]))):
+                if key == ("school" if mla else "last"):
+                    continue
+                box = self.boxes[key] = QLineEdit(text)
+                box.setPlaceholderText(hint)
+                box.setAccessibleName(called)
+                box.setMaxLength(200)
+                box.textEdited.connect(lambda _text: self.say(""))
+                self.form.addRow(called, box)
+            if mla:
+                corner = lambda text: self.boxes["last"].setPlaceholderText(draft_text.last_name(text) or "Doe")  # noqa: E731
+                self.boxes["name"].textChanged.connect(corner)
+                corner(self.boxes["name"].text())
+            if now:
+                off = _button("Take It Off the Paper", self.take_off, "Link", "Leave the heading and page numbers out")
+                off.setAutoDefault(False)
+                self.v.addLayout(_row(off))
+            self.finish("Save")
+            self.resize(480, 0)
+            next((box for box in self.boxes.values() if not box.text()), self.boxes["name"]).setFocus()
+
+        def take_off(self):
+            self.close()
+            draft.set_head({})
+
+        def save(self):
+            typed = {key: " ".join(box.text().split()) for key, box in self.boxes.items()}
+            if not typed["name"]:
+                self.say("Type your name first")
+                self.boxes["name"].setFocus()
+                return
+            if draft.one is not one:
+                self.say("This Constellation was deleted")
+                return
+            typed["date"] = (days.day_in(typed["date"]) if re.search(r"\d{4}", typed["date"]) else "") or typed["date"]
+            settings[NAME] = typed["name"]
+            if "school" in typed:
+                settings[SCHOOL] = typed["school"]
+            feature.window.store.schedule_save()
+            draft.set_head({**now, **typed})
+            self.close()
+    return Head()
 
 
 # --- Going over a paper written somewhere else --------------------------------------------------------------------

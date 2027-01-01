@@ -197,7 +197,7 @@ def test_code_from_a_page_as_it_was_written(window, site, feature, one):  # noqa
     assert wait_until(lambda: one["sources"], 5) and feature.said[-1] == "Added to “Search box”"
     page = page_of(window, feature, one)
     assert len(page.code.pages) == 1 and page.progress.text() == "1 piece of code · 1 page"
-    assert not hasattr(page, "copy_all") and set(page.views) == {"list", "find", "files", "ask"}
+    assert not hasattr(page, "copy_all") and set(page.views) == {"list", "find", "files", "ask", "documents"}
     assert "Star Map" not in [c[0] for c in feature.commands()]
 
 

@@ -318,7 +318,7 @@ def test_what_a_source_and_the_page_have_in_their_menus(window, site, feature, m
     page = shown(window, feature, one)
     assert page.due.text().startswith("Due ") and page.due.isVisible()
     card = lambda: next(c for c in page.cards if c.source is journal)  # noqa: E731
-    assert _pick(window, card().fill_more, "")[1:] == ["Edit Details…", "Add a Note…", "Open Kept Text", "Remove"]
+    assert _pick(window, card().fill_more, "")[1:] == ["Edit Details…", "Type a Quotation…", "Add a Note…", "Open Kept Text", "Remove"]
     _pick(window, card().fill_more, "Add a Note")
     feature.dialog.close()
     opened = []
@@ -329,7 +329,7 @@ def test_what_a_source_and_the_page_have_in_their_menus(window, site, feature, m
     assert wait_until(lambda: page.cite.text().startswith("AMA") and "Change Its Number…" in _pick(window, card().fill_more, ""), 3)
     _pick(window, card().fill_more, "Remove")
     assert wait_until(lambda: len(page.cards) == 1, 3) and journal not in one["sources"]
-    assert _pick(window, page.fill_more, "Name and Assignment") == ["Name and Assignment…", "Count Down in a Moon", "Don't Remind Me It's Due", "Flashcards", "Finished", "Delete"]
+    assert _pick(window, page.fill_more, "Name and Assignment") == ["Name and Assignment…", "Count Down in a Moon", "Don't Remind Me It's Due", "Make It a Presentation", "Flashcards", "Finished", "Delete"]
     form = feature.dialog
     assert form.due.text() == "Jan 15, 2099"
     form.due.setText("whenever")

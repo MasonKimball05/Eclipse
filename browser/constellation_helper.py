@@ -13,7 +13,7 @@ import math
 import re
 from collections import Counter
 
-from . import acidity, citations, handed, reaction
+from . import acidity, citations, handed, reaction, slides
 from .ai import page_block, untrusted
 from .molecule import Molecule, arrows_said, unpack
 from .star_map import STOP, plain, stem
@@ -50,6 +50,9 @@ and no other words, each either
 READ @3 (to be given the text of that source) or
 FIND a few words (to be given the passages of any source with those words),
 and you'll be asked again with them added. Otherwise answer now."""
+
+TALK = """The project is a presentation they'll give, not a paper. Its slides so far are below, with what they'll say on each. When they ask about \
+the slides, say which one you mean by its number. Keep what goes on a slide short, and put the rest in what's said aloud."""
 
 SKILL_CODE = """You help someone with a code project, working from the code they have gathered and what's in their repo. How you work:
 
@@ -277,9 +280,9 @@ def reactions_said(one) -> str:
     return "\n".join(out)[:20_000]
 
 
-def prompt(one, sources, texts, question, turns=(), extra=(), final=False, room=ROOM) -> tuple[str, dict]:
+def prompt(one, sources, texts, question, turns=(), extra=(), final=False, room=ROOM, more=()) -> tuple[str, dict]:
     """(what to send, {tag: source id}). `sources`: those it may know of; `texts` {source id: its words}, of those with any
-    kept; `extra`: what `wants` said, already asked for."""
+    kept; `extra`: what `wants` said, already asked for; `more`: blocks of its own, instead of what's in the project's slides."""
     tags = {f"@{i}": s["id"] for i, s in enumerate(sources, 1)}
     named = {its_id: tag for tag, its_id in tags.items()}
     asked, before = one["assignment"], list(turns)[-EARLIER:]
@@ -303,6 +306,10 @@ def prompt(one, sources, texts, question, turns=(), extra=(), final=False, room=
         parts.append(page_block("Their molecules", "", molecules_said(one) or "None yet."))
         if one["reactions"]:
             parts.append(page_block("Their reactions", "", reactions_said(one)))
+    if one["kind"] == "talk" and not more:
+        parts.insert(1, TALK)
+        parts.append(page_block("Their slides", "", slides.outline(slides.in_order(one["slides"]))[:40_000] or "None yet."))
+    parts += more
     quotes = [f"{named[q['source']]}: \"{q['text'][:1000]}\"" for q in one["quotes"] if q["source"] in named]
     if quotes:
         parts.append(page_block("Quotations they have already taken", "", "\n".join(quotes)))

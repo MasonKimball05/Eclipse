@@ -266,9 +266,7 @@ def test_a_book_by_its_isbn_or_its_title(window, feature, monkeypatch):  # noqa:
     assert page.add_button.text() == "Add" and "only this ISBN" in page.add_says.text() and not asked  # (nothing till it's pressed)
     page.add_typed()
     assert [s["title"] for s in one["sources"]] == ["Wolf Hall"] and one["sources"][0]["publisher"] == "Picador"
-    menu = QMenu()
-    page.fill_others(menu)
-    next(a for a in menu.actions() if a.text() == "Find a Book…").trigger()
+    page.book.click()
     form = feature.dialog
     form.typed.setText("bees lee")
     form.save()

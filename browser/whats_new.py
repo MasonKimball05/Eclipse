@@ -17,6 +17,8 @@ SETTING = "whats_new_seen"
 NOTES = """
 ## This week
 
+- **Make a presentation in a Constellation**: paste an outline to get slides, show them with your notes on your own screen, and
+  save them as PowerPoint. *New Constellation*, then *A Presentation*.
 - **See what each site asked for**: the *Privacy Report* now goes site by site, with whether each got your location, camera
   or password, beside what Eclipse blocked there.
 - **Sync without iCloud Drive**: through a folder you choose, or carried to another computer over SSH. Settings → General.

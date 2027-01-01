@@ -187,7 +187,7 @@ class Sky(QWidget):
 
     def _say(self):
         self.setAccessibleDescription(self.stars[self.chosen]["name"] if self.chosen >= 0 else
-                                      f"{len(self.stars)} sources. The arrow keys go from star to star.")
+                                      f"{len(self.stars)} sources. The arrow keys go from star to star." if self.stars else "No sources yet")
 
     def mouseMoveEvent(self, event):
         over = self.star_at(event.position())
@@ -280,6 +280,10 @@ class Sky(QWidget):
                 self._written(p, room, self.stars[i]["name"], self.here * (0.82 if shown < 0 or i in near else 0.28))
         if shown >= 0:
             self._explain(p, shown)
+        if not self.stars:
+            p.setFont(self._font(13))
+            p.setPen(self._faded(self.white, 0.6))
+            p.drawText(card, Qt.AlignmentFlag.AlignCenter, "No stars yet")
 
     @staticmethod
     def _faded(color, alpha) -> QColor:
@@ -443,7 +447,13 @@ class StarMap(QWidget):
         self._legend(v) if i < 0 else self._star(v, i)
 
     def _legend(self, v):
-        from .constellation_page import _label
+        from .constellation_page import _button, _label, _row
+        if not self.sources:
+            v.addWidget(_label("Each source you add is a star here", "InfoTitle"))
+            v.addWidget(_label("The nearer two are, the more alike they are, and lines join the ones that go together.", "Hint"))
+            v.addSpacing(4)
+            v.addLayout(_row(_button("Add a Source", lambda: self.page.set_view("list"), says="Go to Sources, to add one")))
+            return
         v.addWidget(_label("Click a star to see what it's near, and why", "InfoTitle"))
         more = " There's more to see with a few more sources." if len(self.sources) < 3 else ""
         v.addWidget(_label(legend(self.one, self.legend, self.led) + more, "Hint"))

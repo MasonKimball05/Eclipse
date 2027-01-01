@@ -23,9 +23,9 @@ from pathlib import Path
 from PyQt6.QtCore import QPoint, QRect, QSize, QStandardPaths, Qt, QUrl
 from PyQt6.QtWidgets import QFileDialog
 
-from . import brand, constellations, macos, prompts, storage
+from . import brand, constellations, macos, prompts, slides, storage
 from .code_find import LARGEST as MOST_CODE
-from .constellation_sync import LISTS, WHOLE, clean_text, part
+from .constellation_sync import LISTS, WHOLE, clean_text, part, whole_of
 from .models import new_id
 from .molecule import unpack
 from .page_actions import safe_filename
@@ -35,9 +35,9 @@ from .refused import Refused
 SUFFIX = ".eclipse-constellation"
 FORMAT, VERSION = "eclipse-constellation", 1
 PACKED, UNPACKED = 60_000_000, 150_000_000  # (bytes)
-MOST = {"sources": 500, "quotes": 5000, "pieces": 2000, "molecules": 500, "reactions": 500, "cards": 1000}
+MOST = {"sources": 500, "quotes": 5000, "pieces": 2000, "molecules": 500, "reactions": 500, "cards": 1000, "slides": slides.MOST}
 ATOMS, SECONDS = 50_000, 3  # (in all its molecules; and to work out what there is to say about them)
-SAYS = {"sources": "source", "quotes": "quotation", "pieces": "piece of code", "molecules": "molecule", "reactions": "reaction", "cards": "flashcard"}
+SAYS = {"sources": "source", "quotes": "quotation", "pieces": "piece of code", "molecules": "molecule", "reactions": "reaction", "cards": "flashcard", "slides": "slide"}
 ARTICLE = ("title", "byline", "site", "html", "words", "text", "lang")
 NOT_ONE = "That isn't a Constellation, or it's damaged"
 LATER = f"That was made by a newer {brand.NAME}. Update this one, then open it again"
@@ -137,7 +137,7 @@ def from_excluded(one, settings) -> tuple[set, set]:
 
 def gathered(store, one, without=()) -> tuple[dict, list]:
     """(what it is, [(which text, its file)]), all there is to write it from: that's done on a thread."""
-    out = {**{k: one[k] for k in WHOLE}, "map": {k: v for k, v in one["map"].items() if k not in without}}
+    out = {**whole_of(one), "map": {k: v for k, v in one["map"].items() if k not in without}}
     for which, name in LISTS.items():
         out[name] = [{"id": e["id"], **part(which, e)} for e in one[name] if e["id"] not in without and e.get("source") not in without]
     for source in out["sources"]:
@@ -145,6 +145,8 @@ def gathered(store, one, without=()) -> tuple[dict, list]:
     for piece in out["pieces"]:
         if piece["title"].startswith("~"):
             piece["title"] = piece["file"]  # (a file of yours: not which folders it was in)
+    for slide in out["slides"]:  # (its picture's a file of yours: those stay)
+        slide.update(picture="", cites=[c for c in slide["cites"] if c not in without])
     texts = [(f"{which}/{e['id']}", store.text_file(one, e)) for which in ("s", "p") for e in one[LISTS[which]]
              if e["id"] not in without and (which == "p" or e["offline"] or constellations.waiting(e))]
     return json.loads(json.dumps(out)), texts
@@ -238,7 +240,7 @@ def parse(data) -> tuple[dict, dict]:
         raise Refused(NOT_ONE)
     if data["version"] > VERSION or isinstance(given.get("kind"), str) and given["kind"] not in constellations.KINDS:
         raise Refused(LATER)
-    let_in = {k: given[k] for k in (*WHOLE, "map") if k in given}
+    let_in = {k: given[k] for k in (*WHOLE, "look", "face", "map") if k in given}
     for name, most in MOST.items():
         some = given.get(name, [])
         if not isinstance(some, list) or len(some) > most:
@@ -265,6 +267,8 @@ def parse(data) -> tuple[dict, dict]:
         quote.update(source=ids["s", quote["source"]], text=quote["text"][:constellations.MAX_QUOTE], leaf=min(max(quote["leaf"], 0), 100_000))
     for card in one["cards"]:  # (how well you know them is your own)
         card.update(source=ids.get(("s", card["source"]), ""), box=0, due="")
+    for slide in one["slides"]:
+        slide.update(picture="", cites=[ids["s", c] for c in slide["cites"] if ("s", c) in ids])
     one["map"] = {ids["s", was]: spot for was, spot in one["map"].items()}
     return one, texts
 
@@ -276,6 +280,8 @@ def without_sites(one, texts, settings) -> int:
         one[name] = [e for e in one[name] if e["id"] not in gone]
     for name in ("quotes", "cards"):
         one[name] = [e for e in one[name] if e["source"] not in gone]
+    for slide in one["slides"]:
+        slide["cites"] = [c for c in slide["cites"] if c not in gone]
     one["map"] = {k: v for k, v in one["map"].items() if k not in gone}
     for its_id in gone:
         texts.pop(its_id, None)
@@ -318,6 +324,10 @@ def fill_menu(feature, menu, one, anchor=None):
     act = feature.window._act
     act(menu, "ph.share-network", "Send…" if sys.platform == "darwin" else "Send as a File…", lambda: send(feature, one, anchor))
     act(menu, "ph.floppy-disk", "Save as a File…", lambda: send(feature, one, save=True))
+    if constellations.is_talk(one) and one["slides"]:
+        from .slides_page import fill_saves
+        menu.addSeparator()
+        fill_saves(feature, menu, one, "Slides ")
     parts = constellation_pdf.parts(one)
     if parts:
         menu.addSeparator()

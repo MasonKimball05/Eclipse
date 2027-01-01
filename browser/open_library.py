@@ -1,5 +1,5 @@
 # Finding a book's details in Open Library, the Internet Archive's open catalog: by its ISBN, which is one edition exactly, or by
-# its title, which gives a few to choose from. Only when you press Find or Add, and only what you typed is sent, with no cookies.
+# its title, which gives a few to choose from, and then which of its editions you have. Only when you press Find or Add, and only what you typed is sent, with no cookies.
 
 import json
 import re
@@ -10,7 +10,8 @@ from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkReques
 from .source_details import clean, line, person
 
 HOST = "https://openlibrary.org"
-LARGEST, MOST = 3_000_000, 8
+LARGEST, MOST, EDITIONS = 3_000_000, 8, 200
+_NTH = ("", "", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth")
 
 
 def isbn_in(typed) -> str:
@@ -47,17 +48,42 @@ def read_isbn(body) -> dict | None:
     return found if found["title"] else None
 
 
+def edition_in(said) -> str:
+    """Which it is, in "2nd ed." or "Third edition": "2". (Not the first: no style says so.)"""
+    found = re.search(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)?\.?\s+(?:\w+\.?\s+)?ed|\b([a-z]+)\s+(?:\w+\.?\s+)?ed", said if isinstance(said, str) else "")
+    n = 0 if found is None else int(found[1]) if found[1] else _NTH.index(found[2].lower()) if found[2].lower() in _NTH[2:] else 0
+    return str(n) if n > 1 else ""
+
+
+def read_editions(body, book) -> list[dict]:
+    """Every edition of a `book` the search gave, the newest first: as the book, with its own title, publisher, year and number."""
+    out, seen = [], set()
+    try:
+        for one in json.loads(body)["entries"][:EDITIONS]:
+            found = _book(one.get("title") or book["title"], one.get("subtitle"), [], _first(one.get("publishers")), one.get("publish_date"))
+            key = (found["title"].casefold(), found["publisher"].casefold(), tuple(found["date"]), edition_in(one.get("edition_name")))
+            if (found["publisher"] or found["date"]) and key not in seen:
+                seen.add(key)
+                out.append({**found, "authors": book["authors"], "edition": key[3]})
+    except (ValueError, AttributeError, KeyError, TypeError, RecursionError):
+        pass
+    return sorted(out, key=lambda b: b["date"] or [0], reverse=True)
+
+
 def read_search(body) -> list[dict]:
-    """Books by that title, each as one of its editions has it."""
-    out = []
+    """Books by that title, each as one of its editions has it. ("work" and "count": where its others are, and how many there are.)"""
+    out, seen = [], []
     try:
         for work in json.loads(body)["docs"][:MOST]:
             some = (work.get("editions") or {}).get("docs") or [{}]
             names = work.get("author_name") if isinstance(work.get("author_name"), list) else []
             found = _book(some[0].get("title") or work.get("title"), some[0].get("subtitle"), names, _first(some[0].get("publisher")),
                           _first(some[0].get("publish_date")))
-            if found["title"] and found not in out:
-                out.append(found)
+            if found["title"] and found not in seen:
+                seen.append(found)
+                work_id, count = work.get("key"), work.get("edition_count")
+                there = isinstance(work_id, str) and re.fullmatch(r"/works/OL\d+W", work_id) and type(count) is int
+                out.append({**found, "work": work_id if there else "", "count": count if there else 0})
     except (ValueError, AttributeError, KeyError, IndexError, TypeError, RecursionError):
         return out
     return out
@@ -77,9 +103,13 @@ class Books:
     def search(self, words, done):
         """done([books], what's wrong)"""
         # (with no "key" asked for, it leaves out every edition)
-        fields = "key,title,author_name,editions,editions.title,editions.subtitle,editions.publisher,editions.publish_date"
+        fields = "key,title,author_name,edition_count,editions,editions.title,editions.subtitle,editions.publisher,editions.publish_date"
         self._ask("/search.json", {"q": words[:300], "limit": str(MOST), "fields": fields}, lambda body, wrong: done(
             found := read_search(body) if body else [], "" if found else wrong or "No books found. Try fewer words, or type it in"))
+
+    def editions(self, book, done):
+        """done([the editions of one the search gave], what's wrong)"""
+        self._ask(f"{book['work']}/editions.json", {"limit": str(EDITIONS)}, lambda body, wrong: done(read_editions(body, book) if body else [], wrong))
 
     def stop(self):
         reply, self.reply = self.reply, None
