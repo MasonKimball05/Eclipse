@@ -324,6 +324,11 @@ view.loadFinished.connect(lambda ok: (print("loaded" if ok else "failed"), app.q
 view.setHtml("<p>Eclipse</p>")
 QTimer.singleShot(60_000, app.quit)
 app.exec()
+# Gone at once, with nothing taken down: the window's still open here, and Python taking it and the web engine apart in
+# any order crashed now and then, which stopped 27.1.0.0's release twice. (The app closes its window first: app.run)
+import os
+sys.stdout.flush()
+os._exit(0)
 """
 
 

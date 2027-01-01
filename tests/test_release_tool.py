@@ -179,6 +179,7 @@ def test_every_pyqt_module_eclipse_imports_is_kept_in_the_app(tmp_path):
     assert release.qt_modules_used(tmp_path) == {"QtCore", "QtQuick", "QtMultimedia"}
     # and the build's own check imports each one and opens a window
     assert "importlib.import_module(\"PyQt6.\" + name)" in release.CHECK and "MainWindow(" in release.CHECK
+    assert release.CHECK.rstrip().endswith("sys.stdout.flush()\nos._exit(0)")  # (nothing's taken down: that crashed now and then)
 
 
 def test_a_rehearsal_puts_the_release_together_and_opens_it_without_signing_or_publishing():
