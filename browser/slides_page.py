@@ -399,6 +399,7 @@ class SlidesView(QWidget):
                 button.setChecked(kind == slide["layout"])
             asks = ASKS[slide["layout"]]
             self.title.setText(slide["title"])
+            self.title.setCursorPosition(0)  # (longer than its box: its start, not its end)
             self.title.setPlaceholderText(asks[0])
             self.body.setPlainText(slide["body"])
             self.body.setPlaceholderText(asks[1])

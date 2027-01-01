@@ -77,8 +77,21 @@ def test_from_an_outline(window, feature, talk):  # noqa: F811
     page.slides.strip.choose(1)
     pause(0.3)
     big = page.slides.big
-    assert abs(big.width() * 9 / 16 - big.height()) <= 1 and page.slides.notes.mapTo(page, page.slides.notes.rect().bottomLeft()).y() < page.height()  # (all of it at once)
+    assert abs(big.width() * 9 / 16 - big.height()) <= 1
+    low = lambda: page.slides.notes.mapTo(page, page.slides.notes.rect().bottomLeft()).y()  # noqa: E731
+    if window.height() >= 850:  # (a small screen, like GitHub's, makes the window shorter than asked)
+        assert low() < page.height()  # (all of it at once)
     shot(window, "talk_second")
+    window.resize(1024, 740)
+    pause(0.3)
+    bar = page.scroll.verticalScrollBar()
+    title = page.slides.title
+    assert title.fontMetrics().horizontalAdvance(title.text()) > title.width() - 30 and title.cursorPosition() == 0  # (too long for its box: from its start)
+    shot(window, "talk_short")
+    bar.setValue(bar.maximum())
+    assert low() < page.height()  # (in a short window, by scrolling)
+    shot(window, "talk_short_end")
+    bar.setValue(0)
     window.resize(760, 800)
     assert wait_until(lambda: page.scroll.widget().width() <= page.scroll.viewport().width() and abs(big.width() * 9 / 16 - big.height()) <= 1, 5)
     shot(window, "talk_narrow")
