@@ -1,5 +1,6 @@
 """A presentation's slides: from an outline, in order, saved as PowerPoint and PDF, synced and shared."""
 import io
+import re
 import json
 import time
 import xml.etree.ElementTree as ET
@@ -288,3 +289,17 @@ def test_every_way_a_slide_can_look_draws(qapp):
                     assert all(-1 <= inside and inside + row.naturalTextWidth() <= words.wide + 2 for _l, row, inside, *_rest in words.rows)
     small = slides.checked({"id": "a", "title": "x", "body": "y", "as": {"text": 16}})
     assert not slide_view.readable(small) and slide_view.readable({**small, "as": {"text": 24}})
+
+
+def test_a_picture_has_room_however_long_the_title(store):
+    one, _source = with_everything(store)
+    for layout in slides.LAYOUTS:
+        store.add_slides(one, [{"title": "A very long title " * 16, "body": "words " * 400, "layout": layout, "picture": "pic1", "as": {"title": 120}}])
+    archive = zipfile.ZipFile(io.BytesIO(pptx.whole(slide_view.Deck(store, one))))
+    sizes = [int(n) for name in archive.namelist() if name.startswith("ppt/slides/slide") for n in re.findall(r'<a:ext cx="(-?\d+)" cy="-?\d+"', archive.read(name).decode())
+             + re.findall(r'<a:ext cx="-?\d+" cy="(-?\d+)"', archive.read(name).decode())]
+    assert sizes and min(sizes) >= 0  # (PowerPoint says a file with one below nothing is damaged)
+    for slide in one["slides"][-len(slides.LAYOUTS):]:
+        if slide_view.shows_picture(slide):
+            room = slide_view.picture_room(slide, slide_view.laid(slide, True))
+            assert room.height() >= 150 and room.bottom() <= slide_view.TALL

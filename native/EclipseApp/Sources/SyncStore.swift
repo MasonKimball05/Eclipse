@@ -34,6 +34,7 @@ final class SyncStore {
     }
 
     var hasFolder: Bool { folder != nil }
+    var folderName: String { folder?.lastPathComponent ?? "" }
 
     /// The folder you picked (a security-scoped address, good while the picker's access lasts: kept as a bookmark).
     func choose(_ url: URL) {

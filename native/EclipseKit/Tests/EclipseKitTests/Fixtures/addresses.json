@@ -1,0 +1,297 @@
+[
+ {
+  "typed": "example.com",
+  "url": "https://example.com",
+  "go": "https://example.com"
+ },
+ {
+  "typed": " example.com ",
+  "url": "https://example.com",
+  "go": "https://example.com"
+ },
+ {
+  "typed": "www.example.com/a?b=c#d",
+  "url": "https://www.example.com/a?b=c#d",
+  "go": "https://www.example.com/a?b=c#d"
+ },
+ {
+  "typed": "EXAMPLE.com",
+  "url": "https://EXAMPLE.com",
+  "go": "https://EXAMPLE.com"
+ },
+ {
+  "typed": "sub.example.co.uk",
+  "url": "https://sub.example.co.uk",
+  "go": "https://sub.example.co.uk"
+ },
+ {
+  "typed": "example.com:8443/x",
+  "url": "https://example.com:8443/x",
+  "go": "https://example.com:8443/x"
+ },
+ {
+  "typed": "x.dev",
+  "url": "https://x.dev",
+  "go": "https://x.dev"
+ },
+ {
+  "typed": "http:/example.com",
+  "url": "http://example.com",
+  "go": "http://example.com"
+ },
+ {
+  "typed": "https:example.com",
+  "url": "https://example.com",
+  "go": "https://example.com"
+ },
+ {
+  "typed": "HTTPS://Example.com/A",
+  "url": "HTTPS://Example.com/A",
+  "go": "HTTPS://Example.com/A"
+ },
+ {
+  "typed": "https://example.com/a b",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=https%3A%2F%2Fexample.com%2Fa%20b"
+ },
+ {
+  "typed": "weather today",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=weather%20today"
+ },
+ {
+  "typed": "weather",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=weather"
+ },
+ {
+  "typed": "node.js",
+  "url": "https://node.js",
+  "go": "https://duckduckgo.com/?q=node.js"
+ },
+ {
+  "typed": "index.html",
+  "url": "https://index.html",
+  "go": "https://duckduckgo.com/?q=index.html"
+ },
+ {
+  "typed": "config.yaml",
+  "url": "https://config.yaml",
+  "go": "https://duckduckgo.com/?q=config.yaml"
+ },
+ {
+  "typed": "example.zip",
+  "url": "https://example.zip",
+  "go": "https://duckduckgo.com/?q=example.zip"
+ },
+ {
+  "typed": "what is a.b",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=what%20is%20a.b"
+ },
+ {
+  "typed": "3.14",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=3.14"
+ },
+ {
+  "typed": "1.2.3",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=1.2.3"
+ },
+ {
+  "typed": "a.b",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=a.b"
+ },
+ {
+  "typed": "example.",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=example."
+ },
+ {
+  "typed": ".com",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=.com"
+ },
+ {
+  "typed": "-.com",
+  "url": "https://-.com",
+  "go": "https://-.com"
+ },
+ {
+  "typed": "localhost",
+  "url": "http://localhost",
+  "go": "http://localhost"
+ },
+ {
+  "typed": "localhost:3000/a",
+  "url": "http://localhost:3000/a",
+  "go": "http://localhost:3000/a"
+ },
+ {
+  "typed": "app.localhost:5173",
+  "url": "http://app.localhost:5173",
+  "go": "http://app.localhost:5173"
+ },
+ {
+  "typed": "myapp.test",
+  "url": "http://myapp.test",
+  "go": "http://myapp.test"
+ },
+ {
+  "typed": "myserver:8080",
+  "url": "http://myserver:8080",
+  "go": "http://myserver:8080"
+ },
+ {
+  "typed": "16:9",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=16%3A9"
+ },
+ {
+  "typed": "myserver:99999",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=myserver%3A99999"
+ },
+ {
+  "typed": "127.0.0.1",
+  "url": "http://127.0.0.1",
+  "go": "http://127.0.0.1"
+ },
+ {
+  "typed": "[::1]:3000",
+  "url": "http://[::1]:3000",
+  "go": "http://[::1]:3000"
+ },
+ {
+  "typed": "192.168.1.1",
+  "url": "http://192.168.1.1",
+  "go": "http://192.168.1.1"
+ },
+ {
+  "typed": "10.0.0.5:8080/admin",
+  "url": "http://10.0.0.5:8080/admin",
+  "go": "http://10.0.0.5:8080/admin"
+ },
+ {
+  "typed": "256.1.1.1",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=256.1.1.1"
+ },
+ {
+  "typed": "printer.local",
+  "url": "http://printer.local",
+  "go": "http://printer.local"
+ },
+ {
+  "typed": "nas.home.arpa/x",
+  "url": "http://nas.home.arpa/x",
+  "go": "http://nas.home.arpa/x"
+ },
+ {
+  "typed": "box.lan:80",
+  "url": "http://box.lan:80",
+  "go": "http://box.lan:80"
+ },
+ {
+  "typed": "10.1038/s41586-020-2649-2",
+  "url": "https://doi.org/10.1038/s41586-020-2649-2",
+  "go": "https://doi.org/10.1038/s41586-020-2649-2"
+ },
+ {
+  "typed": "doi:10.1000/182",
+  "url": "https://doi.org/10.1000/182",
+  "go": "https://doi.org/10.1000/182"
+ },
+ {
+  "typed": "doi: 10.1000/a(b)c",
+  "url": "https://doi.org/10.1000/a(b)c",
+  "go": "https://doi.org/10.1000/a(b)c"
+ },
+ {
+  "typed": "<https://example.com/x>",
+  "url": "https://example.com/x",
+  "go": "https://example.com/x"
+ },
+ {
+  "typed": "“https://example.com”",
+  "url": "https://example.com",
+  "go": "https://example.com"
+ },
+ {
+  "typed": "tel:5551234",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=tel%3A5551234"
+ },
+ {
+  "typed": "sms:5551234",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=sms%3A5551234"
+ },
+ {
+  "typed": "me@example.com",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=me%40example.com"
+ },
+ {
+  "typed": "пример.рф",
+  "url": "https://пример.рф",
+  "go": "https://пример.рф"
+ },
+ {
+  "typed": "你好.世界",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=%E4%BD%A0%E5%A5%BD.%E4%B8%96%E7%95%8C"
+ },
+ {
+  "typed": "例子.中国",
+  "url": "https://例子.中国",
+  "go": "https://例子.中国"
+ },
+ {
+  "typed": "münchen.de",
+  "url": "https://münchen.de",
+  "go": "https://münchen.de"
+ },
+ {
+  "typed": "100% cotton",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=100%25%20cotton"
+ },
+ {
+  "typed": "c++ & c#",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=c%2B%2B%20%26%20c%23"
+ },
+ {
+  "typed": "café near me",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=caf%C3%A9%20near%20me"
+ },
+ {
+  "typed": "a/b",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=a%2Fb"
+ },
+ {
+  "typed": "?",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=%3F"
+ },
+ {
+  "typed": "",
+  "url": null,
+  "go": "https://duckduckgo.com/?q="
+ },
+ {
+  "typed": "😀",
+  "url": null,
+  "go": "https://duckduckgo.com/?q=%F0%9F%98%80"
+ },
+ {
+  "typed": "example.com?q=ü",
+  "url": "https://example.com?q=ü",
+  "go": "https://example.com?q=ü"
+ }
+]

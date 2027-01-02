@@ -1,0 +1,53 @@
+# Eclipse for iPhone and iPad (native/EclipseApp): it builds, its tests pass, and it can be used in the Simulator.
+# Only when it or what it shares with the Mac app changes, so a release of the Mac app doesn't wait for it:
+# release-check: no
+name: iPhone and iPad
+
+on:
+  push:
+    branches: [main]
+    paths: [native/EclipseApp/**, native/EclipseKit/**, .github/workflows/iphone.yml]
+  pull_request:
+    paths: [native/EclipseApp/**, native/EclipseKit/**, .github/workflows/iphone.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: iphone-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Builds and works in the Simulator
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: XcodeGen
+        run: command -v xcodegen || brew install xcodegen
+      - name: The project
+        run: xcodebuild -version && xcodegen
+        working-directory: native/EclipseApp
+      - name: Build
+        run: |
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          print(next(d['udid'] for runtime, devices in sorted(json.load(sys.stdin)['devices'].items(), reverse=True) if '.iOS-' in runtime
+                     for d in devices if d['name'].startswith('iPhone')))")
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          xcodebuild build-for-testing -quiet -project EclipseApp.xcodeproj -scheme Eclipse -destination "id=$DEVICE" -derivedDataPath build
+        working-directory: native/EclipseApp
+      - name: Tests (one that fails is tried once more, as these Macs are slow)
+        run: |
+          xcodebuild test-without-building -project EclipseApp.xcodeproj -scheme Eclipse -destination "id=$DEVICE" -derivedDataPath build \
+            -retry-tests-on-failure -test-iterations 2 -resultBundlePath results.xcresult | grep -E "error:|Test [Cc]ase.*(passed|failed)|TEST" 
+        shell: bash -eo pipefail {0}
+        working-directory: native/EclipseApp
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: iphone-results
+          path: native/EclipseApp/results.xcresult
+          retention-days: 7

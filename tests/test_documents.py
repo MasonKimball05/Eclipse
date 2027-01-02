@@ -70,7 +70,7 @@ def test_an_older_eclipse_leaves_them_be(store, tmp_path, monkeypatch):
 def test_a_name_is_only_a_name(store):
     for name in ("../../x.txt", "/etc/passwd", "a\\b.txt", "..", "", "  ", "a\nb", "C:x.txt", 7, None, "x" * 300):
         assert d.checked({"id": "x", "name": name}) is None
-    assert d.checked({"id": "x", "name": "Été 2.docx", "size": -4, "added": "now"}) == {"id": "x", "name": "Été 2.docx", "size": 0, "added": 0.0}
+    assert d.checked({"id": "x", "name": "Été 2.docx", "size": -4, "added": "now"}) == {"id": "x", "name": "Été 2.docx", "size": 0, "added": 0.0, "asks": False}
 
 
 def test_what_isnt_kept(tmp_path):

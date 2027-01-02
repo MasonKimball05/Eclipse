@@ -1,265 +1,197 @@
-// The Spaces: one page each (swipe between them), tinted with the Space's look and in its light or dark, with
-// Favorites on top and the pinned tabs and folders below. Search finds pinned tabs in every Space.
+// A Space, as one page of your tabs screen: Favorites, its pinned tabs and folders, and the tabs open in it.
 
 import EclipseKit
-import SafariServices
 import SwiftUI
 
-struct Page: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
-}
-
-struct SpacesView: View {
-    @Environment(SyncStore.self) private var store
-    let synced: Synced
-    @State private var current: String?
-    @State private var query = ""
-    @State private var opened: Page?
-
-    private var space: Space? { synced.spaces.first { $0.id == current } ?? synced.spaces.first }
-
-    var body: some View {
-        NavigationStack {
-            content
-                .background { SpaceBackground(space: query.isEmpty ? space : nil).ignoresSafeArea() }
-                .navigationTitle(query.isEmpty ? title(space) : "Search")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .topBarTrailing) { menu } }
-                .searchable(text: $query, prompt: "Pinned tabs")
-                .refreshable { await store.refresh() }
-                .environment(\.openPage) { opened = Page(url: $0) }
-        }
-        .tint(space.map { Color(hex: $0.color) } ?? .accentColor)
-        .preferredColorScheme(scheme(space?.look.mode))
-        .fullScreenCover(item: $opened) { SafariView(url: $0.url).ignoresSafeArea() }
-        .onAppear { if current == nil { current = synced.spaces.first?.id } }
-        .onChange(of: synced.spaces.map(\.id)) { _, ids in
-            // (the Space you were on, deleted on a Mac: the first, where the page stayed put on another's tabs)
-            if let on = current, !ids.contains(on) { current = ids.first }
-        }
-    }
-
-    @ViewBuilder private var content: some View {
-        if synced.spaces.isEmpty && synced.favorites.isEmpty {
-            ContentUnavailableView {
-                Label(store.waiting > 0 ? "Downloading from iCloud" : "Nothing Synced Yet", systemImage: "icloud")
-            } description: {
-                Text(store.waiting > 0 ? "Your Macs' Spaces are on their way."
-                     : "Turn on Sync in Eclipse on your Mac: Settings → General → Sync.")
-            }
-        } else {
-            // (the pages stay put under the search's results, so they come back as they were)
-            pages.overlay {
-                if !query.isEmpty {
-                    SearchResults(synced: synced, query: query)
-                        .background(Color(uiColor: .systemGroupedBackground))
-                }
-            }
-        }
-    }
-
-    private var pages: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 0) {
-                ForEach(synced.spaces) { space in
-                    SpacePage(space: space, favorites: synced.favorites)
-                        .containerRelativeFrame(.horizontal)
-                        .id(Optional(space.id))
-                }
-            }
-            .scrollTargetLayout()
-        }
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $current)
-        .scrollIndicators(.hidden)
-        .ignoresSafeArea(.keyboard)
-        .safeAreaInset(edge: .bottom) {
-            if synced.spaces.count > 1 && query.isEmpty { switcher }
-        }
-    }
-
-    /// A button for each Space (its emoji, or a dot of its color), the one you're on lit.
-    private var switcher: some View {
-        HStack(spacing: 6) {
-            ForEach(synced.spaces) { space in
-                let on = space.id == (current ?? synced.spaces.first?.id)
-                Button {
-                    withAnimation(.snappy) { current = space.id }
-                } label: {
-                    Group {
-                        if let emoji = space.emoji {
-                            Text(emoji).font(.system(size: 17))
-                        } else {
-                            Circle().fill(Color(hex: space.color)).frame(width: 12, height: 12)
-                        }
-                    }
-                    .frame(width: 36, height: 36)
-                    .background(on ? AnyShapeStyle(.background.opacity(0.85)) : AnyShapeStyle(.clear), in: Circle())
-                    .opacity(on ? 1 : 0.6)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(space.name)
-                .accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }
-        .padding(5)
-        .background(.ultraThinMaterial, in: Capsule())
-        .padding(.bottom, 6)
-    }
-
-    private var menu: some View {
-        Menu {
-            if !store.devices.isEmpty {
-                Section("Synced From") {
-                    ForEach(store.devices) { device in
-                        Text("\(device.name), \(device.written.formatted(.relative(presentation: .named)))")
-                    }
-                }
-            }
-            if synced.spaces.count > 1 {
-                Section("Spaces") {
-                    Picker("Space", selection: $current) {
-                        ForEach(synced.spaces) { Text(title($0)).tag(Optional($0.id)) }
-                    }
-                }
-            }
-            Button("Refresh", systemImage: "arrow.clockwise") { store.reload() }
-            Button("Choose Another Folder…", systemImage: "folder") { store.choosing = true }
-            Button("Disconnect", systemImage: "xmark.circle", role: .destructive) { store.forget() }
-        } label: {
-            Image(systemName: store.loading ? "arrow.triangle.2.circlepath" : "ellipsis.circle")
-        }
-        .accessibilityLabel("More")
-    }
-
-    private func title(_ space: Space?) -> String {
-        guard let space else { return "Eclipse" }
-        return space.emoji.map { "\($0) \(space.name)" } ?? space.name
-    }
-
-    private func scheme(_ mode: String?) -> ColorScheme? {
-        switch mode {
-        case "light": return .light
-        case "dark": return .dark
-        default: return nil
-        }
-    }
-}
-
 struct SpacePage: View {
+    @Environment(Browser.self) private var browser
+    @Environment(\.verticalSizeClass) private var tall
+    @Environment(\.colorScheme) private var scheme  // (so the eclipse is drawn again when the device changes)
     let space: Space
-    let favorites: [EclipseKit.Tab]
 
     var body: some View {
-        List {
-            if !favorites.isEmpty {
-                Section {
-                    FavoritesGrid(favorites: favorites, color: space.color)
-                        .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
-                        .listRowBackground(Rectangle().fill(.thinMaterial))
+        let color = browser.look(of: space).colors.first ?? space.color, tabs = browser.today(in: space)
+        let sites = browser.visited(in: space, most: browser.favorites.isEmpty ? 8 : 4), closed = browser.closed(in: space).prefix(3)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if tall != .compact { HomeHeader(theme: browser.theme(of: space)) }  // (a phone on its side has no room for it)
+                if space.id == Browser.own.id { SpacesOffer() }
+                if !browser.favorites.isEmpty { FavoritesGrid(space: space, color: color) }
+                if !space.pinned.isEmpty {
+                    heading("Pinned")
+                    VStack(spacing: 0) {
+                        ForEach(space.pinned) { NodeRow(node: $0, space: space, color: color) }
+                    }
+                    .padding(.vertical, 4)
+                    .plate()
+                }
+                if !sites.isEmpty {
+                    heading("Most Visited")
+                    MostVisited(sites: sites, space: space, color: color)
+                }
+                if !tabs.isEmpty {
+                    heading("Today")
+                    TabGrid(tabs: tabs)
+                }
+                if !closed.isEmpty {
+                    heading("Recently Closed")
+                    RecentlyClosed(tabs: Array(closed), color: color)
+                }
+                if tabs.isEmpty && closed.isEmpty {
+                    Text(sites.isEmpty && space.pinned.isEmpty && browser.favorites.isEmpty ? "Tap + to search or type an address. The sites you visit most will be here." : "Nothing open. Tap + to search or type an address.")
+                        .font(.subheadline).foregroundStyle(.primary.opacity(0.75)).padding(.horizontal, 4).padding(.top, 8)
                 }
             }
-            Section("Pinned") {
-                if space.pinned.isEmpty {
-                    Text("Nothing pinned in this Space")
-                        .foregroundStyle(.secondary)
-                        .listRowBackground(Rectangle().fill(.thinMaterial))
-                }
-                ForEach(space.pinned) { node in
-                    NodeRow(node: node, color: space.color)
-                        .listRowBackground(Rectangle().fill(.thinMaterial))
-                }
-            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .frame(maxWidth: 1000)
+            .frame(maxWidth: .infinity)
         }
-        .scrollContentBackground(.hidden)
+        .scrollEdgeEffectStyle(.soft, for: .all)
+    }
+
+    private func heading(_ text: LocalizedStringKey) -> some View {
+        Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(.primary.opacity(0.75)).padding(.top, 8).padding(.horizontal, 4)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
-struct FavoritesGrid: View {
-    let favorites: [EclipseKit.Tab]
+private struct FavoritesGrid: View {
+    @Environment(Browser.self) private var browser
+    let space: Space
     let color: String
-    @Environment(\.openPage) private var openPage
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 10)], spacing: 10) {
-            ForEach(favorites) { tab in
-                Button {
-                    if let url = URL(string: tab.url) { openPage(url) }
-                } label: {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
+            ForEach(browser.favorites) { pin in
+                let tab = browser.open(of: pin)
+                Button { browser.open(pin, in: space.id) } label: {
                     VStack(spacing: 5) {
-                        SiteTile(url: tab.url, color: color, size: 32)
-                        Text(tab.label)
-                            .font(.caption2)
-                            .lineLimit(1)
-                            .foregroundStyle(.secondary)
+                        SiteTile(url: pin.url, color: color, size: 32)
+                        Text(pin.label).font(.caption2).lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxLarge)
                     }
-                    .padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, minHeight: 64)
-                    .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal, 6)
+                    .frame(maxWidth: .infinity, minHeight: 68)
+                    .plate(18, strong: tab != nil)
                 }
                 .buttonStyle(.plain)
-                .contextMenu { TabMenu(tab: tab) }
+                .accessibilityLabel(pin.label)
+                .accessibilityValue(tab == nil ? "" : "Open")
+                .contextMenu { PinMenu(pin: pin, tab: tab) }
             }
         }
     }
 }
 
-struct NodeRow: View {
+private struct NodeRow: View {
+    @Environment(Browser.self) private var browser
     let node: Node
+    let space: Space
     let color: String
+    var depth = 0
 
     var body: some View {
         switch node {
-        case .tab(let tab):
-            TabRow(tab: tab, color: color)
+        case .tab(let pin): PinRow(pin: pin, space: space, color: color, depth: depth)
         case .folder(let folder):
             if let live = folder.live {
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(folder.name)
-                        Text("Live folder\(live["url"]?.string.map { " · " + siteHost($0) } ?? ""): fills itself in on your Mac")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                } icon: {
-                    Image(systemName: "dot.radiowaves.up.forward")
-                }
+                row("dot.radiowaves.up.forward", folder.name,
+                    "Live folder\(live["url"]?.string.map { " · " + siteHost($0) } ?? ""): fills itself in on your computer")
             } else {
-                DisclosureGroup {
-                    ForEach(folder.children) { NodeRow(node: $0, color: color) }
+                let open = browser.choices.folders.contains(folder.id)
+                Button {
+                    withAnimation(.snappy(duration: 0.25)) { browser.choices.folders.formSymmetricDifference([folder.id]) }
                 } label: {
-                    Label(folder.name, systemImage: "folder")
+                    HStack {
+                        row(open ? "folder.fill" : "folder", folder.name)
+                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(open ? 90 : 0)).padding(.trailing, 16)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(folder.name)
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+                if open {
+                    if folder.children.isEmpty { Text("Empty").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 8) }
+                    ForEach(folder.children) { NodeRow(node: $0, space: space, color: color, depth: depth + 1) }
                 }
             }
         }
     }
+
+    private func row(_ symbol: String, _ name: String, _ detail: String? = nil) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).frame(width: 28).foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).lineLimit(1)
+                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 12 + 20 * CGFloat(min(depth, 4)))
+        .padding(.vertical, 6)
+        .frame(minHeight: 48)
+    }
 }
 
-struct TabRow: View {
-    let tab: EclipseKit.Tab
+/// A pinned tab. Open, it's where you left it, and can be closed: it stays pinned, and starts at its own page the next time.
+private struct PinRow: View {
+    @Environment(Browser.self) private var browser
+    let pin: EclipseKit.Tab
+    let space: Space
     let color: String
-    var detail: String?
-    @Environment(\.openPage) private var openPage
+    let depth: Int
 
     var body: some View {
-        Button {
-            if let url = URL(string: tab.url) { openPage(url) }
-        } label: {
-            HStack(spacing: 12) {
-                SiteTile(url: tab.url, color: color, size: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tab.label).lineLimit(1)
-                    Text(detail ?? siteHost(tab.url))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        let tab = browser.open(of: pin), away = tab.map { Suggest.key($0.url) != Suggest.key(pin.url) } ?? false
+        HStack(spacing: 0) {
+            Button { browser.open(pin, in: space.id) } label: {
+                HStack(spacing: 12) {
+                    SiteTile(url: pin.url, color: color, size: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(pin.label).fontWeight(tab == nil ? .regular : .semibold).lineLimit(1)
+                        Text(away && tab?.title.isEmpty == false ? tab!.title : siteHost(pin.url))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 12 + 20 * CGFloat(min(depth, 4)))
+                .padding(.vertical, 6)
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(pin.label)
+            .accessibilityValue(tab == nil ? "" : "Open")
+            if let tab {
+                Button("Close \(pin.label)", systemImage: "xmark") { browser.close(tab) }
+                    .labelStyle(.iconOnly).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    .frame(width: 48, height: 48).contentShape(Rectangle())
+                    .buttonStyle(.plain)
+            }
+        }
+        .contextMenu { PinMenu(pin: pin, tab: tab) }
+    }
+}
+
+private struct PinMenu: View {
+    @Environment(Browser.self) private var browser
+    let pin: EclipseKit.Tab
+    let tab: WebTab?
+
+    var body: some View {
+        if let tab {
+            if Suggest.key(tab.url) != Suggest.key(pin.url) {
+                Button("Back to Its Own Page", systemImage: "arrow.uturn.backward") {
+                    tab.load(pin.url)
+                    browser.show(tab)
                 }
             }
-            .contentShape(Rectangle())
+            Button("Close", systemImage: "xmark") { browser.close(tab) }
+            Divider()
         }
-        .buttonStyle(.plain)
-        .contextMenu { TabMenu(tab: tab) }
+        TabMenu(tab: pin)
     }
 }
 
@@ -276,97 +208,53 @@ struct TabMenu: View {
     }
 }
 
-struct SearchResults: View {
-    let synced: Synced
-    let query: String
-
-    var body: some View {
-        let found = synced.spaces.map { space in (space, space.pinned.flatMap(tabs).filter(matches)) }.filter { !$0.1.isEmpty }
-        if found.isEmpty {
-            ContentUnavailableView.search(text: query)
-        } else {
-            List {
-                ForEach(found, id: \.0.id) { space, tabs in
-                    Section(space.name) {
-                        ForEach(tabs) { TabRow(tab: $0, color: space.color) }
-                    }
-                }
-            }
-        }
-    }
-
-    private func tabs(_ node: Node) -> [EclipseKit.Tab] {
-        switch node {
-        case .tab(let tab): return [tab]
-        case .folder(let folder): return folder.children.flatMap(tabs)
-        }
-    }
-
-    private func matches(_ tab: EclipseKit.Tab) -> Bool {
-        tab.label.localizedCaseInsensitiveContains(query) || tab.url.localizedCaseInsensitiveContains(query)
-    }
-}
-
-/// A site's letter on its Space's color, deepened until the white letter reads (as the Mac's tiles are).
+/// A site's icon, or its letter on its Space's color, deepened until the white letter reads (as the Mac's tiles are).
 struct SiteTile: View {
+    @Environment(Browser.self) private var browser
     let url: String
     let color: String
     let size: CGFloat
 
     var body: some View {
-        Text(siteLetter(siteHost(url)))
-            .font(.system(size: size * 0.5, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(Color(hex: color, readableUnderWhite: true), in: RoundedRectangle(cornerRadius: size * 0.26))
-            .accessibilityHidden(true)
-    }
-}
-
-/// A Space's look: its colors as a soft gradient, as strong as its intensity.
-struct SpaceBackground: View {
-    let space: Space?
-
-    var body: some View {
-        let look = space?.look
-        let colors = (look?.colors.isEmpty == false ? look!.colors : space.map { [$0.color] } ?? []).map { Color(hex: $0) }
-        let strength = 0.18 + 0.42 * (look?.intensity ?? 0.5)
-        ZStack {
-            Color(uiColor: .systemGroupedBackground)
-            if !colors.isEmpty {
-                LinearGradient(colors: colors.count == 1 ? [colors[0], colors[0].opacity(0.4)] : colors,
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .opacity(strength)
+        let shape = RoundedRectangle(cornerRadius: size * 0.26)
+        Group {
+            if let icon = browser.icons.icon(url) {
+                let whole = icon.size.width >= 96  // (made for a tile; a small one has room around it, or it's a blur)
+                Image(uiImage: icon).resizable().interpolation(.high).scaledToFit()
+                    .frame(width: size * (whole ? 1 : 0.64), height: size * (whole ? 1 : 0.64))
+                    .frame(width: size, height: size)
+                    .background(.white)
+                    .clipShape(shape)
+                    .overlay { shape.strokeBorder(.black.opacity(0.1), lineWidth: 0.5) }
+            } else {
+                Text(siteLetter(siteHost(url)))
+                    .font(.system(size: size * 0.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(Color(hex: color, readableUnderWhite: true).gradient, in: shape)
             }
         }
-        .animation(.easeInOut(duration: 0.35), value: space?.id)
+        .accessibilityHidden(true)
     }
 }
 
-struct SafariView: UIViewControllerRepresentable {
-    let url: URL
+/// A Space's look: its colors as a gradient, and what's over them, as the Mac draws it.
+struct SpaceBackground: View {
+    @Environment(Browser.self) private var browser
+    @Environment(\.colorScheme) private var scheme  // (so it's drawn again when the device changes)
+    @Environment(\.colorSchemeContrast) private var contrast
+    let space: Space
 
-    func makeUIViewController(context: Context) -> SFSafariViewController {
-        SFSafariViewController(url: url)
-    }
-
-    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
-}
-
-private struct OpenPageKey: EnvironmentKey {
-    static let defaultValue: (URL) -> Void = { _ in }
-}
-
-extension EnvironmentValues {
-    /// Opens a page in the app (in Safari's view, over the Spaces).
-    var openPage: (URL) -> Void {
-        get { self[OpenPageKey.self] }
-        set { self[OpenPageKey.self] = newValue }
+    var body: some View {
+        let theme = browser.theme(of: space)
+        LinearGradient(colors: theme.stops.map(Color.init), startPoint: .topLeading, endPoint: UnitPoint(x: 0.6, y: 1))
+            .overlay { if let texture = theme.texture { TextureView(texture: texture, amount: theme.amount, dark: theme.dark) } }
     }
 }
 
 extension Space {
     /// The Space's icon when it's an emoji (the Mac's line icons aren't on iOS).
+    var title: String { emoji.map { "\($0) \(name)" } ?? name }
     var emoji: String? { icon.isEmpty || icon.hasPrefix("ph.") ? nil : icon }
 }
 
@@ -382,5 +270,16 @@ extension Color {
             }
         }
         self.init(red: r, green: g, blue: b)
+    }
+}
+
+extension Color {
+    init(_ color: RGB) { self.init(red: color.red, green: color.green, blue: color.blue) }
+
+    /// As "#rrggbb" (a color picked outside what that can say: the nearest).
+    var hex: String {
+        var (r, g, b, a) = (CGFloat.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero)
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return RGB(r, g, b).hex
     }
 }

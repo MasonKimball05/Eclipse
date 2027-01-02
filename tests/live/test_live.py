@@ -1023,7 +1023,7 @@ def test_a_tab_keeps_its_place_through_sleep_and_restart(window, site, data_dir,
     from browser.models import Store
     tab = open_page(window, f"{site}/long.html")
     run_js(tab.view, "window.scrollTo(0, 3000)", 0)
-    pause(0.3)
+    assert wait_until(lambda: tab.view.page().scrollPosition().y() > 2900, 5)
     open_page(window, f"{site}/index.html")  # away from it…
     window.sleep_idle_tabs(force=True)  # …and it sleeps
     assert wait_until(lambda: window.is_sleeping(tab), 2)
@@ -1031,7 +1031,7 @@ def test_a_tab_keeps_its_place_through_sleep_and_restart(window, site, data_dir,
     assert wait_until(lambda: tab.view.page().scrollPosition().y() > 2900, 5)  # …where you were
     # And after quitting and opening again
     run_js(tab.view, "window.scrollTo(0, 5000)", 0)
-    pause(0.3)
+    assert wait_until(lambda: tab.view.page().scrollPosition().y() > 4900, 5)
     window.close()  # (saves the session)
     restored = Store(storage.session_path())
     again = next(t for t in restored.all_tabs() if t.id == tab.id)

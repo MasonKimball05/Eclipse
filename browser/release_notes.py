@@ -47,6 +47,13 @@ KINDS = {"+": ("new", "New"), "~": ("changed", "Changed"), "!": ("fixed", "Fixed
 
 NOTES = """
 # 27.1.1.0
+## Constellations
++ *Ask Claude* can read your draft and the documents you've attached (PDF, Word, PowerPoint, text), so it can say whether
+  your work meets the rubric. Each has a switch there, and is off until you switch it on.
++ *Check my draft* goes through what's asked, point by point: what's there, what's missing, and which claims have no source.
+! A photo of a book's page that was saved on its side or upside down has its lines in the right order.
+! A slide with a very long title kept no room for its picture, and PowerPoint could say the file was damaged.
+
 ## General
 ! *Site Settings* opens under its button in the top bar and in Little windows, not under the middle of the address, and the
   button stays while it's open.

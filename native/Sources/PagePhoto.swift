@@ -24,6 +24,11 @@ public func eclipseNativeReadPhoto(_ path: UnsafePointer<CChar>) -> UnsafeMutabl
         codes.symbologies = [.ean13]
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do { try handler.perform([words]) } catch { return nil }
+        // A phone held flat over a book often has the page on its side. Its words are read all the same, but in no order: so it's
+        // turned the way they go, and read again.
+        if let turned = turned(words.results ?? [], image.width, image.height) {
+            try? VNImageRequestHandler(cgImage: image, orientation: turned, options: [:]).perform([words])
+        }
         try? handler.perform([codes])  // (its words are still good without)
         let lines: [[Any]] = (words.results ?? []).compactMap { found in
             guard let text = found.topCandidates(1).first?.string else { return nil }
@@ -34,4 +39,16 @@ public func eclipseNativeReadPhoto(_ path: UnsafePointer<CChar>) -> UnsafeMutabl
         guard let data = try? JSONSerialization.data(withJSONObject: said), let text = String(data: data, encoding: .utf8) else { return nil }
         return strdup(text)
     }
+}
+
+/// How to turn a photo so that its lines go from left to right, or nil if most do. By which way each line runs, the long ones
+/// counting for more.
+private func turned(_ lines: [VNRecognizedTextObservation], _ width: Int, _ height: Int) -> CGImagePropertyOrientation? {
+    var across = 0.0, up = 0.0
+    for line in lines {
+        across += (line.topRight.x - line.topLeft.x) * Double(width)
+        up += (line.topRight.y - line.topLeft.y) * Double(height)
+    }
+    if abs(across) >= abs(up) { return across >= 0 ? nil : .down }
+    return up > 0 ? .right : .left
 }

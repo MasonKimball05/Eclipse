@@ -589,7 +589,7 @@ def publishable() -> str | None:
 # CI: a release is only published once GitHub's checks on its commit have passed, on every system they run on (the
 # Windows ones were red for a week, and 26.1.5.0 went out with them so). Still running, it waits for them.
 WORKFLOWS = ROOT / ".github" / "workflows"
-CI_WAIT_S = 20 * 60  # (a run takes a few minutes; a queue on GitHub's side can add more)
+CI_WAIT_S = 45 * 60  # (the window tests take about 15 minutes; a queue on GitHub's side, or a part that's slow, can add more)
 CI_POLL_S = 30
 
 

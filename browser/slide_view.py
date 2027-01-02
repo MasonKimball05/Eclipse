@@ -174,11 +174,14 @@ def accent(slide, words) -> QRectF | None:
 
 
 def picture_room(slide, words) -> QRectF:
-    """Where its picture goes."""
+    """Where its picture goes. However long the title is, there's room for one: none at all had it upside down, and PowerPoint refuse
+    the file."""
+    least = 160
     if slide["layout"] == "picture":
         top = 40 + words[0][2].tall + 24 if slide["title"].strip() else 40
+        top = min(top, TALL - 56 - least)
         return QRectF(40, top, WIDE - 80, TALL - top - 56)
-    half, top = (WIDE - 2 * EDGE - 40) / 2, words[1][1]
+    half, top = (WIDE - 2 * EDGE - 40) / 2, min(words[1][1], TALL - 78 - least)
     return QRectF(EDGE + half + 40, top, half, TALL - top - 78)
 
 

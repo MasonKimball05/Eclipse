@@ -45,14 +45,6 @@ public indirect enum Node: Identifiable, Equatable, Sendable {
     }
 }
 
-/// A Space's look: up to four colors, how strongly they tint, light, dark or following the system, and grain.
-public struct Look: Equatable, Sendable {
-    public var colors: [String] = []
-    public var intensity: Double = 0.5
-    public var mode: String = "auto"
-    public var grain = false
-}
-
 public struct Space: Identifiable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -61,15 +53,18 @@ public struct Space: Identifiable, Equatable, Sendable {
     public var look: Look
     public var pinned: [Node]
 
+    /// (one of an app's own)
+    public init(id: String, name: String, look: Look) {
+        (self.id, self.name, self.look, color, icon, pinned) = (id, name, look, look.colors.first ?? "#6b7280", "", [])
+    }
+
     init(id: String, json: JSONValue) {
         self.id = id
         name = json["name"]?.string ?? "Space"
-        color = json["color"]?.string ?? "#6b7280"
+        color = json["color"]?.string.flatMap { RGB(hex: $0) == nil ? nil : $0 } ?? "#6b7280"
         icon = json["icon"]?.string ?? ""
-        let theme = json["theme"]?.object ?? [:]
-        look = Look(colors: (theme["colors"]?.array ?? []).compactMap { $0.string },
-                    intensity: theme["intensity"]?.number ?? 0.5, mode: theme["mode"]?.string ?? "auto",
-                    grain: theme["grain"]?.bool ?? false)
+        look = Look(json["theme"]?.object ?? [:])
+        if look.colors.isEmpty { look.colors = [color] }  // (one color: its own)
         pinned = (json["pinned"]?.array ?? []).compactMap(Node.init)
     }
 }

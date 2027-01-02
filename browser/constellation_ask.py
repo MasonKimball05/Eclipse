@@ -2,7 +2,8 @@
 # What it's told and how its answers are checked is constellation_helper.py's; this asks, and shows them.
 #
 # Nothing's sent till you ask. Then: the assignment, the list of sources, your quotations, and the parts of the kept texts that
-# go with the question. Never a source from what's now an Excluded Site. It only suggests: a quotation's kept, and a search
+# go with the question; and, only while you've switched them on here, your draft and documents attached to it (what was answered
+# from one that's been switched off since isn't sent again either). Never a source from what's now an Excluded Site. It only suggests: a quotation's kept, and a search
 # made, when you click it.
 #
 # For a code project it's told instead of the code that's kept, the pages, and what's in the repo (never a file that looks like it
@@ -18,11 +19,20 @@ import time
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QTextDocument
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
 
-from . import citations, constellation_helper as helper, prompt_fit
+from . import citations, constellation_helper as helper, documents, draft_text, prompt_fit
 from .page_index import matches_site, skipped_sites
+from .refused import Refused
 from .theme import rgba
+
+
+class Switch(QCheckBox):
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setWidth(size.width() + 16)  # (it says it's narrower than it's drawn, and its name's end was cut off)
+        return size
+
 
 STARTERS = [("What do my sources say?", "What do my sources say between them, and where do they agree and disagree?"),
             ("What's missing?", "What's missing from my sources for this assignment? Say what to look for next."),
@@ -38,6 +48,10 @@ CODE_FIRST = [("Where should I start?", "I have no code yet. What will this need
 MOLECULE_STARTERS = [("What are these for?", "What does each of my molecules do in the body, and how are they related to one another?"),
                      ("Explain the bonds", "Explain what the bonds and links in my molecules mean for how each one behaves.")]
 REACTION_STARTERS = [("Explain my reactions", "What happens in each of my reactions, step by step, and why does it happen in the cell?")]
+CHECK = ("Check my {}", "{} what's asked? Go through the assignment and any instructions or rubric of mine you have, point by point: what's there, "
+                        "what's missing, and which claims have no source.")
+DRAFT = "draft"  # (your draft, among the ids of documents)
+SWITCHES = 8  # (documents shown at first)
 MOST_FILES, LONGEST_FILE, MOST_TEXT = 200, 200_000, 3_000_000  # (of the repo's, that it may know of)
 SHOWN = 5  # (answers at first: a long one takes a moment to lay out, each time the page is made)
 MARK = "\ue000{}\ue001"  # (where a link of ours goes, while the rest is made from Markdown)
@@ -53,6 +67,7 @@ class Helper(QObject):
         self.draft = self.wrong = ""
         self.focused = False  # (you were typing when the page was made again)
         self.showing = SHOWN
+        self.all_documents = False  # (shown, however many)
         self.request = None
         self.files = None  # {a file in the repo: its text}, as it was when last asked
         self.now = None  # {"question", "answer" so far, "doing", "extra", "looks", "tags"}: the one being asked
@@ -129,6 +144,71 @@ class Helper(QObject):
                 then()
         self.feature.project(self.id).run(work, done, lambda _why: done({}))
 
+    # --- What of yours it may read ---
+
+    def draft_data(self) -> dict | None:
+        """Your draft as it is now, if there's anything in it."""
+        open_ = self.feature.drafts.get(self.id)
+        if self.one is None or self.one["kind"] in ("code", "study"):
+            return None
+        data = open_.data() if open_ is not None else self.store.draft(self.one)
+        return data if draft_text.words(data) else None
+
+    def readable(self) -> list[tuple]:
+        """The documents whose words can be read: [(entry, its file)]."""
+        some = [(entry, self.store.document(self.one, entry)) for entry in self.one["documents"]]
+        return [(entry, path) for entry, path in some if path is not None and documents.ending(path.name) in documents.READS]
+
+    def let_read(self, entry, on):
+        """A document switched on or off. On at once (you may ask straight away), and looked through: one with no words to read says so now,
+        and goes off again."""
+        one = self.one
+        path = self.store.document(one, entry)
+        self.store.let_read(one, entry, on)
+
+        def not_so(why):
+            self.feature.window.toast(f"“{entry['name'][:60]}” can't be read: {why[:1].lower()}{why[1:]}")
+            if self.one is one and entry["asks"] and any(e is entry for e in one["documents"]):
+                self.store.let_read(one, entry, False)
+        if on and path is not None:
+            self.feature.errand.run(lambda: documents.words(path), lambda _said: None, not_so)
+
+    def check(self, what):
+        """Your draft (or slides) against what's asked of it. Pressing it is saying the draft may be read, which its switch then shows."""
+        if self.now is None and self.ai() is not None:
+            if self.draft_data() is not None and not self.one["draft_asks"]:
+                self.store.let_read(self.one, None, True)
+            self.ask(CHECK[1].format("Do my slides meet" if what == "slides" else "Does my draft meet"))
+
+    def _read_theirs(self, then):
+        """What you've switched on: the draft, and the documents' words, on a thread (only if there are any)."""
+        now, one = self.now, self.one
+        if one["draft_asks"] and (data := self.draft_data()) is not None:
+            now["theirs"] = [(f"The draft they're writing ({draft_text.words(data):,} words)", draft_text.as_plain(data, self.sources(), one["style"], one["name"]))]  # (nor one from an Excluded Site, in its list)
+            now["gave"] = [DRAFT]
+        some = [(entry["id"], path) for entry, path in self.readable() if entry["asks"]]
+        if not some:
+            then()
+            return
+
+        def work():
+            out = []
+            for _id, path in some:
+                try:
+                    out.append((path.name, documents.words(path)))
+                except Refused as why:
+                    raise Refused(f"“{path.name}” couldn't be read. {why}. Switch it off to ask without it") from None
+            return out
+
+        def done(said):
+            if self.now is now:  # (not stopped meanwhile)
+                now["theirs"] += said
+                now["gave"] += [its_id for its_id, _path in some]
+                then()
+        now["doing"] = "Reading your documents…"
+        self.moved.emit()
+        self.feature.errand.run(work, done, lambda why: self._failed(why) if self.now is now else None)
+
     def _read(self):
         """The words of everything it may be given."""
         if not self.code:
@@ -155,17 +235,21 @@ class Helper(QObject):
             return
         self.wrong = ""
         self.now = {"question": question[:helper.LONGEST_QUESTION], "answer": "", "doing": "Reading your code…" if self.code else "Reading your sources…", "extra": [], "looks": 0,
-                    "tags": {}}
+                    "tags": {}, "theirs": [], "gave": []}
         self.found = {}
 
         def read():
             self.texts = self._read()
             self._send()
-        if self.code:
-            self.moved.emit()
-            self._read_repo(read)
-        else:
-            read()
+
+        def rest():
+            if self.code:
+                self.now["doing"] = "Reading your code…"
+                self.moved.emit()
+                self._read_repo(read)
+            else:
+                read()
+        self._read_theirs(rest)
 
     def _send(self):
         now, ai = self.now, self.ai()
@@ -175,11 +259,12 @@ class Helper(QObject):
         allowed = self.items() if self.code else self.sources()
         ids, there = {s["id"] for s in allowed}, {s["id"] for s in self.one["sources"] + self.one["pieces"]}
         # (what was said when a site excluded since was still sent may have come from it)
-        before = [t for t in self.one["asked"] if not (set(t["tags"].values()) & there) - ids]
+        # (and the same for a document that's been switched off or removed)
+        before = [t for t in self.one["asked"] if not (set(t["tags"].values()) & there) - ids and set(t["gave"]) <= set(now["gave"])]
         claude = self.feature.window.feature("claude")
         text, now["tags"] = (helper.code_prompt if self.code else helper.prompt)(self.one, allowed, {s["id"]: self.texts[s["id"]] for s in allowed if s["id"] in self.texts},
                                           now["question"], before, now["extra"], final=now["looks"] >= helper.LOOKS,
-                                          room=helper.ROOM if claude is None or ai is claude.claude else helper.SMALL_ROOM)
+                                          room=helper.ROOM if claude is None or ai is claude.claude else helper.SMALL_ROOM, theirs=now["theirs"])
         now["more"] = helper.MORE in text  # (there's more it could be given)
         request = self.request = ai.ask(text)
         request.partial.connect(lambda said: self.request is request and self._partial(said))
@@ -217,8 +302,9 @@ class Helper(QObject):
         if not said or asked and len(said.split()) <= helper.CHATTER:
             self._failed("There wasn't an answer. Try asking it another way")
             return
-        turn = {"question": now["question"], "answer": said, "tags": now["tags"], "at": time.time(),
-                "quotes": {} if self.code else helper.checked(said, now["tags"], self._text, now["question"])}
+        turn = {"question": now["question"], "answer": said, "tags": now["tags"], "at": time.time(), "gave": now["gave"],
+                "quotes": {} if self.code else helper.checked(said, now["tags"], self._text, now["question"],
+                                                                           [(name, helper.Text(text)) for name, text in now["theirs"]])}
         self._over()
         self.store.asked(one, turn)
 
@@ -336,7 +422,9 @@ def shown(answer, tags, quotes, one, theme, names=None) -> tuple[str, list]:
                 markdown += mark(f"“{html.escape(exact)}”")
                 held, ended = " " + mark(after), "." if words.rstrip()[-1:] == "." else ""
             else:
-                markdown += mark(f"“{html.escape(exact)}” ")
+                where = its_id.removeprefix(helper.IN) if its_id.startswith(helper.IN) else ""  # (not the source its tag says)
+                where = f'<span style="color: {dim};">(in {html.escape(where[:80])})</span> ' if where else ""
+                markdown += mark(f"“{html.escape(exact)}” {where}")
     markdown += held or ""
     return _made(markdown, links, blocks), keep
 
@@ -476,11 +564,20 @@ class AskView(QWidget):
             [*(REACTION_STARTERS if one["reactions"] else []), *(MOLECULE_STARTERS if one["molecules"] else []),
              *(STARTERS if one["sources"] else first[1:] if one["molecules"] or one["reactions"] else first)]
         self.starters = [_button(label, lambda q=question: self.helper.ask(q)) for label, question in starters]
+        draft = helper_.draft_data()
+        what = "draft" if draft is not None or not one["slides"] else "slides"
+        if one["kind"] in ("paper", "biochem", "talk") and (draft is not None or sum(entry["asks"] for entry, _path in helper_.readable()) >= (1 if one["slides"] else 2)):
+            # (with none written here, it's in Word: the rubric and that, both switched on)
+            self.starters.insert(0, _button(CHECK[0].format(what), lambda: helper_.check(what), says=f"Check my {what} against what's asked"))
         v.addLayout(_row(*self.starters))
+        self.switches = []
+        if self.on:
+            self._add_switches(v, name, draft)
+        with_these = ", with what's switched on above" if any(s.isChecked() for s in self.switches) else ""
         self.about = _label(f"{name} works from this Constellation only. Asking sends it the code and pages you've kept, private ones too, and what's in "
-                            "the repo, or the parts that go with your question. Never files that look like they hold keys or passwords." if self.on and code
+                            f"the repo, or the parts that go with your question{with_these}. Never files that look like they hold keys or passwords." if self.on and code
                             else f"{name} works from this Constellation only. Asking sends it your assignment, your list of sources, your "
-                            f"quotations{', your molecules' if one['molecules'] else ''}{', your reactions' if one['reactions'] else ''} and parts of the text that was kept." if self.on else
+                            f"quotations{', your molecules' if one['molecules'] else ''}{', your reactions' if one['reactions'] else ''} and parts of the text that was kept{with_these}." if self.on else
                             "Turn on Claude features (View → Claude Features) to ask about your sources.", "Hint")
         v.addWidget(self.about)
         self.live = None
@@ -500,6 +597,37 @@ class AskView(QWidget):
         self._moved()
         if helper_.focused:
             QTimer.singleShot(0, lambda: sip.isdeleted(self) or self.box.setFocus())
+
+    def _add_switches(self, v, name, draft):
+        """What of yours it may read: each off till you switch it on."""
+        from .constellation_page import _button, _label, _row
+        one, some = self.one, self.helper.readable()
+        for label, on, let in [*([("Your draft", one["draft_asks"], lambda on: self.page.store.let_read(one, None, on))] if draft is not None else []),
+                               *((path.name, entry["asks"], lambda on, e=entry: self.helper.let_read(e, on)) for i, (entry, path) in enumerate(some)
+                                 if i < SWITCHES or entry["asks"] or self.helper.all_documents)]:
+            switch = Switch(label if len(label) <= 48 else f"{label[:30]}…{label[-15:]}")
+            switch.setText(switch.text().replace("&", "&&"))
+            switch.setAccessibleName(f"{name} can read {label}")
+            switch.setChecked(on)
+            switch.clicked.connect(let)
+            self.switches.append(switch)
+        more = [_button(f"Show All {len(some)}", self._show_documents, "Link")] if len(some) > SWITCHES and not self.helper.all_documents else []
+        if self.switches:
+            v.addLayout(_row(_label(f"{name} can read:", "Hint", wrap=False), *self.switches, *more, spacing=12))
+        else:
+            v.addLayout(_row(_button("Attach a Spec or a Design…" if self.helper.code else "Attach Notes or a Study Guide…" if one["kind"] == "study" else "Attach a Rubric or Assignment Sheet…",
+                                     lambda: self.page.feature.choose_documents(one)),
+                             _label(f"{name} can read it with your question, if you switch it on", "Hint", wrap=False), spacing=12))
+        ids = {entry["id"] for entry, _path in some}
+        # (nobody expects it to read a picture or a recording, and a presentation has one for every slide)
+        seen = ("Picture", "Recording", "Video")
+        if cant := [d for d in one["documents"] if d["id"] not in ids and (d.get("url") or documents.what(d["name"]) not in seen)]:
+            named = ", ".join(f"“{d['name'][:40]}”" for d in cant[:3]) + (f" and {len(cant) - 3} more" if len(cant) > 3 else "")
+            v.addWidget(_label(f"{name} can't read {named}." + (" For one that's in Google, download it from there as Word or PDF and attach that." if any(d.get("url") for d in cant) else ""), "Hint"))
+
+    def _show_documents(self):
+        self.helper.all_documents = True
+        self.page.refresh()
 
     def _show_earlier(self):
         self.helper.showing += 2 * SHOWN

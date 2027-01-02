@@ -15,6 +15,11 @@ EDITION = 41
 SETTING = "whats_new_seen"
 
 NOTES = """
+## This week
+
+- **Claude can check your draft against the rubric**: in a Constellation, under *Ask Claude*, switch on your draft and any
+  document you've attached, then press *Check my draft*. Each is off until you switch it on.
+
 ## Lately
 
 - **Make a presentation in a Constellation**: paste an outline to get slides, show them with your notes on your own screen, and

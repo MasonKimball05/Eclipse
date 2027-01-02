@@ -1,12 +1,12 @@
-# Eclipse for iPhone and iPad: your Spaces, their pinned tabs and folders, and Favorites, read from the Eclipse
-# Sync folder your Macs write in iCloud Drive (EclipseKit). The Xcode project is made from this by XcodeGen:
+# Eclipse for iPhone and iPad: a browser, with your Spaces, their pinned tabs and folders, and Favorites read from the
+# Eclipse Sync folder your Macs write in iCloud Drive (EclipseKit). The Xcode project is made from this by XcodeGen:
 #   ./run.sh --ios          (makes it, builds it and opens it in the Simulator)
 #   cd native/EclipseApp && xcodegen    (just the project, to open in Xcode)
 name: EclipseApp
 options:
   bundleIdPrefix: com.masonkimball
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "26.0"
   createIntermediateGroups: true
 packages:
   EclipseKit:
@@ -31,15 +31,58 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: true
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+          UIApplicationSupportsMultipleScenes: false  # (until the iPad's several windows are built)
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes: [audio]  # (a video in its small window, and sound, go on when you leave)
+        UIFileSharingEnabled: true  # (downloads are in the Files app)
+        LSSupportsOpeningDocumentsInPlace: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true  # (a browser opens http pages too)
+          NSAllowsLocalNetworking: true
+        NSCameraUsageDescription: Sites you allow can use the camera, for a call or a photo.
+        NSMicrophoneUsageDescription: Sites you allow can use the microphone, for a call or a recording.
+        NSLocationWhenInUseUsageDescription: Sites you allow can see where you are.
+        NSPhotoLibraryAddUsageDescription: To save a picture from a page to your photos.
+        NSLocalNetworkUsageDescription: To open pages from devices on your network, such as a router or printer.
+        ITSAppUsesNonExemptEncryption: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.masonkimball.eclipse.mobile
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  # The browser without its screens, and the app used as you'd use it (`./run.sh --ios-tests`)
+  EclipseTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests, Shared]
+    dependencies:
+      - target: Eclipse
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+  EclipseUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests, Shared]
+    dependencies:
+      - target: Eclipse
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Eclipse:
+    build:
+      targets:
+        Eclipse: all
+    test:
+      targets: [EclipseTests, EclipseUITests]

@@ -44,7 +44,7 @@ class DocumentsView(QWidget):
             card = DocumentCard(self, entry)
             self.cards.append(card)
             v.addWidget(card)
-        v.addWidget(_label("Files stay on this computer. A Google Doc, Sheet or Slides open in here can be attached too: it stays in Google, and its link is kept. None of them are synced, sent to Claude or put in a file you share.", "Hint"))
+        v.addWidget(_label("Files stay on this computer. A Google Doc, Sheet or Slides open in here can be attached too: it stays in Google, and its link is kept. None of them are synced or put in a file you share, and Claude reads one only while you have it switched on under Ask.", "Hint"))
 
 
 class DocumentCard(QFrame):
@@ -70,7 +70,7 @@ class DocumentCard(QFrame):
             size = self.path.stat().st_size if self.path else entry["size"]  # (as it is now: it may have been written in)
         except OSError:
             size = entry["size"]
-        v.addWidget(_label(" · ".join(filter(None, [documents.what(name), documents.size_words(size), added_words(entry["added"])]))
+        v.addWidget(_label(" · ".join(filter(None, [documents.what(name), documents.size_words(size), added_words(entry["added"]), entry.get("asks") and "Switched on under Ask"]))
                            if self.path else " · ".join(filter(None, [documents.ONLINE[documents.online(url)[0]], added_words(entry["added"])])) if url else
                            "Its file isn't here any more", "Hint"))
         folder = lambda: self.feature.show_document(self.one, entry)  # noqa: E731

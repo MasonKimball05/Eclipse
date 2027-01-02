@@ -5,8 +5,8 @@
 # copy, so what's changed in it stays with the project. The file you attached is never touched. A folder for each, as some apps put
 # files of their own beside the one that's open.
 #
-# Not synced or shared: a file can be 200 MB, and two computers' changes to one can't be merged. Nor sent to Claude. This file has no
-# widgets (documents_page.py).
+# Not synced or shared: a file can be 200 MB, and two computers' changes to one can't be merged. Claude is given the words of one only
+# while it's switched on under Ask ("asks": constellation_ask.py), and it's off till then. This file has no widgets (documents_page.py).
 
 import filecmp
 import re
@@ -87,7 +87,7 @@ def checked(given) -> dict | None:
         return {"id": str(given["id"]), "name": " ".join(name.split())[:200], "size": 0, "added": _number(given.get("added")), "url": given["url"]}
     if not isinstance(name, str) or not name.strip() or len(name) > 255 or name in (".", "..") or re.search(r"[/\\\x00-\x1f]", name) or re.match(r"[A-Za-z]:", name):
         return None
-    return {"id": str(given["id"]), "name": name, "size": int(_number(given.get("size"))), "added": _number(given.get("added"))}
+    return {"id": str(given["id"]), "name": name, "size": int(_number(given.get("size"))), "added": _number(given.get("added")), "asks": given.get("asks") is True}
 
 
 def _number(v) -> float:

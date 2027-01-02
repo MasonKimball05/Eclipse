@@ -203,6 +203,13 @@ def words(data) -> int:
     return sum(any(c.isalnum() for c in word) for p in data["paragraphs"] for word in "".join(r.get("text", "") for r in p["runs"]).split())
 
 
+def as_plain(data, sources, style, called="") -> str:
+    """All of it in plain words, its citations and its list with it (for Claude: constellation_ask.py)."""
+    marks = {"h1": "# ", "h2": "## ", "quote": "> "}
+    said = (marks.get(p["kind"], "- " if p["list"] else "") + "".join(r["said"] for r in p["runs"]) for p in worked_out(data, sources, style, called=called) if p["runs"])
+    return "\n\n".join(said)
+
+
 _CENTERED = ("mla", "apa")  # (whose title goes in the middle)
 
 

@@ -19,6 +19,9 @@
 #   ./run.sh --core        run without the features (browser/features.py): the plain browser
 #   ./run.sh --ios         build Eclipse for iPhone (native/EclipseApp) and open it in the Simulator, reading
 #                          this Mac's Eclipse Sync folder (or ECLIPSE_SYNC_DIR; ECLIPSE_SIMULATOR picks the device)
+#   ./run.sh --ios-tests   test the iPhone app in the Simulator
+#   ./run.sh --ios-device  build it for your own iPhone or iPad and open it there: plugged in, or paired before and on
+#                          the same Wi-Fi; unlocked, with Developer Mode on (ECLIPSE_DEVICE picks one by name; ECLIPSE_TEAM an Apple team other than your certificate's)
 #   ./run.sh --send-to <computer>   your Spaces, tabs, settings and the rest to Eclipse on another computer you can
 #                          ssh to (tools/send_to.py)
 #   ./run.sh --make-update-key      once: the key Linux updates are signed with (tools/sign_linux.py)
@@ -78,6 +81,12 @@ for arg in "$@"; do
     --ios)
       IOS=1
       ;;
+    --ios-tests)
+      IOS=2
+      ;;
+    --ios-device)
+      IOS=3
+      ;;
     *)
       PASS+=("$arg")
       ;;
@@ -89,7 +98,41 @@ if (( IOS )); then
   command -v xcodegen >/dev/null || { echo "Needs XcodeGen: brew install xcodegen" >&2; exit 1; }
   APP_DIR="$SCRIPT_DIR/native/EclipseApp"
   (cd "$APP_DIR" && xcodegen -q)
+  if (( IOS == 3 )); then
+    FOUND="$(mktemp)"
+    xcrun devicectl list devices --quiet --json-output "$FOUND" >/dev/null
+    DEVICE="$(python3 - "$FOUND" "${ECLIPSE_DEVICE:-}" <<'PY'
+import json, sys
+found, wanted = [], sys.argv[2].lower()
+for one in json.load(open(sys.argv[1]))["result"]["devices"]:
+    hardware, name = one.get("hardwareProperties", {}), one.get("deviceProperties", {}).get("name", "")
+    if (hardware.get("reality") == "physical" and hardware.get("platform") == "iOS" and wanted in name.lower()
+            and one.get("connectionProperties", {}).get("tunnelState") != "unavailable"):
+        found.append((hardware["udid"], name))
+found = [one for one in found if one[1].lower() == wanted] or found  # ("Mason", not "Mason iPad" too)
+if len(found) > 1:  # (never a guess: one of them may be somebody else's)
+    sys.exit("Which one? Put its name first, as in ECLIPSE_DEVICE=\"" + found[0][1] + "\" ./run.sh --ios-device: "
+             + ", ".join(name for _, name in found))
+if found:
+    print(*found[0])
+PY
+)"
+    rm -f "$FOUND"
+    [[ -n "$DEVICE" ]] || { echo "No iPhone or iPad found: unlock it, and plug it in or (if this Mac knows it already) join the same Wi-Fi." >&2; exit 1; }
+    TEAM="${ECLIPSE_TEAM:-$(security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject -nameopt multiline \
+      | sed -n 's/ *organizationalUnitName *= *//p')}"
+    [[ -n "$TEAM" ]] || { echo "No Apple Development certificate: in Xcode, Settings → Accounts, sign in and make one." >&2; exit 1; }
+    echo "Building Eclipse for ${DEVICE#* } …"
+    xcodebuild -project "$APP_DIR/EclipseApp.xcodeproj" -scheme Eclipse -destination "id=${DEVICE%% *}" \
+      -derivedDataPath "$APP_DIR/build" -allowProvisioningUpdates -quiet DEVELOPMENT_TEAM="$TEAM" build
+    xcrun devicectl device install app --quiet --device "${DEVICE%% *}" "$APP_DIR/build/Build/Products/Debug-iphoneos/Eclipse.app"
+    exec xcrun devicectl device process launch --quiet --terminate-existing --device "${DEVICE%% *}" com.masonkimball.eclipse.mobile
+  fi
   DEVICE="${ECLIPSE_SIMULATOR:-$(xcrun simctl list devices available | grep -m1 -oE 'iPhone[^(]*' | sed 's/ *$//')}"
+  if (( IOS == 2 )); then
+    exec xcodebuild -project "$APP_DIR/EclipseApp.xcodeproj" -scheme Eclipse -destination "platform=iOS Simulator,name=$DEVICE" \
+      -derivedDataPath "$APP_DIR/build" -quiet test
+  fi
   echo "Building Eclipse for iPhone ($DEVICE) …"
   xcodebuild -project "$APP_DIR/EclipseApp.xcodeproj" -scheme Eclipse -destination "platform=iOS Simulator,name=$DEVICE" \
     -derivedDataPath "$APP_DIR/build" -quiet build

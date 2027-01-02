@@ -1,7 +1,8 @@
 # What the other checks can't see: Eclipse's native pages (Swift) compile, and its real windows work (tests/live, shared
 # out over a few of GitHub's Macs). For what doesn't pass there but does on a Mac you're at, see each part's log.
 #
-# release-check: no  (until it's been seen to pass reliably on GitHub's Macs: take this line out, and releases wait for it)
+# A release waits for these too (tools/release.py). One or two that fail are tried once more by themselves, as these Macs are slow
+# enough that a wait can run out: one that passes then is a warning on the run, to be looked at, and one that fails again fails it.
 name: Window tests
 
 on:
@@ -74,7 +75,13 @@ jobs:
       - name: The tests
         run: |
           touch native/build/libEclipseNative.dylib
-          python -X faulthandler -m pytest tests/live --live -q -rfEsp --shard ${{ matrix.part }}/10 -o faulthandler_timeout=120 -o faulthandler_exit_on_timeout=true | tee part.txt
+          options="--live -q -o faulthandler_timeout=120 -o faulthandler_exit_on_timeout=true"
+          python -X faulthandler -m pytest tests/live $options -rfEsp --shard ${{ matrix.part }}/10 | tee part.txt && exit 0
+          # (what failed is only written down by a run that got to its end: a crash, or one that hung, stays a failure)
+          failed=$(python -c "import json, pathlib; p = pathlib.Path('.pytest_cache/v/cache/lastfailed'); print(len(json.loads(p.read_text())) if p.exists() else 0)")
+          if [ "$failed" -lt 1 ] || [ "$failed" -gt 2 ]; then exit 1; fi
+          python -X faulthandler -m pytest tests/live $options -rfEp --last-failed --last-failed-no-failures none | tee -a part.txt
+          echo "::warning title=Passed the second time::$(grep '^FAILED' part.txt | cut -c1-300 | tr '\n' ' ')"
         shell: bash  # (with pipefail: a failure isn't lost in tee)
       - uses: actions/upload-artifact@v4
         if: failure()

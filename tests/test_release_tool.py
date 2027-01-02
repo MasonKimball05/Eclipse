@@ -227,7 +227,8 @@ def test_the_release_opens_signed_as_it_ships_and_publishes_only_what_it_was_bui
 def test_a_release_waits_for_its_checks_and_refuses_a_red_one(monkeypatch):
     """26.1.5.0 went out with the Windows checks red for a week: nothing looked at them."""
     release = _release()
-    assert {"macOS", "Windows"} <= set(release.ci_workflows())
+    assert {"macOS", "Windows", "Window tests"} <= set(release.ci_workflows())
+    assert release.CI_WAIT_S >= 40 * 60  # (the window tests take a quarter of an hour, on five Macs at once)
     ok = {"status": "completed", "conclusion": "success", "url": "u"}
     red = {"status": "completed", "conclusion": "failure", "url": "https://ci/1"}
     running = {"status": "in_progress", "conclusion": None, "url": "u"}

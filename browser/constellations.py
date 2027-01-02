@@ -126,7 +126,8 @@ def _turn(given) -> dict | None:
             "at": float(given["at"]) if type(given.get("at")) in (int, float) else 0.0,
             "tags": {k: v for k, v in tags.items() if isinstance(v, str)},
             "quotes": {k: list(v) for k, v in quotes.items() if isinstance(v, (list, tuple)) and len(v) == 2
-                       and all(isinstance(i, str) for i in v)}}
+                       and all(isinstance(i, str) for i in v)},
+            "gave": _fields(given.get("gave"))}  # (which documents it was given the words of, and "draft")
 
 
 _number = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e300 else 0.0  # noqa: E731
@@ -261,6 +262,7 @@ def _checked(data, its_id) -> dict:
             "look": data["look"] if data.get("look") in slides.LOOKS else slides.FIRST,  # (of its slides)
             "face": data["face"] if data.get("face") in slides.FONTS else slides.FONT,  # (their font)
             "documents": [d for d in map(documents.checked, dicts(data.get("documents"))) if d is not None][:documents.MOST],
+            "draft_asks": data.get("draft_asks") is True,  # (Claude may read your draft: off till you switch it on, as each document's "asks" is)
             "told": data["told"] if isinstance(data.get("told"), str) else "",  # (the last day you were reminded it's due)
             "asked": [t for t in map(_turn, data["asked"][-MOST_TURNS:]) if t] if isinstance(data.get("asked"), list) else [],
             "map": {k: p for k, p in places.items() if k in known and spot(p)},  # (where each star was last)
@@ -633,6 +635,14 @@ class Constellations(QObject):
     def remove_document(self, one, entry):
         """Gone from here. Its file stays till Eclipse is next opened, for Undo."""
         return self._remove(one, "documents", entry)
+
+    def let_read(self, one, entry, on):
+        """Whether Claude's given a document's words with what you ask, or your draft's (`entry` None)."""
+        if entry is None:
+            one["draft_asks"] = on
+        else:
+            entry["asks"] = on
+        self.save(one)
 
     # --- Pieces of code ------------------------------------------------------------------------------------
 

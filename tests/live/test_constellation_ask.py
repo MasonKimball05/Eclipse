@@ -188,3 +188,139 @@ def test_how_an_answer_reads(window):
     assert both('So "It works very well." [@2]') == "So “It works very well” (Doe). Keep"  # (Doe's words, whatever it said)
     assert both('"It works very well." [@2] says more.') == "“It works very well” Keep Roe says more."
     assert reads('"It works very well." It does.', quotes) == "“It works very well” Keep It does."
+
+
+def attached(feature, one, tmp_path, **files):  # noqa: F811
+    from browser import documents
+    for its_id, (name, words) in files.items():
+        (tmp_path / name).write_text(words)
+        documents.copy_in(tmp_path / name, feature.store.document_folder(one, its_id))
+        feature.store.add_document(one, its_id, name, len(words))
+
+
+def switch(page, name):
+    return next(s for s in page.ask.switches if s.text() == name)
+
+
+def turned(page, name, on=True):
+    before = page.ask
+    switch(page, name).click()
+    assert wait_until(lambda: page.ask is not None and page.ask is not before and switch(page, name).isChecked() is on, 5)
+
+
+def draft(*paragraphs):
+    return {"paragraphs": [{"kind": "", "runs": [{"text": p}]} for p in paragraphs]}
+
+
+def test_documents_and_the_draft_only_when_switched_on(window, feature, ai, tmp_path):  # noqa: F811
+    one = feature.store.new("Biology paper")
+    attached(feature, one, tmp_path, d1=("Rubric.txt", "Uses at least five sources"), d2=("Diary.txt", "Nobody else's business"), d3=("Photo.png", "x"))
+    feature.store.add_document(one, "d4", "Budget", 0, "https://docs.google.com/document/d/aaaaaaaaaaaaaaaaaaaaaaaa/edit")
+    feature.store.write_draft(one, draft("My own unfinished words"))
+    page = asking(window, feature, one)
+    assert sorted(s.text() for s in page.ask.switches) == ["Diary.txt", "Rubric.txt", "Your draft"] and not any(s.isChecked() for s in page.ask.switches)
+    shot(window, "ask_switches")
+    # Off: nothing of them's sent, not even what they're called
+    page.ask.helper.ask("What now?")
+    assert len(ai.asked) == 1 and not any(w in ai.asked[0] for w in ("Rubric.txt", "five sources", "Diary", "business", "unfinished", "Budget", "Their document"))
+    ai.requests[0].finished.emit("Begin.")
+    # One on: that one, and nothing of the others
+    turned(page, "Rubric.txt")
+    assert "switched on above" in page.ask.about.text() and not ai.asked[1:]
+    page.ask.helper.ask("What's asked?")
+    assert wait_until(lambda: len(ai.asked) == 2, 5)
+    assert "Uses at least five sources" in ai.asked[1] and not any(w in ai.asked[1] for w in ("Diary", "business", "unfinished"))
+    ai.requests[1].finished.emit('Rubric.txt wants "at least five sources".')
+    assert one["asked"][-1]["gave"] == ["d1"] and wait_until(lambda: "not found" not in page.ask.turns[0].answer.text(), 2)
+    # Checking the draft switches that on, where you can see it
+    assert wait_until(lambda: page.ask.starters[0].text() == "Check my draft", 2)
+    page.ask.starters[0].click()
+    assert wait_until(lambda: len(ai.asked) == 3, 5) and "My own unfinished words" in ai.asked[2] and "Uses at least five sources" in ai.asked[2]
+    assert wait_until(lambda: switch(page, "Your draft").isChecked(), 2)
+    ai.requests[2].finished.emit("It has none of the five.")
+    shot(window, "ask_switched_on")
+    # Off again: nor what was answered from it
+    turned(page, "Rubric.txt", False)
+    turned(page, "Your draft", False)
+    page.ask.helper.ask("And now?")
+    assert wait_until(lambda: len(ai.asked) == 4, 5) and "Begin." in ai.asked[3]
+    assert not any(w in ai.asked[3] for w in ("five sources", "none of the five", "unfinished"))
+    page.ask.helper.stop()
+    # Kept for next time, as it's been left
+    turned(page, "Diary.txt")
+    back = Constellations().get(one["id"])
+    assert {d["name"]: d.get("asks") for d in back["documents"]} == {"Budget": None, "Photo.png": False, "Diary.txt": True, "Rubric.txt": False} and not back["draft_asks"]
+
+
+def test_a_document_that_cant_be_read_says_so(window, feature, ai, tmp_path):  # noqa: F811
+    one = feature.store.new("Biology paper")
+    attached(feature, one, tmp_path, d1=("Broken.docx", "not a Word file at all"), d2=("Notes.txt", "Some notes"))
+    page = asking(window, feature, one)
+    switch(page, "Broken.docx").click()
+    assert wait_until(lambda: any("Broken.docx" in said and "can't be read" in said for said in feature.said), 5)
+    assert wait_until(lambda: not switch(page, "Broken.docx").isChecked(), 5) and not one["documents"][1]["asks"]
+    # One that was fine, and isn't by the time you ask: nothing's sent, and what you asked comes back
+    turned(page, "Notes.txt")
+    feature.store.document(one, one["documents"][0]).write_text("")
+    page.ask.helper.ask("What do they say?")
+    assert wait_until(lambda: "Notes.txt" in page.ask.helper.wrong, 5) and not ai.asked
+    assert page.ask.helper.draft == "What do they say?"
+    # Stopped, or deleted, while they're being read
+    feature.store.document(one, one["documents"][0]).write_text("Some notes")
+    page.ask.helper.ask("Again?")
+    page.ask.helper.stop()
+    pause(0.4)
+    assert not ai.asked
+    page.ask.helper.ask("Again?")
+    feature.delete(one)
+    pause(0.4)
+    assert not ai.asked
+
+
+def test_a_presentation_keeps_its_slides_and_gets_its_rubric(window, feature, ai, tmp_path):  # noqa: F811
+    one = feature.store.new("Bees", kind="talk")
+    feature.store.add_slides(one, [{"title": "Why bees matter", "lines": []}])
+    attached(feature, one, tmp_path, d1=("Rubric.txt", "Ten slides at most"))
+    page = asking(window, feature, one)
+    turned(page, "Rubric.txt")
+    assert wait_until(lambda: page.ask.starters[0].text() == "Check my slides", 2)
+    page.ask.starters[0].click()
+    assert wait_until(lambda: len(ai.asked) == 1, 5) and "Ten slides at most" in ai.asked[0] and "Why bees matter" in ai.asked[0] and "Does my slides" not in ai.asked[0]
+
+
+def test_code_gets_its_spec(window, feature, ai, tmp_path):  # noqa: F811
+    one = feature.store.new("Parser", kind="code")
+    attached(feature, one, tmp_path, d1=("Spec.md", "It must be quick"))
+    page = asking(window, feature, one)
+    turned(page, "Spec.md")
+    page.ask.helper.ask("What's it to do?")
+    assert wait_until(lambda: len(ai.asked) == 1, 5) and "It must be quick" in ai.asked[0]
+
+
+def test_many_documents_and_none(window, feature, ai, tmp_path):  # noqa: F811
+    one = feature.store.new("Biology paper")
+    page = asking(window, feature, one)
+    assert not page.ask.switches
+    shot(window, "ask_no_documents")
+    attached(feature, one, tmp_path, **{f"d{i}": (f"Notes {i} & more.txt", "Words") for i in range(11)})
+    assert wait_until(lambda: len(page.ask.switches) == 8, 5)
+    page.ask._show_documents()
+    assert wait_until(lambda: len(page.ask.switches) == 11, 5)
+    shot(window, "ask_many_documents")
+
+
+def test_an_excluded_site_isnt_in_the_draft_thats_sent(window, site, feature, ai, monkeypatch):  # noqa: F811
+    from browser import constellation_ask
+    one = feature.store.new("Biology paper")
+    _, source, _ = added(window, feature, site + "/journal.html", one)
+    data = draft("My own words ")
+    data["paragraphs"][0]["runs"].append({"cite": source["id"], "where": ""})
+    feature.store.write_draft(one, data)
+    page = asking(window, feature, one)
+    turned(page, "Your draft")
+    page.ask.helper.ask("Well?")
+    assert source["title"] in ai.asked[0].split("Their document")[1]
+    page.ask.helper.stop()
+    monkeypatch.setattr(constellation_ask, "skipped_sites", lambda settings: ["127.0.0.1"])
+    page.ask.helper.ask("Well?")
+    assert "My own words" in ai.asked[1] and source["title"] not in ai.asked[1] and "127.0.0.1" not in ai.asked[1]
